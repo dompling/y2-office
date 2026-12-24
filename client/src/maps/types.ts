@@ -64,6 +64,8 @@ export interface MapCollider {
    */
   seat?: boolean;
   label?: string;
+  /** Extra body clearance for thin tall partitions. */
+  clearance?:number;
 }
 
 export interface MapCircleCollider {
@@ -114,6 +116,9 @@ export interface MapStair {
   centerX: number;
   zBottom: number;
   zTop: number;
+  /** Physical number of steps and character half-width clearance. */
+  treads?:number;
+  railClearance?:number;
 }
 
 export interface OfficeMapPlugin {
@@ -132,6 +137,12 @@ export interface OfficeMapPlugin {
   modelAsset: AssetResource;
   /** Optional game art profile for this map only; geometry stays original. */
   artDirection?: MapArtDirection;
+  /** Indoor outer wall clearance for the chibi model's actual head width. */
+  wallClearance?:number;
+  /** Actual static geometry used to limit person camera segments. */
+  cameraOcclusion?:{nodeNameIncludes:readonly string[];materialNameIncludes:readonly string[];clearance:number};
+  /** Explicit authored seats only: not every NPC anchor is a user action. */
+  interactions?:readonly {stationId:string;label:string;kind:"sit"|"work"|"coffee"|"rest"}[];
   schemaVersion: 1;
   engineVersion: 1;
   coordinates: "metre-y-up-forward-z";

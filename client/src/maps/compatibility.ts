@@ -19,5 +19,22 @@ export function mapCompatibility(map:OfficeMapPlugin):string|null{
   for(const c of map.colliders) if(!finite(c.x0,c.x1,c.z0,c.z1,c.floor)||c.x0>c.x1||c.z0>c.z1||c.floor<0||c.floor>=map.floors)return "Invalid collider";
   for(const h of map.hotspots) if(!h.id||!finite(h.x,h.y,h.z,h.w,h.h,h.d,h.floor)||h.w<=0||h.h<=0||h.d<=0||h.floor<0||h.floor>=map.floors)return "Invalid interaction anchor";
   if(new Set(map.nodeGroups.map(g=>g.id)).size!==map.nodeGroups.length)return "Duplicate node addresses";
+  if(map.wallClearance!==undefined&&(!finite(map.wallClearance)||map.wallClearance<0||map.wallClearance>.9))return "Invalid map wall clearance";
+  if(map.stair){
+    const s=map.stair;
+    if(!finite(s.x0,s.x1,s.zTop,s.zBottom,s.centerX)||s.x1<=s.x0||s.zBottom<=s.zTop||
+      s.centerX<=s.x0||s.centerX>=s.x1||(s.treads!==undefined&&(!Number.isInteger(s.treads)||s.treads<2||s.treads>100))||
+      (s.railClearance!==undefined&&(!finite(s.railClearance)||s.railClearance<0||s.railClearance>=(s.x1-s.x0)/2)))return "Invalid physical stair profile";
+  }
+  if(map.cameraOcclusion&&(!finite(map.cameraOcclusion.clearance)||map.cameraOcclusion.clearance<.05||map.cameraOcclusion.clearance>.3||!Array.isArray(map.cameraOcclusion.nodeNameIncludes)||!Array.isArray(map.cameraOcclusion.materialNameIncludes)))return "Invalid camera occlusion profile";
+  if(map.interactions){
+    if(!Array.isArray(map.interactions))return "Invalid interaction anchors";
+    const stations=[map.spawn,map.stations.bossSeat,map.stations.bossBoard,...(map.stations.desks??[]),...(map.stations.meet??[]),...(map.stations.sofa??[]),...(map.stations.coffeeStools??[]),map.stations.coffeeBack,map.stations.designSeat,...(map.stations.wander??[])];
+    if(new Set(map.interactions.map(i=>i.stationId)).size!==map.interactions.length)return "Duplicate interaction anchors";
+    for(const i of map.interactions){
+      const s=stations.find(s=>s?.id===i.stationId);
+      if(!s||!i.label||s.action==="stand"||!["sit","work","coffee","rest"].includes(i.kind))return "Unknown or unusable interaction anchor";
+    }
+  }
   return validateMapArtDirection(map.artDirection);
 }

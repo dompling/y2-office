@@ -146,3 +146,17 @@ test("office map art profile matches original PBR names and never changes model 
   console.log("OFFICE STYLE",result.changed,"materials",result.matched.length,"rules; original textures and alpha preserved");
   geometry.dispose();t.dispose();for(const m of mats)m.dispose();
 });
+
+test("authored office stair clearance matches the original GLB 20 continuous treads and rail",()=>{
+  const office=MAP_PLUGINS.find(m=>m.id==="y2-office")!,stair=office.stair!,d=doc(office.modelAsset);
+  const group=d.nodes.find((n:any)=>n.name?.startsWith("04_STAIR / 20 continuous treads"));
+  assert.ok(group);assert.equal(stair.treads,20);assert.ok(stair.railClearance!>=.55);
+  const children=group.children.map((i:number)=>d.nodes[i]);
+  const rail=children.find((n:any)=>n.name?.startsWith("custom F10 / champagne brass"));
+  assert.ok(rail);
+  const a=d.accessors[d.meshes[rail.mesh].primitives[0].attributes.POSITION];
+  assert.ok(a.max[0]<stair.x0+stair.railClearance!-.48);
+  const ids=new Set([office.stations.bossSeat,...office.stations.desks,...office.stations.meet,...office.stations.sofa,...office.stations.coffeeStools,office.stations.designSeat].filter(s=>s.action!=="stand").map(s=>s.id));
+  assert.ok(office.interactions!.every(s=>ids.has(s.stationId)));
+  assert.ok(office.interactions!.length>=16);
+});

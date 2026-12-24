@@ -66,10 +66,12 @@ export const y2OfficeMap: OfficeMapPlugin = {
   floors: 2,
   floorHeight: 3.8,
   bodyRadius: 0.2,
+  wallClearance:.46,
+  cameraOcclusion:{nodeNameIncludes:["Envelope","04_STAIR"],materialNameIncludes:["F11 / interior safety glass"],clearance:.12},
   navRadius: 0.27,
   bounds: { x0: -7.76, x1: 7.76, z0: -6.5, z1: 6.5 },
   // Boss opens in the lobby facing into the room, third-person camera
-  // behind her; take control with WASD / joystick, or leave her be and
+  // behind her; take control with a ground click / optional WASD, or leave her be and
   // she patrols on her own.
   spawn: st("boss-entry", 0, 0.1, 4.3, PI, "stand", "lobby"),
   stations: {
@@ -142,11 +144,11 @@ export const y2OfficeMap: OfficeMapPlugin = {
     { floor: 0, x0: 4.39, z0: -2.08, x1: 4.91, z1: -1.56, seat: true, label: "stool" },
     { floor: 0, x0: -3.445, z0: 5.955, x1: -1.595, z1: 6.445, label: "library shelf" },
     // 2F glass partitions (door gaps left open between segments)
-    { floor: 1, x0: -7.81, z0: 0.17, x1: -3.39, z1: 0.27, label: "glass wall" },
-    { floor: 1, x0: -2.15, z0: -6.3, x1: -2.05, z1: -3.46, label: "glass wall" },
-    { floor: 1, x0: -2.15, z0: -1.82, x1: -2.05, z1: -0.26, label: "glass wall" },
-    { floor: 1, x0: -2.21, z0: 3.16, x1: -2.11, z1: 6.54, label: "glass wall" },
-    { floor: 1, x0: -2.21, z0: 0.545, x1: -2.11, z1: 1.695, label: "glass wall" },
+    { floor: 1, x0: -7.81, z0: 0.17, x1: -3.39, z1: 0.27, clearance:.42, label: "glass wall" },
+    { floor: 1, x0: -2.15, z0: -6.3, x1: -2.05, z1: -3.46, clearance:.42, label: "glass wall" },
+    { floor: 1, x0: -2.15, z0: -1.82, x1: -2.05, z1: -0.26, clearance:.42, label: "glass wall" },
+    { floor: 1, x0: -2.21, z0: 3.16, x1: -2.11, z1: 6.54, clearance:.42, label: "glass wall" },
+    { floor: 1, x0: -2.21, z0: 0.545, x1: -2.11, z1: 1.695, clearance:.42, label: "glass wall" },
     { floor: 1, x0: -6.645, z0: -4.955, x1: -3.215, z1: -1.525, seat: true, label: "meeting table+chairs" },
     { floor: 1, x0: -7.705, z0: 6.23, x1: -4.915, z1: 6.43, label: "screen" },
     { floor: 1, x0: -6.445, z0: 1.55, x1: -3.455, z1: 4.53, seat: true, label: "director seating" },
@@ -166,7 +168,7 @@ export const y2OfficeMap: OfficeMapPlugin = {
     { floor: 1, x: -6.96, z: -5.79, r: 0.36, label: "plant" },
     { floor: 1, x: -6.78, z: 5.37, r: 0.38, label: "plant" },
   ],
-  stair: { x0: 5.74, x1: 7.64, centerX: 6.69, zBottom: 4.55, zTop: -3.06 },
+  stair: { x0: 5.74, x1: 7.64, centerX: 6.69, zBottom: 4.55, zTop: -3.06, treads:20,railClearance:.60 },
   zones: [
     { id: "lobby", name: "前厅", floor: 0, point: [0.1, 4.3], look: [-2.84, -2.56], ring: true },
     { id: "work", name: "工位", floor: 0, point: [-1.55, -2.35], look: [-5.35, -3.64], ring: true },
@@ -195,6 +197,15 @@ export const y2OfficeMap: OfficeMapPlugin = {
     { id: "desk:3", floor: 0, x: -3.09, y: 0.95, z: -2.77, w: 1.3, h: 1.1, d: 0.9 },
     { id: "desk:4", floor: 0, x: -4.82, y: 0.95, z: -2.77, w: 1.3, h: 1.1, d: 0.9 },
     { id: "desk:5", floor: 0, x: -6.55, y: 0.95, z: -2.77, w: 1.3, h: 1.1, d: 0.9 },
+  ],
+  interactions:[
+    ...Array.from({length:6},(_,i)=>({stationId:`desk-seat-${i}`,label:"坐下办公",kind:"work" as const})),
+    ...Array.from({length:5},(_,i)=>({stationId:`meet-${i}`,label:"坐下开会",kind:"sit" as const})),
+    ...Array.from({length:3},(_,i)=>({stationId:`sofa-${i}`,label:"沙发休息",kind:"rest" as const})),
+    {stationId:"boss-seat",label:"坐下办公",kind:"work"},
+    {stationId:"coffee-stool-0",label:"坐下喝咖啡",kind:"coffee"},
+    {stationId:"coffee-stool-1",label:"坐下喝咖啡",kind:"coffee"},
+    {stationId:"design-seat",label:"坐下办公",kind:"work"},
   ],
   godHidePatterns: ["Envelope", "OUTSIDE"],
   godKeepMaterialIncludes: "F02",

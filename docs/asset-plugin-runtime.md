@@ -55,3 +55,12 @@ import bench from "../assets/demo-bench.glb.gz";
 ## 素材出处
 
 Mint chibi (CC0) 与团队已交付 V4 衍生岗位贴图/配件/30 动作；原始 V4 文件不重复提交进仓库，`scripts/restore-role-assets.py` 可从持有的授权源恢复（512px 纹理、提取独立饰件），保留母版。Y2 / 晴屿原 CC BY4.0 / CC0 归属继续见 README。星环观测站采用原有成品：Space Station Hub [vinish.dev](https://vinish.dev/free-3d-models/sci-fi-game-worlds/space-station-hub) CC BY 4.0；Cartoon Rocket Ship [Mint](https://mint.gg/free-3d-models/cartoon-rocket-ship) CC0；团队修改为星环展馆（附原创地面/标识等），压缩入库。许可：[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。
+
+
+### Ground navigation and interaction contracts
+
+The owner can click/tap a visible, walkable ground triangle instead of using a joystick. Mouse drag/touch gestures keep camera control; object and person picking take precedence. The navigation target is not a teleport. Existing grid/A* routes, occupancy checks and bounded substeps drive the actor; a repeated click replaces the destination. The visible ring and brief outcome notice communicate accepted, arrived, blocked and unavailable states. PC keyboard remains an optional control; the HUD has an explicit resume-patrol control.
+
+Map manifests may declare `wallClearance`, collider clearance, `stair.treads` / `stair.railClearance`, and `cameraOcclusion` identifying physical mesh/material addresses. The authored office stair has twenty actual steps at 0.19 m, a central safe lane and matching landing edges. The runtime rejects side entry/exit and floor jumps, uses the real selected surfaces, and checks first/third-person camera rays against the office enclosure, staircase and safety glass, independently of the overview's floor visibility. Other map packages retain their authored geometry and do not require this optional contract.
+
+The optional `interactions` array addresses real station IDs (work/meeting/coffee/rest). At most five nearby, unoccupied, reachable, same-floor actions display a small ring; tapping runs the normal path and existing action clip rather than pretending that arbitrary furniture supports a new action. Existing object and person targets remain available. The current office seats use Typing, SitDown, Coffee and LoungeIdle. The island's high sunlounger mount/dismount still requires dedicated safe approach/exit and validated animation anchors, so those objects are not misleadingly marked as a fully playable lie-down action. Real installed Muse and hardware-device behaviour requires separate verification.

@@ -1,0 +1,41 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {nextWalkSurface,stairBlockedOnFloor,stairHeight,stairInterior,stairLane} from "../client/src/engine/navigationSurface";
+import type {MapStair} from "../client/src/maps/types";
+const s:MapStair={x0:5.74,x1:7.64,centerX:6.69,zBottom:4.55,zTop:-3.06,treads:20,railClearance:.60};
+const FH=3.8,free=(floor:number,x:number,z:number)=>x>-7.3&&x<7.3&&z>-6&&z<6&&!stairBlockedOnFloor(s,floor,x,z);
+test("physical twenty treads follow the authored GLB, with safe lane clear of the left rail and outer wall",()=>{
+  assert.equal(stairHeight(s,FH,s.zBottom),0);
+  assert.equal(stairHeight(s,FH,s.zTop),FH);
+  assert.equal(stairHeight(s,FH,s.zBottom-.02),.19);
+  assert.equal(stairHeight(s,FH,(s.zBottom+s.zTop)/2),1.9);
+  assert.ok(stairLane(s,6.69));assert.ok(!stairLane(s,5.78));assert.ok(!stairLane(s,7.55));
+  assert.ok(stairBlockedOnFloor(s,1,5.50,1));assert.ok(stairBlockedOnFloor(s,0,6.69,1));
+  assert.ok(!stairBlockedOnFloor(s,0,6.69,4.78));assert.ok(!stairBlockedOnFloor(s,1,6.69,-3.38));
+});
+test("actual centreline substeps walk from lower landing to upper and back without floor jumps",()=>{
+  let p={x:s.centerX,y:0,z:s.zBottom+.42};let steps=0,maxDelta=0;
+  for(const end of [s.zTop-.43,s.zBottom+.42]){
+    const direction=Math.sign(end-p.z);
+    while(Math.abs(end-p.z)>.001){
+      const z=p.z+direction*Math.min(.055,Math.abs(end-p.z));
+      const y=nextWalkSurface(s,FH,2,p,p.x,z,free);
+      assert.notEqual(y,null,JSON.stringify({p,z}));
+      maxDelta=Math.max(maxDelta,Math.abs(y!-p.y));
+      if(stairInterior(s,z))assert.equal(y,stairHeight(s,FH,z));
+      p={x:p.x,y:y!,z};steps++;
+    }
+    assert.ok(Math.abs(p.y-(direction<0?FH:0))<1e-6);
+  }
+  assert.ok(steps>300);assert.ok(maxDelta<=.190001);
+});
+test("side entry and mid-stair side exit reject rather than teleport to other floor",()=>{
+  const mid={x:6.69,y:1.9,z:(s.zTop+s.zBottom)/2};
+  assert.equal(nextWalkSurface(s,FH,2,mid,5.80,mid.z,free),null);
+  assert.equal(nextWalkSurface(s,FH,2,{x:5.1,y:0,z:mid.z},6.69,mid.z,free),null);
+  assert.equal(nextWalkSurface(s,FH,2,{x:6.69,y:0,z:5},6.69,mid.z,free),null);
+  assert.equal(nextWalkSurface(s,FH,2,{x:6.69,y:3.8,z:-3.6},6.69,mid.z,free),null);
+  assert.equal(nextWalkSurface(s,FH,2,mid,3.2,mid.z,free),null);
+  assert.equal(nextWalkSurface(undefined,FH,1,{x:0,y:0,z:0},1,1,()=>true),0);
+  assert.equal(nextWalkSurface(undefined,FH,1,{x:0,y:1.9,z:0},1,1,()=>true),null);
+});

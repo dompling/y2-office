@@ -8,7 +8,7 @@
 // Two cameras, like a game:
 //  - FPS视角 (default): first person through the selected person's
 //    eyes, their own model hidden （不要安静正面）; 第三人称 is one tap
-//    away. Bottom avatar menu switches who you view and operate. WASD / arrows / joystick walk them around
+//    away. Bottom avatar menu switches who you view and operate. click ground or WASD / arrows walk them around
 //    (Shift runs), drag orbits, pinch/wheel zooms. Leave them alone
 //    for a few seconds and they free-roam on their own again.
 //  - 上帝视角： the dollhouse god view — drag pans, two-finger drag
@@ -53,6 +53,7 @@ import { qualityProfile, QUALITY_LABEL, readRenderQuality, saveRenderQuality, sl
 import { MapPackIndex } from "./plugins/mapPack";
 import { relativeMotion, THIRD_PERSON, thirdPersonBasis, thirdPersonProjection, godElevation, godFitDistance, collisionDistance, isTap, viewFov } from "./engine/cameraInput";
 import { applyMapArtDirection,mapHudPalette } from "./engine/mapArtDirection";
+import { nextWalkSurface, stairBlockedOnFloor, stairEnvelope, stairHeight, stairInterior, stairLane } from "./engine/navigationSurface";
 import { mountSceneObject, type MountedSceneObject } from "./plugins/sceneObjectsRuntime";
 
 const FIELDS = actionFields<typeof Actions>();
@@ -606,6 +607,12 @@ function OfficeSceneRuntime(props: RuntimeProps) {
   floorFocusRef.current = floorFocus;
   // Controlled person free-roaming (nobody driving) vs under the hand.
   const [controlledAuto, setControlledAuto] = useState(true);
+  const [navigationNotice,setNavigationNotice]=useState<{text:string;at:number}|null>(null);
+  useEffect(()=>{
+    if(!navigationNotice)return;
+    const timer=window.setTimeout(()=>setNavigationNotice(null),3000);
+    return ()=>window.clearTimeout(timer);
+  },[navigationNotice]);
   // Member the boss is standing next to (encounter prompt).
   const [nearMemberId, setNearMemberId] = useState<number | null>(null);
   const [dialogue, setDialogue] = useState<DialogueState | null>(null);
@@ -631,18 +638,13 @@ function OfficeSceneRuntime(props: RuntimeProps) {
   }>({ stage: "building", loaded: 0, total: 0, attempt: 1 });
   const [zoneName, setZoneName] = useState("");
 
-  // Joystick vector, written by the DOM joystick, read by the scene.
-  const joyRef = useRef({ x: 0, y: 0, active: false });
-  const joyPointerRef = useRef<number | null>(null);
-  const joyKnobRef = useRef<HTMLDivElement>(null);
-  const joyBaseRef = useRef<HTMLDivElement>(null);
-
   // Scene API the React layer calls (mode switches, dialogue, jumps).
   const sceneApiRef = useRef<{
     setMode: (mode: ViewMode) => void;
     switchPerson: (personId: number) => void;
     setFloorFocus: (focus: FloorFocus) => void;
     overview: () => void;
+    resumePatrol:()=>void;
     openDialogue: (memberId: number) => void;
     closeDialogue: () => void;
     showBubble: (personId: number, text: string) => void;
@@ -786,6 +788,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
   // never captures stale setState wrappers.
   const uiRef = useRef({
     setControlledAuto,
+    setNavigationNotice,
     setNearMemberId,
     setZoneName,
     setLoadStatus,
@@ -797,6 +800,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
   });
   uiRef.current = {
     setControlledAuto,
+    setNavigationNotice,
     setNearMemberId,
     setZoneName,
     setLoadStatus,
@@ -874,7 +878,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         c.setAttribute("tabindex", "0");
         c.setAttribute(
           "aria-label",
-          `${mapPlugin.name}：FPS第一人称视角（可切第三人称），WASD或摇杆走动，拖动转镜头，走到任何人面前按E对话；上帝视角拖动平移、双指旋转缩放。底部头像展开后点谁切到谁的视角并操作谁，空格跳跃，F键做动作。点击人物打招呼，再点看详情。`,
+          `${mapPlugin.name}：FPS第一人称视角（可切第三人称），点击可行走地面或WASD走动，拖动转镜头，走到任何人面前按E对话；上帝视角拖动平移、双指旋转缩放。底部头像展开后点谁切到谁的视角并操作谁，空格跳跃，F键做动作。点击人物打招呼，再点看详情。`,
         );
         c.className = "absolute inset-0 h-full w-full touch-none outline-none";
         c.style.cursor = "grab";
@@ -1094,16 +1098,11 @@ function OfficeSceneRuntime(props: RuntimeProps) {
 
       // ---------------------------------------------------------- collision
       type Pt = [number, number];
-      const inStairRect = (x: number, z: number, pad = 0) => {
-        const s = mapPlugin.stair;
-        if (!s) return false;
-        return x > s.x0 - pad && x < s.x1 + pad && z > s.zTop + pad && z < s.zBottom - pad;
-      };
       const BODY_R = mapPlugin.bodyRadius ?? 0.2;
       const NAV_R = mapPlugin.navRadius ?? 0.27;
       const free = (floor: number, x: number, z: number, r = BODY_R, ignore: Pt[] = []) => {
         const b = mapPlugin.bounds;
-        const inset = Math.max(0.18, r * 0.75);
+        const inset = Math.max(0.18, r * 0.75,mapPlugin.wallClearance??0);
         if (x < b.x0 + inset || x > b.x1 - inset || z < b.z0 + inset || z > b.z1 - inset)
           return false;
         const wa = mapPlugin.walkArea;
@@ -1116,10 +1115,11 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         }
         // The stair ramp is traversed on its centreline (nav) or via
         // groundFor (manual control), never as flat floor.
-        if (inStairRect(x, z, -0.02)) return false;
+        if (mapPlugin.stair&&stairBlockedOnFloor(mapPlugin.stair,floor,x,z)) return false;
         for (const o of mapPlugin.colliders) {
           if (o.floor !== floor) continue;
-          if (!(x > o.x0 - r && x < o.x1 + r && z > o.z0 - r && z < o.z1 + r)) continue;
+          const rr=Math.max(r,o.clearance??0);
+          if (!(x > o.x0 - rr && x < o.x1 + rr && z > o.z0 - rr && z < o.z1 + rr)) continue;
           if (o.seat) {
             // Only endpoints actually near this seat count: a start
             // station on another floor can share the same XZ footprint
@@ -1146,22 +1146,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       // Manual-control ground: returns the floor height at (x, z) given
       // where you are now, or null when blocked. Stairs only enter at
       // a landing or from the ramp itself; side edges are guarded.
-      const groundFor = (x: number, z: number, lastY: number): number | null => {
-        const s = mapPlugin.stair;
-        const r = BODY_R;
-        if (s && x > s.x0 - r * 0.2 && x < s.x1 + r * 0.2 && z < s.zBottom + 0.09 && z > s.zTop - 0.09) {
-          const h = clamp((s.zBottom - z) / (s.zBottom - s.zTop), 0, 1) * FH;
-          if (Math.abs(h - lastY) > 0.3) return null;
-          return h;
-        }
-        if (lastY > 0.28 && lastY < FH - 0.29) return null;
-        const floor = lastY >= FH - 0.29 ? 1 : 0;
-        if (s) {
-          if (floor === 1 && x > s.x0 - r && z > s.zTop + 0.01 && z < s.zBottom + 0.1 + r) return null;
-          if (floor === 0 && x > s.x0 - r && z < s.zBottom - 0.01 && z > s.zTop + 0.01) return null;
-        }
-        return free(floor, x, z, r) ? floor * FH : null;
-      };
+      const groundFor=(x:number,z:number,from:{x:number;y:number;z:number},ignore:Pt[]=[]) =>
+        nextWalkSurface(mapPlugin.stair,FH,mapPlugin.floors,from,x,z,(floor,nx,nz)=>free(floor,nx,nz,BODY_R,ignore));
 
       // ---------------------------------------------------------- nav graph
       // Grid per floor + a ramp chain up the stair centreline. Route
@@ -1192,11 +1178,16 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const count = Math.max(2, Math.ceil((s.zBottom - s.zTop) / 0.38));
         for (let k = 0; k <= count; k++) {
           const z = s.zBottom + 0.32 + ((s.zTop - 0.32 - (s.zBottom + 0.32)) * k) / count;
-          const y = clamp((s.zBottom - z) / (s.zBottom - s.zTop), 0, 1) * FH;
+          const y=stairHeight(s,FH,z);
           nodes.push({ x: s.centerX, y, z, floor: y > FH / 2 ? 1 : 0, ramp: true });
         }
       }
       const legal = nodes.map((n) => n.ramp || free(n.floor, n.x, n.z, NAV_R));
+      const landingLink=(ramp:NavNode,grid:NavNode)=>{
+        const s=mapPlugin.stair;
+        return !!s&&grid.floor===ramp.floor&&stairLane(s,grid.x)&&
+          (ramp.floor===0?grid.z>=s.zBottom:grid.z<=s.zTop)&&Math.hypot(grid.x-ramp.x,grid.z-ramp.z)<.85;
+      };
       const neighbours = (idx: number): number[] => {
         const n = nodes[idx];
         if (!n) return [];
@@ -1210,7 +1201,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             for (let k = 0; k < rampStart; k++) {
               const g = nodes[k];
               if (!g || !legal[k] || g.floor !== n.floor) continue;
-              if (Math.hypot(g.x - n.x, g.z - n.z) < 0.8) out.push(k);
+              if (landingLink(n,g)) out.push(k);
             }
           }
           return out;
@@ -1231,7 +1222,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         if (mapPlugin.stair && nodes.length > rampStart) {
           for (const end of [rampStart, nodes.length - 1]) {
             const g = nodes[end];
-            if (g && g.floor === n.floor && Math.hypot(g.x - n.x, g.z - n.z) < 0.8) out.push(end);
+            if (g&&landingLink(g,n)) out.push(end);
           }
         }
         return out;
@@ -1285,29 +1276,35 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           cand.push([(n.x - x) ** 2 + (n.z - z) ** 2 + (n.y - y) ** 2 * 4, k]);
         }
         cand.sort((p, q) => p[0] - q[0]);
-        for (const [, k] of cand.slice(0, 70)) {
-          const n = nodes[k];
-          if (!n) continue;
-          if (n.ramp) {
-            if (Math.hypot(n.x - x, n.z - z) < 0.85 && Math.abs(n.y - y) < 0.6) return k;
+        const stair=mapPlugin.stair;
+        const onStair=!!stair&&stairLane(stair,x)&&stairInterior(stair,z)&&Math.abs(y-stairHeight(stair,FH,z))<=.24;
+        for(const [,k] of cand.slice(0,100)){
+          const n=nodes[k];if(!n)continue;
+          if(n.ramp){
+            if(onStair&&Math.hypot(n.x-x,n.z-z)<.85&&Math.abs(n.y-y)<=.4)return k;
+            if(!onStair&&stair&&Math.abs(n.y-y)<.035&&
+              (k===rampStart||k===nodes.length-1)&&clearLine(floor,x,z,n.x,n.z,ignore))return k;
             continue;
           }
-          if (clearLine(floor, x, z, n.x, n.z, ignore)) return k;
+          if(!onStair&&Math.abs(y-floor*FH)<.05&&clearLine(floor,x,z,n.x,n.z,ignore))return k;
         }
-        return cand[0]?.[1] ?? -1;
+        return -1;
       }
       type PathPt = [number, number, number];
+      type WalkStation=MapStation&{walkY?:number};
+      const stationY=(s:MapStation)=>((s as WalkStation).walkY??s.floor*FH);
       function route(
         from: { x: number; y: number; z: number },
         to: MapStation,
       ): PathPt[] {
-        const toY = to.floor * FH;
-        const fromFloor = from.y > FH * 0.55 ? 1 : 0;
+        const toY=stationY(to);
+        const fromFloor=clamp(Math.round(from.y/FH),0,mapPlugin.floors-1);
+        const strictToRamp=Math.abs(toY-to.floor*FH)>.035;
         const ignore: Pt[] = [
           [from.x, from.z],
           [to.x, to.z],
         ];
-        if (fromFloor === to.floor && Math.abs(from.y - toY) < 0.3) {
+        if(!strictToRamp&&fromFloor===to.floor&&Math.abs(from.y-toY)<.035){
           if (clearLine(to.floor, from.x, from.z, to.x, to.z, ignore)) return [[to.x, toY, to.z]];
         }
         const a = nearNode(from.x, from.y, from.z, fromFloor, ignore);
@@ -2114,6 +2111,23 @@ function OfficeSceneRuntime(props: RuntimeProps) {
 
       // ---------------------------------------------------------- building
       let building: THREE.Group | null = null;
+      const cameraBlockers:THREE.Mesh[]=[];
+      const collisionRay=new THREE.Raycaster();
+      function geometryClearance(origin:THREE.Vector3,direction:THREE.Vector3,maxDistance:number){
+        const profile=mapPlugin.cameraOcclusion;
+        if(!profile||cameraBlockers.length===0)return maxDistance;
+        collisionRay.set(origin,direction);collisionRay.near=.015;collisionRay.far=maxDistance+.15;
+        // Raycast both sides of the actual static geometry without changing
+        // any drawn object's material settings. A wall is solid from inside
+        // and outside, including the stair tread, slab and rail.
+        const materials=new Map<THREE.Material,THREE.Side>();
+        for(const mesh of cameraBlockers)for(const m of Array.isArray(mesh.material)?mesh.material:[mesh.material])
+          if(!materials.has(m)){materials.set(m,m.side);m.side=THREE.DoubleSide;}
+        try {
+          const h=collisionRay.intersectObjects(cameraBlockers,false)[0];
+          return h?Math.max(.08,Math.min(maxDistance,h.distance-profile.clearance)):maxDistance;
+        } finally {for(const [m,side] of materials)m.side=side;}
+      }
       const godHidden: THREE.Object3D[] = [];
       let mapPack:MapPackIndex|null=null;
       const floorGroups: (THREE.Object3D | null)[] = mapPlugin.floorGroupPatterns.map(() => null);
@@ -2165,6 +2179,14 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         targets.push(ring);
       }
       ringGroup.visible = false;
+      const goalMarker=new THREE.Mesh(new THREE.RingGeometry(.22,.3,32),
+        new THREE.MeshBasicMaterial({color:0xffd18b,transparent:true,opacity:.7,side:THREE.DoubleSide,depthWrite:false}));
+      goalMarker.rotation.x=-PI/2;goalMarker.visible=false;scene.add(goalMarker);
+      type ActionAnchor={station:MapStation;label:string;kind:"sit"|"work"|"coffee"|"rest";root:THREE.Group;hit:THREE.Mesh};
+      const actionAnchors:ActionAnchor[]=[];
+      const actionRingGeometry=new THREE.RingGeometry(.18,.24,24);
+      const actionRingMaterial=new THREE.MeshBasicMaterial({color:0xffd9a6,transparent:true,opacity:.58,side:THREE.DoubleSide,depthWrite:false});
+      const actionHitMaterial=new THREE.MeshBasicMaterial({visible:false});
 
       // Invisible click boxes for the office functions.
       for (const spot of mapPlugin.hotspots) {
@@ -2238,6 +2260,12 @@ function OfficeSceneRuntime(props: RuntimeProps) {
               }
               if (o instanceof THREE.Mesh) {
                 const mats0 = Array.isArray(o.material) ? o.material : [o.material];
+                const profile=mapPlugin.cameraOcclusion;
+                if(profile){
+                  let matches=mats0.some(m=>profile.materialNameIncludes.some(q=>m.name.includes(q)));
+                  for(let n:THREE.Object3D|null=o;n&&!matches;n=n.parent)matches=profile.nodeNameIncludes.some(q=>n!.name.includes(q));
+                  if(matches)cameraBlockers.push(o);
+                }
                 const keepMat =
                   mapPlugin.godKeepMaterialIncludes &&
                   mats0.some((m) => m.name.includes(mapPlugin.godKeepMaterialIncludes as string));
@@ -2271,6 +2299,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           building.traverse(o=>{ if(o instanceof THREE.Mesh)meshCount++; });
           canvas.dataset.mapPlugin=mapPlugin.id;
           canvas.dataset.mapMeshes=String(meshCount);
+          canvas.dataset.cameraCollisionMeshes=String(cameraBlockers.length);
           canvas.dataset.cutawayHidden=String(godHidden.length);
           canvas.dataset.mapLoaded="true";
           applyVisibility();
@@ -2303,6 +2332,20 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         S.designSeat,
         ...S.wander,
       ];
+      for(const def of mapPlugin.interactions??[]){
+        const station=ALL_STATIONS.find(s=>s.id===def.stationId);
+        if(!station)continue;
+        const root=new THREE.Group();
+        root.name="action:"+station.id;
+        root.position.set(station.x,station.floor*FH+Math.max(.52,(station.seatLift??.29)+.28),station.z);
+        root.visible=false;
+        const ring=new THREE.Mesh(actionRingGeometry,actionRingMaterial);
+        ring.rotation.x=-PI/2;root.add(ring);
+        const hit=new THREE.Mesh(BOX,actionHitMaterial);
+        hit.scale.set(.55,.22,.55);hit.userData.ownerId="act:"+station.id;
+        hit.userData.mapFloor=station.floor;root.add(hit);targets.push(hit);
+        scene.add(root);actionAnchors.push({station,label:def.label,kind:def.kind,root,hit});
+      }
       function homeStation(person: Person): MapStation {
         if (person.isBoss) return S.bossSeat;
         if (person.kind === "design") return S.designSeat;
@@ -2330,7 +2373,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         a.heading = st.yaw;
         a.stuckT = 0;
         a.arrivalRetries = 0;
-        a.root.position.set(st.x, st.floor * FH, st.z);
+        a.root.position.set(st.x,stationY(st),st.z);
         a.root.rotation.y = st.yaw;
       }
       function desiredStations(): Map<number, MapStation | null> {
@@ -2361,8 +2404,9 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const desired = desiredStations();
         for (const other of actors) {
           if (other === a) continue;
-          const otherDesired = desired.get(other.person.id) ?? null;
-          if (otherDesired?.id === st.id) return true;
+          const otherDesired=desired.get(other.person.id)??null;
+          if(otherDesired?.id===st.id)return true;
+          if(control.active&&control.actorId===other.person.id&&control.destination?.id===st.id)return true;
           const d = Math.hypot(
             other.root.position.x - st.x,
             other.root.position.z - st.z,
@@ -2492,7 +2536,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       }
 
       // Control state: the owner drives the selected person with
-      // keys/joystick; after a few idle seconds they free-roam again
+      // ground clicks or keys; explicit destinations stay under owner control
       // (camera keeps following). Bottom avatar menu switches person.
       const control = {
         active: false,
@@ -2500,8 +2544,22 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         lastInputAt: 0,
         everControlled: false,
         moving: false,
-        running: false,
+        running:false,
+        path:[] as PathPt[],
+        destination:null as WalkStation|null,
+        startAnchor:null as Pt|null,
+        pose:false,
+        persistent:false,
+        blockedFor:0,
+        targetLabel:"",
       };
+      const notifyNavigation=(text:string)=>{
+        if(propsRef.current.worldActive)uiRef.current.setNavigationNotice({text,at:performance.now()});
+      };
+      function clearManualDestination(){
+        control.path=[];control.destination=null;control.blockedFor=0;control.targetLabel="";
+        control.pose=false;goalMarker.visible=false;canvas.dataset.navigationState="idle";
+      }
       const IDLE_RELEASE_MS = 14_000;
       function controlledActor(): Actor {
         return actors.find((a) => a.person.id === controlledIdRef.current) ?? bossActor;
@@ -2520,36 +2578,20 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         a.path = [];
         a.reactUntil = 0;
         a.graceUntil = 0;
-        // Standing up from a seat: step to the nearest free spot so
-        // manual collision doesn't trap them inside the desk collider.
-        const pos = a.root.position;
-        const floor = pos.y > FH * 0.55 ? 1 : 0;
-        if (Math.abs(pos.y - floor * FH) < 0.05 && !free(floor, pos.x, pos.z, BODY_R)) {
-          outer: for (const r of [0.55, 0.8, 1.05, 1.3]) {
-            for (let k = 0; k < 12; k++) {
-              const ang = (k / 12) * PI * 2 + 0.4;
-              const x = pos.x + Math.cos(ang) * r;
-              const z = pos.z + Math.sin(ang) * r;
-              if (
-                free(floor, x, z, BODY_R) &&
-                clearLine(floor, pos.x, pos.z, x, z, [[pos.x, pos.z], [x, z]], BODY_R)
-              ) {
-                pos.x = x;
-                pos.z = z;
-                break outer;
-              }
-            }
-          }
-        }
+        // Preserve the real starting position (including a seated anchor).
+        // The new route must walk the exit instead of teleporting.
+        control.startAnchor=[a.root.position.x,a.root.position.z];
         a.dest = null;
         a.action = "stand";
         a.forcedKey = "__controlled";
       }
       function releaseControl() {
         if (!control.active) return;
-        control.active = false;
-        control.moving = false;
-        control.running = false;
+        clearManualDestination();
+        control.persistent=false;control.startAnchor=null;
+        control.active=false;
+        control.moving=false;
+        control.running=false;
         uiRef.current.setControlledAuto(true);
         const a = actors.find((q) => q.person.id === control.actorId);
         if (a) {
@@ -2581,7 +2623,11 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             spot.x > bnd.x0 &&
             spot.x < bnd.x1 &&
             spot.z > bnd.z0 &&
-            spot.z < bnd.z1
+            spot.z < bnd.z1 &&
+            ((!!mapPlugin.stair&&stairLane(mapPlugin.stair,spot.x)&&stairInterior(mapPlugin.stair,spot.z)&&
+              Math.abs((spot.y??0)-stairHeight(mapPlugin.stair,FH,spot.z))<.24)||
+              (Math.abs((spot.y??0)-Math.round((spot.y??0)/FH)*FH)<.035&&
+              free(clamp(Math.round((spot.y??0)/FH),0,mapPlugin.floors-1),spot.x,spot.z,BODY_R,[[spot.x,spot.z]])))
           ) {
             const seat = ALL_STATIONS.find((st) => st.id === spot.dest);
             const floor = (spot.y ?? 0) > FH * 0.55 ? 1 : 0;
@@ -2609,7 +2655,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
                 zone: seat?.zone ?? "lobby",
                 seatLift: seat?.seatLift,
               });
-              a.root.position.y = spot.y ?? floor * FH;
+              a.root.position.y=mapPlugin.stair&&stairLane(mapPlugin.stair,spot.x)&&stairInterior(mapPlugin.stair,spot.z)?stairHeight(mapPlugin.stair,FH,spot.z):floor*FH;
               if (spot.walking && seat && Math.hypot(seat.x - spot.x, seat.z - spot.z) >= 0.6) {
                 // Resume the journey they were on.
                 a.dest = seat;
@@ -2786,7 +2832,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             Math.atan2(face.x - pos.x, face.z - pos.z),
             Math.min(1, dt * 6),
           );
-        } else if (!a.walking && a.dest && !isControlled) {
+        } else if (!a.walking&&a.dest&&(!isControlled||control.pose)) {
           a.heading = swingTo(a.heading, a.dest.yaw, Math.min(1, dt * 4));
         }
         if (a.walking && !reacting && !inDialogue) {
@@ -2875,64 +2921,24 @@ function OfficeSceneRuntime(props: RuntimeProps) {
               const dy = target[1] - pos.y;
               const dz = target[2] - pos.z;
               const dd = Math.hypot(dx, dz);
-              if (dd < 0.002) {
-                pos.y = target[1];
-                a.path.shift();
-                continue;
+              if(dd<.002){
+                if(Math.abs(pos.y-target[1])>.25){a.stuckT+=dt;if(a.stuckT>.9)escapeStuck(a);break;}
+                a.path.shift();continue;
               }
               const take = Math.min(dd, rem);
               const nx = pos.x + (dx / dd) * take;
               const nz = pos.z + (dz / dd) * take;
-              const ny = pos.y + dy * (take / dd);
-              // 穿模 guard: every step is collision-checked (the old
-              // code trusted the path, so separation pushes and
-              // corner shortcuts walked people through furniture).
-              // Ramp steps stay on the stair centreline instead.
-              const onRampStep = ny > 0.28 && ny < FH - 0.29;
-              const stepFloor = ny > FH * 0.55 ? 1 : 0;
-              const ignore: Pt[] = [[pos.x, pos.z]];
-              if (a.dest) ignore.push([a.dest.x, a.dest.z]);
-              let moved = false;
-              const stairZone = mapPlugin.stair;
-              const inStairZone =
-                stairZone !== undefined &&
-                nx > stairZone.x0 + 0.25 &&
-                nx < stairZone.x1 - 0.25 &&
-                nz > stairZone.zTop - 0.4 &&
-                nz < stairZone.zBottom + 0.4;
-              if (inStairZone && stairZone) {
-                // Stair entry/exit/ramp: height follows the ramp, the
-                // flat-floor free() test would block the first step.
-                const rampY =
-                  clamp((stairZone.zBottom - nz) / (stairZone.zBottom - stairZone.zTop), 0, 1) *
-                  FH;
-                if (Math.abs(ny - rampY) < 0.45) {
-                  pos.x = clamp(nx, stairZone.x0 + 0.32, stairZone.x1 - 0.32);
-                  pos.z = nz;
-                  pos.y = ny;
-                  moved = true;
-                }
-              }
-              if (!moved && onRampStep) {
-                const st = mapPlugin.stair;
-                pos.x = st ? clamp(nx, st.x0 + 0.32, st.x1 - 0.32) : nx;
-                pos.z = nz;
-                pos.y = ny;
-                moved = true;
-              } else if (!moved && free(stepFloor, nx, nz, BODY_R, ignore)) {
-                pos.x = nx;
-                pos.z = nz;
-                pos.y = ny;
-                moved = true;
-              } else if (free(stepFloor, nx, pos.z, BODY_R, ignore)) {
-                pos.x = nx;
-                pos.y = ny;
-                moved = true;
-              } else if (free(stepFloor, pos.x, nz, BODY_R, ignore)) {
-                pos.z = nz;
-                pos.y = ny;
-                moved = true;
-              }
+              const expectedY=pos.y+dy*(take/dd);
+              const ignore:Pt[]=[[pos.x,pos.z]];
+              if(a.dest)ignore.push([a.dest.x,a.dest.z]);
+              const tryStep=(x:number,z:number)=>{
+                const y=groundFor(x,z,pos,ignore);
+                if(y===null||Math.abs(y-expectedY)>.29)return false;
+                pos.set(x,y,z);return true;
+              };
+              // Always validate the actual floor or authored tread at
+              // the proposed X/Z, including short corner avoidance steps.
+              const moved=tryStep(nx,nz)||tryStep(nx,pos.z)||tryStep(pos.x,nz);
               if (!moved) {
                 // Blocked: don't clip through — stuck watchdog will
                 // step aside and replan.
@@ -2943,10 +2949,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
               a.phase += take * 7.4;
               a.heading = swingTo(a.heading, Math.atan2(dx, dz), Math.min(1, dt * 7));
               rem -= take;
-              if (take === dd) {
-                pos.y = target[1];
-                a.path.shift();
-              }
+              if(take===dd&&Math.hypot(pos.x-target[0],pos.z-target[2])<.03&&Math.abs(pos.y-target[1])<.25)a.path.shift();
             }
             if (Math.hypot(pos.x - a.anchorX, pos.z - a.anchorZ) > 0.3) {
               a.anchorX = pos.x;
@@ -2967,11 +2970,11 @@ function OfficeSceneRuntime(props: RuntimeProps) {
                 Math.abs(o.root.position.y - dest.floor * FH) < 1 &&
                 Math.hypot(o.root.position.x - dest.x, o.root.position.z - dest.z) < 0.5,
             );
-            if (away <= 0.18 && !occupant) {
+            if (away <= 0.06 && Math.abs(pos.y-stationY(dest))<.04 && !occupant) {
               enter(a, dest);
             } else if (
-              away > 0.18 &&
-              !occupant &&
+              away>.06&&Math.abs(pos.y-stationY(dest))<.04&&
+              !occupant&&
               clearLine(dest.floor, pos.x, pos.z, dest.x, dest.z, [
                 [pos.x, pos.z],
                 [dest.x, dest.z],
@@ -2995,19 +2998,20 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const walkingNow =
           (walking && !reacting && nowMs >= a.yieldUntil) ||
           (isControlled && control.moving);
+        const manualPose=isControlled&&control.pose&&!control.moving;
         const sit =
           !walking &&
-          !isControlled &&
+          (!isControlled||manualPose) &&
           (a.action === "type" || a.action === "meet" || a.action === "rest");
         const typing =
           !walking &&
-          !isControlled &&
+          (!isControlled||manualPose) &&
           a.action === "type" &&
-          (person.status === "busy" ||
+          (manualPose||person.status === "busy" ||
             person.status === "idle" ||
             (person.isBoss && flagsRef.current.bossDeveloping));
         const meetingGesture = !walking && a.action === "meet" && person.status === "meeting";
-        const sip = !walking && !isControlled && a.action === "sip";
+        const sip=!walking&&(!isControlled||manualPose)&&a.action==="sip";
         const offline = person.status === "offline";
         const u = Math.sin(a.phase);
         const breath = reduced ? 0 : Math.sin(globalT * 2.3 + a.person.id);
@@ -3255,7 +3259,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const me=controlledActor(),p=me.root.position;
         const kYaw=1-Math.exp(-16*dt);
         camYaw=swingTo(camYaw,camYawT,kYaw);
-        if(control.active&&!dialogueMemberId&&(control.moving||pointers.size>0))me.heading=swingTo(me.heading,camYaw,kYaw);
+        if(control.active&&!control.destination&&!dialogueMemberId&&(control.moving||pointers.size>0))me.heading=swingTo(me.heading,camYaw,kYaw);
         camEl=THIRD_PERSON.pitch;
         const basis=thirdPersonBasis(camYaw);
         const dir=new THREE.Vector3(...basis.back);
@@ -3272,14 +3276,18 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         }
         const available=(shoulder:number)=>{
           const ox=anchor.x+right.x*shoulder,oz=anchor.z+right.z*shoulder;
-          if(shoulder!==0&&!free(floor,ox,oz,.14,[[p.x,p.z]]))return 0;
-          let want:number=camDistT;
-          for(let d=.14;d<=camDistT+.001;d+=.14){
+          if(shoulder!==0&&!(mapPlugin.stair&&stairLane(mapPlugin.stair,ox)&&stairEnvelope(mapPlugin.stair,ox,oz))&&!free(floor,ox,oz,.14,[[p.x,p.z]]))return 0;
+          const origin=new THREE.Vector3(ox,anchor.y,oz);
+          let want=geometryClearance(origin,dir,camDistT);
+          const isOnStair=!!mapPlugin.stair&&stairLane(mapPlugin.stair,p.x)&&stairEnvelope(mapPlugin.stair,p.x,p.z);
+          for(let d=.14;d<=want+.001;d+=.14){
             const x=ox+dir.x*d,z=oz+dir.z*d,y=anchor.y+dir.y*d;
             const inside=x>bnd.x0+.12&&x<bnd.x1-.12&&z>bnd.z0+.12&&z<bnd.z1-.12;
             if(!inside){if(mapPlugin.walkArea)continue;want=Math.max(.14,d-.14);break;}
+            if(isOnStair&&mapPlugin.stair&&stairEnvelope(mapPlugin.stair,x,z)&&
+              y>stairHeight(mapPlugin.stair,FH,z)+.10)continue;
             if(y>p.y+1.9)continue;
-            if(!free(floor,x,z,.14,[[p.x,p.z]])){want=Math.max(.14,d-.14);break;}
+            if(!free(floor,x,z,.14,[[p.x,p.z]])){want=Math.max(.08,d-.14);break;}
           }
           return want;
         };
@@ -3320,11 +3328,9 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         camYaw = swingTo(camYaw, camYawT, kYaw);
         fpsPitch += (camElT - fpsPitch) * (1 - Math.exp(-18 * dt));
         if (!dialogueMemberId) me.heading = swingTo(me.heading, camYawT, kYaw);
-        const eye = new THREE.Vector3(
-          p.x + Math.sin(camYaw) * 0.1,
-          p.y + 1.3,
-          p.z + Math.cos(camYaw) * 0.1,
-        );
+        const eye=new THREE.Vector3(p.x,p.y+1.3,p.z);
+        const ahead=new THREE.Vector3(Math.sin(camYaw),0,Math.cos(camYaw));
+        eye.addScaledVector(ahead,geometryClearance(eye,ahead,.10));
         const look = new THREE.Vector3(
           eye.x + Math.sin(camYaw) * Math.cos(fpsPitch),
           eye.y + Math.sin(fpsPitch),
@@ -3378,7 +3384,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         cam.updateMatrixWorld();
       }
       function setMode(mode: ViewMode) {
-        held.clear(); resetJoystick();
+        held.clear();
         blend = {
           t0: performance.now(),
           fromPos: cam.position.clone(),
@@ -3404,7 +3410,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       function switchPerson(personId: number) {
         const a = actors.find((q) => q.person.id === personId);
         if (!a) return;
-        held.clear(); resetJoystick();
+        held.clear();
         if (control.active && control.actorId !== personId) releaseControl();
         blend = {
           t0: performance.now(),
@@ -3519,8 +3525,10 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             break;
           }
         }
+        const actionHit=hits.find(h=>String(h.object.userData.ownerId??"").startsWith("act:")&&h.distance<=buildingDist+.18&&h.distance>.08&&isObjectVisible(h.object));
+        if(actionHit&&(!hits[0]||actionHit.distance<=hits[0].distance+.65))return actionHit.object.userData.ownerId as string;
         for (const h of hits) {
-          if (h.distance > buildingDist + 0.45) continue;
+          if(h.distance>buildingDist+.45)continue;
           if (h.distance < 0.08) continue;
           if (!h.object.visible) continue;
           let node: THREE.Object3D | null = h.object;
@@ -3534,9 +3542,72 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         }
         return null;
       }
+      function isObjectVisible(o:THREE.Object3D){for(let n:THREE.Object3D|null=o;n;n=n.parent)if(!n.visible)return false;return true;}
+      function castGround(screenX:number,screenY:number):WalkStation|null{
+        if(!building)return null;
+        const rect=canvas.getBoundingClientRect();
+        ray.setFromCamera(new THREE.Vector2((screenX-rect.left)/rect.width*2-1,1-(screenY-rect.top)/rect.height*2),cam);
+        // A ground tap may not pass through an actual wall, glass panel,
+        // furniture, upper slab or underside. Query both triangle sides.
+        const originalSides=new Map<THREE.Material,THREE.Side>();
+        building.traverse(o=>{if(o instanceof THREE.Mesh)for(const m of Array.isArray(o.material)?o.material:[o.material])if(!originalSides.has(m)){originalSides.set(m,m.side);m.side=THREE.DoubleSide;}});
+        let hit:THREE.Intersection|undefined;
+        try{hit=ray.intersectObject(building,true).find(h=>h.distance>.02&&isObjectVisible(h.object));}
+        finally{for(const [m,side] of originalSides)m.side=side;}
+        if(!hit||!hit.face)return null;
+        const normal=hit.face.normal.clone().applyMatrix3(new THREE.Matrix3().getNormalMatrix(hit.object.matrixWorld)).normalize();
+        if(normal.y<.65)return null;
+        const point=hit.point,s=mapPlugin.stair;
+        if(s&&stairInterior(s,point.z)&&stairEnvelope(s,point.x,point.z,0)){
+          if(!stairLane(s,point.x))return null;
+          const y=stairHeight(s,FH,point.z);
+          if(Math.abs(point.y-y)>.28)return null;
+          return {id:"ground",x:s.centerX,z:point.z,floor:clamp(Math.round(y/FH),0,mapPlugin.floors-1),walkY:y,yaw:0,action:"stand",zone:"ground"};
+        }
+        const floor=Math.round(point.y/FH);
+        if(floor<0||floor>=mapPlugin.floors||Math.abs(point.y-floor*FH)>(mapPlugin.walkArea ? .26 : .16)||
+          !free(floor,point.x,point.z,BODY_R))return null;
+        return {id:"ground",x:point.x,z:point.z,floor,yaw:0,action:"stand",zone:"ground"};
+      }
+      function requestWalk(target:WalkStation,label=""){
+        if(propsRef.current.canControlBoss===false||flagsRef.current.paused||dialogueRef.current||!propsRef.current.worldActive)return false;
+        const a=controlledActor(),pos=a.root.position;
+        if(target.id!=="ground"&&stationBlocked(a,target)){notifyNavigation("这个位置有人或已被预留");return false;}
+        const path=route(pos,target);
+        if(!path.length){notifyNavigation("这里暂时走不过去");canvas.dataset.navigationRejected="unreachable";return false;}
+        takeControl(a);clearManualDestination();a.dest=null;a.action="stand";a.walking=false;
+        control.startAnchor=[pos.x,pos.z];control.destination=target;control.path=path;
+        control.targetLabel=label;control.persistent=true;control.lastInputAt=performance.now();
+        goalMarker.position.set(target.x,stationY(target)+.035,target.z);goalMarker.visible=true;
+        canvas.dataset.navigationState="walking";
+        canvas.dataset.navigationTarget=JSON.stringify({x:target.x,y:stationY(target),z:target.z,id:target.id});
+        canvas.dataset.navigationRejected="";
+        return true;
+      }
+      let markerClock=0;
+      function refreshActionAnchors(dt:number){
+        markerClock+=dt;if(markerClock<.25)return;markerClock=0;
+        const a=controlledActor(),p=a.root.position,floor=clamp(Math.round(p.y/FH),0,mapPlugin.floors-1);
+        const permitted=propsRef.current.worldActive&&propsRef.current.canControlBoss!==false&&!flagsRef.current.paused&&!dialogueRef.current;
+        const nearby=actionAnchors.filter(o=>permitted&&o.station.floor===floor&&
+          (viewModeRef.current!=="god"||floorFocusRef.current==="all"||Number(floorFocusRef.current)===floor)&&
+          Math.abs(p.y-floor*FH)<.05&&Math.hypot(o.station.x-p.x,o.station.z-p.z)<4.3&&
+          !stationBlocked(a,o.station)&&!(control.pose&&a.dest?.id===o.station.id)&&
+          clearLine(floor,p.x,p.z,o.station.x,o.station.z,[[p.x,p.z],[o.station.x,o.station.z]],BODY_R));
+        const selected=new Set(nearby.sort((x,y)=>Math.hypot(x.station.x-p.x,x.station.z-p.z)-Math.hypot(y.station.x-p.x,y.station.z-p.z)).slice(0,5));
+        for(const o of actionAnchors)o.root.visible=selected.has(o);
+        goalMarker.visible=control.active&&control.path.length>0&&!!control.destination&&
+          (viewModeRef.current!=="god"||floorFocusRef.current==="all"||Number(floorFocusRef.current)===control.destination.floor);
+        canvas.dataset.availableActions=JSON.stringify([...selected].map(o=>({id:o.station.id,label:o.label,kind:o.kind,floor:o.station.floor})));
+      }
       function handlePick(id: string | null) {
         if (!id) return;
         const p = propsRef.current;
+        if(id.startsWith("act:")){
+          const action=actionAnchors.find(o=>o.station.id===id.slice(4)&&o.root.visible);
+          if(action)requestWalk(action.station,action.label);
+          return;
+        }
         if (id.startsWith("spot:")) {
           jumpZone(id.slice(5));
           return;
@@ -3670,7 +3741,15 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         } else {
           tap = null;
         }
-        if (wasTap) handlePick(castRay(e.clientX, e.clientY));
+        if(wasTap){
+          const id=castRay(e.clientX,e.clientY);
+          if(id)handlePick(id);
+          else if(propsRef.current.canControlBoss!==false&&!dialogueRef.current){
+            const target=castGround(e.clientX,e.clientY);
+            if(target)requestWalk(target);
+            else {canvas.dataset.navigationRejected="not-walkable";notifyNavigation("请点击可行走的地面");}
+          }
+        }
       };
       const onPointerUp = (e: PointerEvent) => endPointer(e, true);
       const onPointerCancel = (e: PointerEvent) => endPointer(e, false);
@@ -3787,7 +3866,6 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         tap = null;
         gesture = null;
         lookDrag=false;
-        resetJoystick();
       };
       window.addEventListener("keydown", onKeyDown);
       window.addEventListener("keyup", onKeyUp);
@@ -3812,47 +3890,75 @@ function OfficeSceneRuntime(props: RuntimeProps) {
 
       // Manual movement of the selected person, camera-relative,
       // with wall/furniture collision (axis-separated slide).
-      function stepBossControl(dt: number) {
-        control.moving = false;
-        control.running = false;
-        if (
-          viewModeRef.current === "god" ||
-          propsRef.current.canControlBoss === false ||
-          flagsRef.current.paused ||
-          dialogueRef.current
-        ) {
-          if (control.active && viewModeRef.current === "god") releaseControl();
+      function stepBossControl(dt:number) {
+        control.moving=false;control.running=false;
+        if(propsRef.current.canControlBoss===false||flagsRef.current.paused||dialogueRef.current)return;
+        const isGod=viewModeRef.current==="god";
+        const ix=isGod?0:(held.has("KeyD")||held.has("ArrowRight")?1:0)-(held.has("KeyA")||held.has("ArrowLeft")?1:0);
+        const iz=isGod?0:(held.has("KeyW")||held.has("ArrowUp")?1:0)-(held.has("KeyS")||held.has("ArrowDown")?1:0);
+        const mag=Math.hypot(ix,iz),a=controlledActor(),pos=a.root.position;
+        if(control.active&&control.destination&&control.path.length&&mag<.12){
+          let rem=2.05*dt,travelled=0,blocked=false;
+          const dest=control.destination;
+          const ignore:Pt[]=[control.startAnchor??[pos.x,pos.z],[dest.x,dest.z]];
+          while(rem>1e-6&&control.path.length){
+            const p=control.path[0]!,dx=p[0]-pos.x,dz=p[2]-pos.z,dd=Math.hypot(dx,dz);
+            if(dd<.015){
+              if(Math.abs(pos.y-p[1])>.25){blocked=true;break;}
+              control.path.shift();continue;
+            }
+            const move=Math.min(rem,.06,dd),nx=pos.x+dx/dd*move,nz=pos.z+dz/dd*move;
+            const y=groundFor(nx,nz,pos,ignore);
+            if(y===null||actors.some(o=>o!==a&&Math.abs(o.root.position.y-y)<1.05&&Math.hypot(o.root.position.x-nx,o.root.position.z-nz)<.48)){
+              blocked=true;break;
+            }
+            pos.set(nx,y,nz);a.heading=swingTo(a.heading,Math.atan2(dx,dz),Math.min(1,dt*10));
+            travelled+=move;rem-=move;
+            if(move===dd&&Math.abs(y-p[1])<.25)control.path.shift();
+          }
+          a.phase+=travelled*7.4;control.moving=travelled>.001;
+          if(blocked){
+            control.blockedFor+=dt;
+            if(control.blockedFor>3){clearManualDestination();canvas.dataset.navigationState="blocked";notifyNavigation("路线被挡住了，请换个位置");}
+            else if(Math.floor((control.blockedFor-dt)/.65)!==Math.floor(control.blockedFor/.65)){
+              const retry=route(pos,dest);if(retry.length)control.path=retry;
+            }
+          }else if(travelled>.001)control.blockedFor=0;
+          if(!control.path.length&&control.destination){
+            if(Math.hypot(pos.x-dest.x,pos.z-dest.z)<=.08&&Math.abs(pos.y-stationY(dest))<.25){
+              const label=control.targetLabel;const interaction=dest.id!=="ground";
+              if(interaction&&stationBlocked(a,dest)){
+                clearManualDestination();canvas.dataset.navigationState="blocked";notifyNavigation("这个位置已被占用");
+              }else{
+                clearManualDestination();control.moving=false;control.pose=interaction;
+                if(interaction){a.dest=dest;a.action=dest.action;a.heading=dest.yaw;control.destination=dest;}
+                else {a.dest=null;a.action="stand";}
+                canvas.dataset.navigationState=interaction?"interacting":"arrived";
+                canvas.dataset.navigationArrived=JSON.stringify({x:pos.x,y:pos.y,z:pos.z,id:dest.id});
+                notifyNavigation(interaction?(label||"已开始互动"):"已到达");
+              }
+            }else{clearManualDestination();canvas.dataset.navigationState="blocked";notifyNavigation("终点不可达，请换个位置");}
+          }
           return;
         }
-        let ix =
-          (held.has("KeyD") || held.has("ArrowRight") ? 1 : 0) -
-          (held.has("KeyA") || held.has("ArrowLeft") ? 1 : 0);
-        let iz =
-          (held.has("KeyW") || held.has("ArrowUp") ? 1 : 0) -
-          (held.has("KeyS") || held.has("ArrowDown") ? 1 : 0);
-        const joy = joyRef.current;
-        if (joy.active && Math.hypot(joy.x, joy.y) > 0.16) {
-          ix = joy.x;
-          iz = -joy.y;
-        }
-        const mag = Math.hypot(ix, iz);
-        if (mag < 0.12) {
-          if (control.active && performance.now() - control.lastInputAt > IDLE_RELEASE_MS)
-            releaseControl();
+        if(isGod)return;
+        if(mag<.12){
+          if(control.active&&!control.persistent&&!control.pose&&performance.now()-control.lastInputAt>IDLE_RELEASE_MS)releaseControl();
           return;
         }
+        if(control.destination||control.pose){clearManualDestination();a.dest=null;a.action="stand";control.startAnchor=[pos.x,pos.z];}
+        control.persistent=false;
         takeControl();
         control.moving = true;
         const run = held.has("ShiftLeft") || held.has("ShiftRight") || mag > 0.92;
         control.running = run;
         const speed = (run ? 3.3 : 2.05) * Math.min(1, mag);
         const {x:mx,z:mz}=relativeMotion(camYaw,ix,iz);
-        const me = controlledActor();
-        const pos = me.root.position;
+        const me=a;
         const stepX = mx * speed * dt;
         const stepZ = mz * speed * dt;
         const tryMove = (nx: number, nz: number): boolean => {
-          const y = groundFor(nx, nz, pos.y);
+          const y=groundFor(nx,nz,pos,[control.startAnchor??[pos.x,pos.z]]);
           if (y === null) return false;
           for (const other of actors) {
             if (other === me) continue;
@@ -3974,6 +4080,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         switchPerson,
         setFloorFocus: () => {applyVisibility();if(viewModeRef.current==="god")overview(true);},
         overview: () => overview(),
+        resumePatrol:()=>releaseControl(),
         openDialogue: (memberId) => {
           dialogueMemberId = memberId;
           const a = actors.find((actor) => actor.person.id === memberId);
@@ -4136,6 +4243,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         globalT += dt;
         stepBossControl(dt);
         for (const a of actors) stepActor(a, dt);
+        refreshActionAnchors(dt);
+        if(goalMarker.visible&&!reduced){const pulse=1+.06*Math.sin(globalT*3);goalMarker.scale.set(pulse,pulse,1);}
         stepEncounter();
         if (ms - lastPosSave > 1000) {
           lastPosSave = ms;
@@ -4218,7 +4327,6 @@ function OfficeSceneRuntime(props: RuntimeProps) {
 
       return () => {
         disposed = true;
-        resetJoystick();
         clearHD();
         assetSession.close();
         savePositions();
@@ -4273,47 +4381,6 @@ function OfficeSceneRuntime(props: RuntimeProps) {
     "--scene-hud-active-ink":hudPalette.activeInk,"--scene-hud-focus":hudPalette.focus,
     "--scene-hud-ink":hudPalette.ink,"--scene-hud-notice":hudPalette.notice,"--scene-hud-link":hudPalette.link,
   } as CSSProperties;
-
-  const joystickHandlers = {
-    onPointerDown: (e: React.PointerEvent<HTMLDivElement>) => {
-      if(joyPointerRef.current!==null)return;
-      joyPointerRef.current=e.pointerId;
-      e.currentTarget.setPointerCapture(e.pointerId);
-      joyRef.current.active = true;
-      moveJoystick(e);
-    },
-    onPointerMove: (e: React.PointerEvent<HTMLDivElement>) => {
-      if (joyRef.current.active&&joyPointerRef.current===e.pointerId) moveJoystick(e);
-    },
-    onPointerUp: (e:React.PointerEvent<HTMLDivElement>) => {if(joyPointerRef.current===e.pointerId)resetJoystick();},
-    onPointerCancel: (e:React.PointerEvent<HTMLDivElement>) => {if(joyPointerRef.current===e.pointerId)resetJoystick();},
-    onLostPointerCapture: (e:React.PointerEvent<HTMLDivElement>)=>{if(joyPointerRef.current===e.pointerId)resetJoystick();},
-  };
-  function moveJoystick(e: React.PointerEvent<HTMLDivElement>) {
-    const base = joyBaseRef.current;
-    if (!base) return;
-    const rect = base.getBoundingClientRect();
-    const cx = rect.left + rect.width / 2;
-    const cy = rect.top + rect.height / 2;
-    let dx = e.clientX - cx;
-    let dy = e.clientY - cy;
-    const len = Math.hypot(dx, dy);
-    const max = 36;
-    if (len > max) {
-      dx = (dx / len) * max;
-      dy = (dy / len) * max;
-    }
-    joyRef.current.x = dx / max;
-    joyRef.current.y = dy / max;
-    if (joyKnobRef.current)
-      joyKnobRef.current.style.transform = `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px))`;
-  }
-  function resetJoystick() {
-    joyPointerRef.current=null;
-    joyRef.current = { x: 0, y: 0, active: false };
-    if (joyKnobRef.current)
-      joyKnobRef.current.style.transform = "translate(-50%, -50%)";
-  }
 
   return (
     <div
@@ -4400,11 +4467,12 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         </section>}
         {settingsOpen&&hudPanel==="help"&&<section id={hudId+"-help"} role="region" aria-label="操作与状态" className="pointer-events-auto max-h-[min(35dvh,320px)] w-72 max-w-full overflow-y-auto rounded-2xl bg-[#fffaf0]/97 p-3 shadow-2xl ring-1 ring-black/10">
           <div className="flex items-center justify-between gap-2"><h3 className="text-sm font-black text-[color:var(--scene-hud-ink)]">操作与状态</h3><SceneHudButton icon="close" label="收起操作与状态" onClick={()=>closeHud(true)}/></div>
-          <p role="status" className="mt-2 rounded-lg bg-[var(--scene-hud-notice)] p-2 text-xs font-bold text-[color:var(--scene-hud-ink)]">{viewMode==="god"?"上帝视角 · 观察地图":!canControlBoss?"观察模式":controlledAuto?`${controlledPerson?.name??"安静"}自由活动巡逻中`:`你正在控制${controlledPerson?.name??"安静"} · 松手一会儿自己活动`}</p>
+          <p role="status" className="mt-2 rounded-lg bg-[var(--scene-hud-notice)] p-2 text-xs font-bold text-[color:var(--scene-hud-ink)]">{!canControlBoss?"观察模式":controlledAuto?`${controlledPerson?.name??"安静"}自由活动巡逻中`:`你正在控制${controlledPerson?.name??"安静"} · 点击可行走地面移动`}</p>
+          {canControlBoss&&!controlledAuto&&<SceneHudButton icon="auto" label="恢复自由巡逻" onClick={()=>sceneApiRef.current?.resumePatrol()}/>}
           <ul className="mt-2 space-y-1.5 text-xs leading-relaxed text-[#5c5546]">
-            <li><b>人物视角：</b>摇杆 / WASD / 方向键移动；FPS 可上下左右环视、滚轮或捏合调焦距；第三人称固定肩后俯角与距离，仅水平拖转（遇障碍自动缩短、近处收肩并扩大视野）。空格跳跃。</li>
+            <li><b>人物视角：</b>点击或轻触可走地面自动寻路，PC也可用WASD；FPS 可上下左右环视、滚轮或捏合调焦距；第三人称固定肩后俯角与距离，仅水平拖转（遇障碍自动缩短、近处收肩并扩大视野）。空格跳跃。</li>
             <li><b>上帝视角：</b>拖动平移，右键或双指环视与缩放，点区域圆环跳转，楼层图标切换。</li>
-            <li><b>互动：</b>点击人物打招呼、再点详情；点击物件打开功能；靠近人物按 E 或点提示对话。</li>
+            <li><b>互动：</b>附近可用座位/工位会有微光，点击后走过去坐下或操作；地面点击可起身。点击人物与物件的既有功能保留。</li>
             <li><b>画质：</b>齿轮里的钻石图标切换自动、精细、高清；若设备卡顿自动保护可恢复。</li>
           </ul>
         </section>}
@@ -4423,27 +4491,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         {mapSwitchNotice&&<div role={mapSwitchNotice.failed?"alert":"status"} className="pointer-events-auto self-end max-w-64 rounded-xl bg-[#fffaf0]/95 px-3 py-2 text-[11px] font-medium text-[color:var(--scene-hud-ink)] shadow-lg">{mapSwitchNotice.text}</div>}
       </div>
 
-      {/* Joystick (boss view): thumb walks the boss, drag elsewhere
-          orbits the camera. */}
-      {viewMode !== "god" && canControlBoss && !dialogue && !webglError && (
-        <div
-          ref={joyBaseRef}
-          role="application"
-          aria-label={`移动摇杆：拖动让${controlledPerson?.name ?? "安静"}走动`}
-          className="absolute left-4 z-10 h-[112px] w-[112px] touch-none rounded-full border border-white/35 bg-black/25 shadow-lg backdrop-blur-[2px]"
-          style={{ bottom: `calc(${safeBottom} + 72px)` }}
-          {...joystickHandlers}
-        >
-          <span className="pointer-events-none absolute inset-0 grid place-content-center text-[10px] font-bold text-white/70">
-            移动
-          </span>
-          <div
-            ref={joyKnobRef}
-            className="pointer-events-none absolute left-1/2 top-1/2 h-12 w-12 rounded-full bg-[#fff5df]/90 shadow-md ring-1 ring-black/15"
-            style={{ transform: "translate(-50%, -50%)" }}
-          />
-        </div>
-      )}
+      {navigationNotice&&<div role="status" className="pointer-events-none absolute z-10 max-w-[80%] rounded-full bg-black/55 px-3 py-2 text-xs text-white shadow-lg" style={{left:"50%",transform:"translateX(-50%)",bottom:`calc(${safeBottom} + 78px)`}}>{navigationNotice.text}</div>}
 
       {/* Encounter prompt: the boss walked up to a member. */}
       {viewMode !== "god" && canControlBoss && nearMember && !dialogue && !webglError && (
