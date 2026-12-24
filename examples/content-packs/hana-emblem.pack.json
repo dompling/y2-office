@@ -1,0 +1,48 @@
+{
+  "schemaVersion": 2,
+  "engine": {
+    "min": 1,
+    "max": 1
+  },
+  "id": "example/hana-emblem",
+  "version": 1,
+  "kind": "scene-object",
+  "label": "Hana 岗位装饰 · 独立模型包示例",
+  "requiredCapabilities": [
+    "asset.glb",
+    "scene-object.model"
+  ],
+  "dependencies": [
+    {
+      "id": "hana",
+      "minVersion": 1,
+      "maxVersion": 1
+    }
+  ],
+  "assets": [
+    {
+      "id": "example/hana-emblem/model",
+      "version": 1,
+      "kind": "glb",
+      "assetKey": "hana-accessory",
+      "sha256": "ad91550a6ce7ec88ae042757b88873b894cfd120987eea58066862ba8b54675b",
+      "maxTransferBytes": 1048576,
+      "maxDecodedBytes": 2097152,
+      "required": true
+    }
+  ],
+  "credits": [
+    "Y2/Dots original Hana role derivative; source Mint Chibi Anime Catgirl CC0-1.0 https://mint.gg/free-3d-models/chibi-anime-catgirl"
+  ],
+  "model": {
+    "id": "hana-emblem-demo",
+    "asset": "example/hana-emblem/model",
+    "floor": 0,
+    "x": 0,
+    "y": 0,
+    "z": 0,
+    "yaw": 0,
+    "scale": 1,
+    "hotspot": "tasks"
+  }
+}

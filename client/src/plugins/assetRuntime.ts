@@ -19,7 +19,7 @@ const CACHE_BUDGET = 24 * 1024 * 1024;
 let cacheBytes = 0;
 // All callers use a validated, resolved absolute URL. The raw relative
 // manifest string is not a cache identity: document base can change.
-const cacheKey = (r: AssetResource) => JSON.stringify([r.id,r.version,r.kind,r.url]);
+const cacheKey = (r: AssetResource) => JSON.stringify([r.id,r.version,r.kind,r.url,r.sha256??null]);
 function forget(key: string) {
   const prior = cache.get(key);
   if (prior) cacheBytes -= prior.byteLength;
@@ -115,6 +115,16 @@ function assertBytes(r: AssetResource, bytes: Uint8Array) {
   }
 }
 
+async function assertIntegrity(r:AssetResource,bytes:ArrayBuffer){
+  if(r.sha256===undefined)return;
+  if(!globalThis.crypto?.subtle)throw new Error("SHA-256 verification unavailable in this browser context");
+  // Digest the decoded GLB/JPEG bytes, not the gzip transport. A gateway
+  // may legitimately decode gzip. Cache identity also includes the pin.
+  const hash=await globalThis.crypto.subtle.digest("SHA-256",bytes);
+  const hex=Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,"0")).join("");
+  if(hex!==r.sha256)throw new Error("Asset SHA-256 content hash mismatch");
+}
+
 /** A single map's resource lifetime. A bounded queue prioritizes the map and
  * shared rig; close() aborts fetch and queued work, and destroys parse results
  * that finish after unmount. Cache holds only validated bytes, never GPU data. */
@@ -192,7 +202,10 @@ export class AssetSession {
     return this.loadResolved(this.resolveResource(resource),parse,options);
   }
   private resolveResource(resource:AssetResource):AssetResource {
-    try{return {...resource,url:sameOriginUrl(resource.url).href};}
+    try{
+      if(resource.sha256!==undefined&&(typeof resource.sha256!=="string"||!/^[0-9a-f]{64}$/.test(resource.sha256)))throw new Error("Invalid asset SHA-256 pin");
+      return {...resource,url:sameOriginUrl(resource.url).href};
+    }
     catch(err){
       const message=err instanceof Error?err.message:String(err);
       this.emit({id:resource.id,phase:"failed",attempt:0,loaded:0,total:0,error:message});
@@ -277,6 +290,11 @@ export class AssetSession {
           assertBytes(r, decoded);
           bytes = decoded.buffer.slice(decoded.byteOffset, decoded.byteOffset+decoded.byteLength) as ArrayBuffer;
         }
+        // Pinned resources are verified before invoking any parser,
+        // including cache hits in case a prior consumer altered its view.
+        // Legacy compiled packs retain their original byte validation.
+        if(r.sha256!==undefined)await assertIntegrity(r,bytes);
+        if(controller.signal.aborted||this.closed)throw abortError();
         this.emit({id:r.id, phase:"decoding", attempt, loaded, total, cacheHit});
         // Parsing may not be abortable in Three. Dispose late results on
         // session close/timeout instead of attaching to an unloaded scene.

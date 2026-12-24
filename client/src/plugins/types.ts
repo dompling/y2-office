@@ -13,8 +13,11 @@ export interface AssetResource {
   maxTransferBytes: number;
   maxDecodedBytes: number;
   required: boolean;
+  /** Optional for compiled v1 resources; mandatory decoded-byte SHA-256 for content-pack v2. */
+  sha256?: string;
 }
 export type PluginKind = "map" | "character" | "scene-object" | "portrait";
+export interface PluginDependencyVersion {id:string;minVersion:number;maxVersion:number}
 export interface AssetPlugin {
   id: string;
   version: number;
@@ -22,6 +25,8 @@ export interface AssetPlugin {
   label: string;
   capabilities: readonly string[];
   dependencies?: readonly string[];
+  dependencyVersions?:readonly PluginDependencyVersion[];
+  contentContract?:{schemaVersion:2;engineMin:number;engineMax:number;requiredCapabilities:readonly string[]};
   assets: readonly AssetResource[];
   credits: readonly string[];
 }
@@ -39,11 +44,16 @@ export class PluginRegistry {
   register(plugin: AssetPlugin) {
     if (!plugin.id || !Number.isInteger(plugin.version) || plugin.version < 1 ||
         this.plugins.has(plugin.id)) throw new Error("Invalid/duplicate plugin: " + plugin.id);
+    const ranges=plugin.dependencyVersions??[];
+    if(new Set(ranges.map(r=>r.id)).size!==ranges.length||ranges.some(r=>!plugin.dependencies?.includes(r.id)||
+      !Number.isSafeInteger(r.minVersion)||!Number.isSafeInteger(r.maxVersion)||r.minVersion<1||r.maxVersion<r.minVersion))
+      throw new Error("Invalid plugin dependency versions: "+plugin.id);
     const local = new Set<string>();
     for (const asset of plugin.assets) {
       if (!asset.id || !asset.url || !Number.isInteger(asset.version) || asset.version < 1 ||
           !Number.isFinite(asset.maxTransferBytes) || asset.maxTransferBytes <= 0 ||
           !Number.isFinite(asset.maxDecodedBytes) || asset.maxDecodedBytes <= 0 ||
+          (asset.sha256!==undefined&&!/^[0-9a-f]{64}$/.test(asset.sha256)) ||
           local.has(asset.id) || this.assets.has(asset.id)) {
         throw new Error("Invalid/duplicate resource: " + asset.id);
       }
@@ -61,6 +71,11 @@ export class PluginRegistry {
       if(!plugin)throw new Error("Missing plugin dependency: "+id);
       visiting.add(id);
       for(const dep of plugin.dependencies??[])visit(dep);
+      for(const range of plugin.dependencyVersions??[]){
+        const actual=this.plugins.get(range.id);
+        if(!actual||actual.version<range.minVersion||actual.version>range.maxVersion)
+          throw new Error("Incompatible plugin dependency version: "+id+" -> "+range.id);
+      }
       visiting.delete(id);done.add(id);
     };
     for(const id of this.plugins.keys())visit(id);

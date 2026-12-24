@@ -61,9 +61,9 @@
 ## 5. P2 GameCore 模块化与内容包（依赖 1–4，逐子系统）
 预计 3–5 工作日，地图分块进一步按规模估算。
 - [x] RuntimeClock、NavigationCollision索引已有独立模块。
-- [ ] P2A 独立WorldManager候选：事务身份/唯一staging token、所有权释放、超时epoch、取消、迟到回调、现存active/失败分类抽离React；渲染真实首帧/存储仍由UI适配器确认，原PreparedAssets与AssetSession契约不变。51/51本地单元、严格引擎TS、独立真实OfficeScene/CSS通过；真实10项回归待完成。
+- [x] P2A 独立WorldManager已合main89a82e76：事务身份/唯一staging token、所有权释放、超时epoch、取消、迟到回调、现存active/失败分类抽离React；渲染真实首帧/存储仍由UI适配器确认，原PreparedAssets与AssetSession契约不变。51/51本地单元、严格引擎TS、独立真实OfficeScene/CSS通过；原10项回归结果已核实：51619138675 / product89a82e76 / test809d3545，9/10 jobs、281/282浏览器+51/51单元，唯一手机God测试因只触发平移、两指送达未观测而失败（方向不变）。同产品定向51620412192 / testc18ada5d / job159554555931 46/46、51/51：实际HUD齿轮触点(356,78)命中SVG/gear、scenePointers=[]、热点0、yaw0.6870不变；双触点实际命中CANVAS、pointerId8与9各down/move/up、无cancel，yaw0.6870→0.4010，真实画面斜度保持。若真实双指进入仍不旋转则失败，未放宽原断言。原9项成功+定向HUD46=283/283有效同产品浏览器；真实World29/29共20次切换均1/0解析、22租约，拒绝新GPU保持renderer11及旧map，两canvas上限、源字节缓存24,190,665B。main普通快进89a82e76。
 - [ ] 后续逐步拆分 AssetManager / RendererQuality / ActorAnimation / Interaction / InputOverlay。React 负责 UI、Muse状态交接。
-- [ ] 数据清单版本范围/内容哈希/依赖与能力，可信数据插件，不加载远程任意 JS。兼容原 schema v1，不合规明确诊断与回退。
+- [ ] P2B 数据内容清单v2候选已实现在独立分支：纯JSON、engine版本/依赖闭区间、必需能力、同源URL/builder key、来源许可、单包声明传输≤25MiB/解码≤64MiB、发布前临时注册表检查、不可变清单；SHA-256针对解gzip后字节，取资源及warm cache前验证、cache key含hash，错hash不进parser。旧三地图/角色v1继续兼容，未冒充已迁移。复用既有合法Hana配件GLB成为仅新增JSON/资产绑定的独立包示例，未改正式地图。54/54本地单元、严格TS、独立真实OfficeScene与content-pack渲染入口编译/CSS通过；20个负例均原子拒绝，实际56,140B解码、gzip/plain相同SHA，错误hash/warm篡改cache未进parser；PC/手机实际独立包draw/拾取/卸载同产品11项矩阵待验。
 - [ ] 第一版地图按楼层/房间独立 chunk，模型/碰撞/导航/交互地址一起加载管理；实证新数据地图不改核心即注册，声明内嵌地址和物理独立资源的区别。
 - [ ] 维护架构文档、开发示例、失败/资源回收/版本兼容验收。AI 真实链及 Muse 正式部署仍需另行授权。
 
