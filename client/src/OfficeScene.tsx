@@ -1415,6 +1415,23 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         return [];
       }
 
+      function seatAccess(s:MapStation):WalkStation|null{
+        if(!s.seatApproach)return null;
+        const [x,z]=s.seatApproach;
+        if(!free(s.floor,x,z,BODY_R)||!clearLine(s.floor,x,z,s.x,s.z,[[s.x,s.z]],BODY_R))return null;
+        return {id:"ground",x,z,floor:s.floor,yaw:s.yaw,action:"stand",zone:s.zone};
+      }
+      /** Start and finish a calibrated chair via its authored clear access
+       * point, not through its back/armrest or an arbitrary seat shortcut. */
+      function routeWithSeatAccess(from:{x:number;y:number;z:number},to:MapStation,departing?:MapStation|null):PathPt[]{
+        const exit=departing?.seatApproach&&departing.id!==to.id&&Math.hypot(from.x-departing.x,from.z-departing.z)<.12?seatAccess(departing):null;
+        if(departing?.seatApproach&&departing.id!==to.id&&Math.hypot(from.x-departing.x,from.z-departing.z)<.12&&!exit)return [];
+        const entry=to.seatApproach?seatAccess(to):null;if(to.seatApproach&&!entry)return [];
+        const middle=route(exit?{x:exit.x,y:stationY(exit),z:exit.z}:from,entry??to);
+        if(!middle.length)return [];
+        return [...(exit?[[exit.x,stationY(exit),exit.z] as PathPt]:[]),...middle,...(entry?[[to.x,stationY(to),to.z] as PathPt]:[])];
+      }
+
       // ---------------------------------------------------------- characters
       const targets: THREE.Object3D[] = [];
       function art(w: number, h: number, fn: (g: CanvasRenderingContext2D) => void) {
@@ -1457,6 +1474,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         clipName?: string;
         modelLift: number;
         seatFwd: number;
+        tailUnadjusted?:THREE.Quaternion;
+        tailLiftCurrent?:number;
         greetUntil?: number;
         reactStart: number;
         reactUntil: number;
@@ -1495,6 +1514,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         nextIdleAt: number;
       }
       const actors: Actor[] = [];
+      const tailAxis=new THREE.Vector3(1,0,0),tailOffset=new THREE.Quaternion();
 
       function part(
         parent: THREE.Object3D,
@@ -2454,7 +2474,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const p = a.root.position;
         if (!free(st.floor, st.x, st.z, BODY_R, [[st.x, st.z]])) return false;
         if (stationBlocked(a, st)) return false;
-        const path = route({ x: p.x, y: p.y, z: p.z }, st);
+        const path = routeWithSeatAccess({ x: p.x, y: p.y, z: p.z }, st,!a.walking?a.dest:null);
         if (!path.length) return false;
         a.dest = st;
         a.action = st.action;
@@ -2580,6 +2600,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         destination:null as WalkStation|null,
         startAnchor:null as Pt|null,
         pose:false,
+        seatTransition:false,
         persistent:false,
         blockedFor:0,
         targetLabel:"",
@@ -2589,7 +2610,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       };
       function clearManualDestination(){
         control.path=[];control.destination=null;control.blockedFor=0;control.targetLabel="";
-        control.pose=false;goalMarker.visible=false;canvas.dataset.navigationState="idle";
+        control.pose=false;control.seatTransition=false;goalMarker.visible=false;canvas.dataset.navigationState="idle";
       }
       const IDLE_RELEASE_MS = 14_000;
       function controlledActor(): Actor {
@@ -2752,7 +2773,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
               )
             )
               continue;
-            const rest = route({ x, y: pos.y, z }, a.dest);
+            const rest = routeWithSeatAccess({ x, y: pos.y, z }, a.dest);
             if (!rest.length) continue;
             a.path = [[x, pos.y, z], ...rest];
             a.walking = true;
@@ -2760,7 +2781,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           }
         }
         a.yieldUntil = performance.now() + 900;
-        const fresh = route({ x: pos.x, y: pos.y, z: pos.z }, a.dest);
+        const fresh = routeWithSeatAccess({ x: pos.x, y: pos.y, z: pos.z }, a.dest);
         if (fresh.length) a.path = fresh;
       }
 
@@ -3062,8 +3083,9 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         // than a sideways chibi stance. Face up/down the stairs, while
         // the camera remains independently rotatable in its safe rig.
         const bodyStair=mapPlugin.stair;
-        if(bodyStair&&stairLane(bodyStair,pos.x)&&stairInterior(bodyStair,pos.z)&&Math.abs(pos.y-stairHeight(bodyStair,FH,pos.z))<.25)
-          a.heading=stairBodyHeading(a.heading);
+        const onPhysicalTread=!!bodyStair&&stairLane(bodyStair,pos.x)&&stairInterior(bodyStair,pos.z)&&Math.abs(pos.y-stairHeight(bodyStair,FH,pos.z))<.25;
+        if(onPhysicalTread)a.heading=stairBodyHeading(a.heading);
+        if(sit&&a.dest?.seatApproach)a.heading=a.dest.yaw;
         a.root.rotation.y = a.heading;
         a.rig.position.y = (walkingNow ? 0.026 * Math.abs(u) : 0.006 * breath) + hop;
         a.hips.position.y = sit ? 0.58 : 0.505;
@@ -3124,6 +3146,10 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           a.nextIdleAt = nowMs + 38_000 + rng() * 35_000;
         }
         if (a.model && a.mixer) {
+          // Restore the unadjusted mixer pose before advancing any clip.
+          // Some V4 clips do not animate Tail1; never accumulate offsets.
+          const tail=a.model.getObjectByName("Tail1");
+          if(tail&&a.tailUnadjusted)tail.quaternion.copy(a.tailUnadjusted);
           let clip = "Idle";
           let timeScale = 1;
           let lift = 0;
@@ -3174,7 +3200,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             // Chibi shins are short: seated at the chair centre they
             // hang through the seat pan. Sit toward the front edge
             // so knees clear it and shins drop in front of the chair.
-            seatFwd = lounge ? 0.08 : 0.15;
+            seatFwd = a.dest?.seatForward??(lounge ? 0.08 : 0.15);
             const seated = ["Typing", "Coffee", "SitDown", "LoungeIdle"].includes(
               a.clipName ?? "",
             );
@@ -3203,6 +3229,19 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           );
           a.model.rotation.y = a.heading;
           a.mixer.update(reduced ? dt * 0.4 : dt);
+          if(tail){
+            const targetLift=onPhysicalTread?(bodyStair?.tailLift??0):sit?(a.dest?.tailLift??0):0;
+            const previous=a.tailLiftCurrent??0;
+            // Immediately apply the measured clearance when entering a
+            // constrained surface; blend back only on leaving.
+            const extra=targetLift>previous?targetLift:Math.max(targetLift,previous-dt*5);
+            a.tailLiftCurrent=extra;
+            if(extra>1e-4){
+              if(!a.tailUnadjusted)a.tailUnadjusted=new THREE.Quaternion();
+              a.tailUnadjusted.copy(tail.quaternion);
+              tail.quaternion.multiply(tailOffset.setFromAxisAngle(tailAxis,extra));
+            }else a.tailUnadjusted=undefined;
+          }
         }
         const waveArm = sip ? 0 : 1;
         for (let j = 0; j < 2; j++) {
@@ -3635,10 +3674,13 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         if(propsRef.current.canControlBoss===false||flagsRef.current.paused||dialogueRef.current||!propsRef.current.worldActive)return false;
         const a=controlledActor(),pos=a.root.position;
         if(target.id!=="ground"&&stationBlocked(a,target)){notifyNavigation("这个位置有人或已被预留");return false;}
-        const path=route(pos,target);
+        if(control.seatTransition&&control.path.length){notifyNavigation("先完成当前座椅进出动作");return false;}
+        const leaving=!a.walking?a.dest:null;
+        const path=routeWithSeatAccess(pos,target,leaving);
         if(!path.length){notifyNavigation("这里暂时走不过去");canvas.dataset.navigationRejected="unreachable";return false;}
         takeControl(a);clearManualDestination();a.dest=null;a.action="stand";a.walking=false;
         control.startAnchor=[pos.x,pos.z];control.destination=target;control.path=path;
+        control.seatTransition=!!target.seatApproach||!!leaving?.seatApproach;
         control.targetLabel=label;control.persistent=true;control.lastInputAt=performance.now();
         goalMarker.position.set(target.x,stationY(target)+.035,target.z);goalMarker.visible=true;
         canvas.dataset.navigationState="walking";
@@ -3655,7 +3697,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           (viewModeRef.current!=="god"||floorFocusRef.current==="all"||Number(floorFocusRef.current)===floor)&&
           Math.abs(p.y-floor*FH)<.05&&Math.hypot(o.station.x-p.x,o.station.z-p.z)<4.3&&
           !stationBlocked(a,o.station)&&!(control.pose&&a.dest?.id===o.station.id)&&
-          clearLine(floor,p.x,p.z,o.station.x,o.station.z,[[p.x,p.z],[o.station.x,o.station.z]],BODY_R));
+          (o.station.seatApproach?!!seatAccess(o.station)&&clearLine(floor,p.x,p.z,o.station.seatApproach[0],o.station.seatApproach[1],[[p.x,p.z]],BODY_R):clearLine(floor,p.x,p.z,o.station.x,o.station.z,[[p.x,p.z],[o.station.x,o.station.z]],BODY_R)));
         const selected=new Set(nearby.sort((x,y)=>Math.hypot(x.station.x-p.x,x.station.z-p.z)-Math.hypot(y.station.x-p.x,y.station.z-p.z)).slice(0,5));
         for(const o of actionAnchors)o.root.visible=selected.has(o);
         goalMarker.visible=control.active&&control.path.length>0&&!!control.destination&&
@@ -3959,7 +4001,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const ix=isGod?0:(held.has("KeyD")||held.has("ArrowRight")?1:0)-(held.has("KeyA")||held.has("ArrowLeft")?1:0);
         const iz=isGod?0:(held.has("KeyW")||held.has("ArrowUp")?1:0)-(held.has("KeyS")||held.has("ArrowDown")?1:0);
         const mag=Math.hypot(ix,iz),a=controlledActor(),pos=a.root.position;
-        if(control.active&&control.destination&&control.path.length&&mag<.12){
+        if(control.active&&control.destination&&control.path.length&&(mag<.12||control.seatTransition)){
           let rem=2.05*dt,travelled=0,blocked=false;
           const dest=control.destination;
           const ignore:Pt[]=[control.startAnchor??[pos.x,pos.z],[dest.x,dest.z]];
@@ -3983,7 +4025,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             control.blockedFor+=dt;
             if(control.blockedFor>3){clearManualDestination();canvas.dataset.navigationState="blocked";notifyNavigation("路线被挡住了，请换个位置");}
             else if(Math.floor((control.blockedFor-dt)/.65)!==Math.floor(control.blockedFor/.65)){
-              const retry=route(pos,dest);if(retry.length)control.path=retry;
+              if(!control.seatTransition){const retry=routeWithSeatAccess(pos,dest);if(retry.length)control.path=retry;}
             }
           }else if(travelled>.001)control.blockedFor=0;
           if(!control.path.length&&control.destination){
@@ -4008,6 +4050,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           if(control.active&&!control.persistent&&!control.pose&&performance.now()-control.lastInputAt>IDLE_RELEASE_MS)releaseControl();
           return;
         }
+        if(control.pose&&a.dest?.seatApproach){const access=seatAccess(a.dest);if(access)requestWalk(access);return;}
         if(control.destination||control.pose){clearManualDestination();a.dest=null;a.action="stand";control.startAnchor=[pos.x,pos.z];}
         control.persistent=false;
         takeControl();

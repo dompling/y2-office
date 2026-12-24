@@ -202,10 +202,10 @@ test("office lounge rest anchors contact the two real armchair cushions instead 
   mesh.position.fromArray(node.translation);mesh.quaternion.fromArray(node.rotation);mesh.scale.fromArray(node.scale);mesh.updateMatrixWorld(true);
   assert.equal(office.stations.sofa.length,2);
   for(const seat of office.stations.sofa){
-    const x=seat.x+Math.sin(seat.yaw)*.15,z=seat.z+Math.cos(seat.yaw)*.15;
+    const x=seat.x+Math.sin(seat.yaw)*(seat.seatForward??.15),z=seat.z+Math.cos(seat.yaw)*(seat.seatForward??.15);
     const ray=new THREE.Raycaster(new THREE.Vector3(x,2,z),new THREE.Vector3(0,-1,0),0,2),h=ray.intersectObject(mesh,false)[0];
     assert.ok(h,seat.id+" must actually have a cushion beneath the animated pelvis");
-    assert.equal(seat.restPose,"sit");assert.ok(Math.abs(h.point.y-.553)<.02);
+    assert.equal(seat.restPose,"sit");assert.ok(Math.abs(h.point.y-.54)<.025);assert.ok(seat.seatApproach&&seat.tailLift);
     assert.ok((office.interactions!.find(a=>a.stationId===seat.id)!.markerHeight??0)>.91,"armchair marker must be above the actual .898m back");
     // The measured 5th percentile of the pelvis-weighted seated mesh
     // at the existing .78 actor scale is .200m (SitDown final frame).

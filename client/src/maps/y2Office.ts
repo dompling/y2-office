@@ -109,8 +109,11 @@ export const y2OfficeMap: OfficeMapPlugin = {
       // The original Lounge_Set_107 contains two actual armchairs, not
       // a continuous three-seat sofa. Cushion top measured at y=.553m;
       // SitDown's pelvis-weighted support surface is .200m at scale .78.
-      {...st("sofa-0", 0, -4.86, 1.88, .42, "rest", "lounge", .35),restPose:"sit"},
-      {...st("sofa-1", 0, -4.86, 4.18, PI-.42, "rest", "lounge", .35),restPose:"sit"},
+      // At the measured front support point the short chibi shins no
+      // longer pass through the upholstery. The access points lie just
+      // outside the actual front/side footprint and coffee table.
+      {...st("sofa-0", 0, -4.86+Math.sin(.42)*.37, 1.88+Math.cos(.42)*.37, .42, "rest", "lounge", .34),restPose:"sit",seatForward:0,seatApproach:[-3.88,2.30],tailLift:35*PI/180},
+      {...st("sofa-1", 0, -4.86+Math.sin(.42)*.37, 4.18-Math.cos(.42)*.37, PI-.42, "rest", "lounge", .34),restPose:"sit",seatForward:0,seatApproach:[-3.88,3.76],tailLift:35*PI/180},
     ],
     coffeeStools: [
       st("coffee-stool-0", 0, 2.25, -1.82, PI, "sip", "coffee", 0.4),
@@ -181,7 +184,7 @@ export const y2OfficeMap: OfficeMapPlugin = {
     { floor: 1, x: -6.96, z: -5.79, r: 0.36, label: "plant" },
     { floor: 1, x: -6.78, z: 5.37, r: 0.38, label: "plant" },
   ],
-  stair: { x0: 5.74, x1: 7.64, centerX: 6.69, zBottom: 4.55, zTop: -3.06, treads:20,railClearance:.60 },
+  stair: { x0: 5.74, x1: 7.64, centerX: 6.69, zBottom: 4.55, zTop: -3.06, treads:20,railClearance:.60,tailLift:65*PI/180 },
   zones: [
     { id: "lobby", name: "前厅", floor: 0, point: [0.1, 4.3], look: [-2.84, -2.56], ring: true },
     { id: "work", name: "工位", floor: 0, point: [-1.55, -2.35], look: [-5.35, -3.64], ring: true },

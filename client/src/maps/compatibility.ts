@@ -24,7 +24,7 @@ export function mapCompatibility(map:OfficeMapPlugin):string|null{
     const s=map.stair;
     if(!finite(s.x0,s.x1,s.zTop,s.zBottom,s.centerX)||s.x1<=s.x0||s.zBottom<=s.zTop||
       s.centerX<=s.x0||s.centerX>=s.x1||(s.treads!==undefined&&(!Number.isInteger(s.treads)||s.treads<2||s.treads>100))||
-      (s.railClearance!==undefined&&(!finite(s.railClearance)||s.railClearance<0||s.railClearance>=(s.x1-s.x0)/2)))return "Invalid physical stair profile";
+      (s.railClearance!==undefined&&(!finite(s.railClearance)||s.railClearance<0||s.railClearance>=(s.x1-s.x0)/2))||(s.tailLift!==undefined&&(!finite(s.tailLift)||s.tailLift<0||s.tailLift>1.3)))return "Invalid physical stair profile";
   }
   if(map.cameraOcclusion&&(!finite(map.cameraOcclusion.clearance)||map.cameraOcclusion.clearance<.05||map.cameraOcclusion.clearance>.3||!Array.isArray(map.cameraOcclusion.nodeNameIncludes)||!Array.isArray(map.cameraOcclusion.materialNameIncludes)))return "Invalid camera occlusion profile";
   if(map.cameraOcclusion?.seals){
@@ -41,6 +41,8 @@ export function mapCompatibility(map:OfficeMapPlugin):string|null{
     if(new Set(map.interactions.map(i=>i.stationId)).size!==map.interactions.length)return "Duplicate interaction anchors";
     for(const i of map.interactions){
       const s=stations.find(s=>s?.id===i.stationId);
+      if(s?.seatApproach&&(!Array.isArray(s.seatApproach)||s.seatApproach.length!==2||!finite(...s.seatApproach)||s.seatApproach[0]<b.x0||s.seatApproach[0]>b.x1||s.seatApproach[1]<b.z0||s.seatApproach[1]>b.z1))return "Invalid seat approach";
+      if(s?.seatForward!==undefined&&(!finite(s.seatForward)||s.seatForward<0||s.seatForward>.6)||s?.tailLift!==undefined&&(!finite(s.tailLift)||s.tailLift<0||s.tailLift>1.3))return "Invalid seat pose";
       if(!s||!i.label||s.action==="stand"||!["sit","work","coffee","rest"].includes(i.kind)||(i.markerHeight!==undefined&&(!finite(i.markerHeight)||i.markerHeight<.2||i.markerHeight>1.8)))return "Unknown or unusable interaction anchor";
     }
   }

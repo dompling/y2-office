@@ -50,6 +50,10 @@ export interface MapStation {
   seatLift?: number;
   /** Authored support pose, not inferred from station IDs; absent keeps legacy behaviour. */
   restPose?: "sit" | "recline";
+  /** Calibrated authored seat front and unobstructed approach on the floor. */
+  seatForward?:number;
+  seatApproach?:readonly [number,number];
+  tailLift?:number;
 }
 
 /** Axis-aligned footprint people walk around. */
@@ -121,6 +125,7 @@ export interface MapStair {
   /** Physical number of steps and character half-width clearance. */
   treads?:number;
   railClearance?:number;
+  tailLift?:number;
 }
 
 export interface OfficeMapPlugin {
