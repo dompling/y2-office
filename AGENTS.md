@@ -21,3 +21,8 @@ This artifact's data lives in `~/workspace/ts-spaces/<slug>/app.db`, managed by
 the app. If you are the main agent, follow your own Artifacts instructions for
 reading and changing a web artifact's records. Do not run sqlite or scripts
 against `~/workspace/ts-spaces/<slug>/app.db`.
+
+## Y2 rules
+- Assets in client/src/assets must be committed, not ignored.
+- .env local only, .env.example in repo.
+- Pull from GitHub, then update Space only when user asks.
