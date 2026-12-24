@@ -27,6 +27,14 @@ export function mapCompatibility(map:OfficeMapPlugin):string|null{
       (s.railClearance!==undefined&&(!finite(s.railClearance)||s.railClearance<0||s.railClearance>=(s.x1-s.x0)/2)))return "Invalid physical stair profile";
   }
   if(map.cameraOcclusion&&(!finite(map.cameraOcclusion.clearance)||map.cameraOcclusion.clearance<.05||map.cameraOcclusion.clearance>.3||!Array.isArray(map.cameraOcclusion.nodeNameIncludes)||!Array.isArray(map.cameraOcclusion.materialNameIncludes)))return "Invalid camera occlusion profile";
+  if(map.cameraOcclusion?.seals){
+    if(!Array.isArray(map.cameraOcclusion.seals)||new Set(map.cameraOcclusion.seals.map(s=>s.id)).size!==map.cameraOcclusion.seals.length)return "Invalid interior seam seals";
+    for(const s of map.cameraOcclusion.seals)if(!s.id||!s.materialPrefix||!finite(s.x,s.y,s.z,s.width,s.height,s.depth)||s.width<=0||s.height<=0||s.depth<=0||s.width>.5||s.height>.5||s.depth>map.bounds.z1-map.bounds.z0+.5)return "Invalid interior seam seal";
+  }
+  if(map.cameraOcclusion?.stairCamera){
+    const s=map.cameraOcclusion.stairCamera;
+    if(!map.stair||!finite(s.inset,s.maxSideYaw)||s.inset<.08||s.inset>=(map.stair.x1-map.stair.x0)/2||s.maxSideYaw<.25||s.maxSideYaw>1.2)return "Invalid stair camera corridor";
+  }
   if(map.interactions){
     if(!Array.isArray(map.interactions))return "Invalid interaction anchors";
     const stations=[map.spawn,map.stations.bossSeat,map.stations.bossBoard,...(map.stations.desks??[]),...(map.stations.meet??[]),...(map.stations.sofa??[]),...(map.stations.coffeeStools??[]),map.stations.coffeeBack,map.stations.designSeat,...(map.stations.wander??[])];

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {relativeMotion,THIRD_PERSON,thirdPersonBasis,thirdPersonProjection,godElevation,godFitDistance,collisionDistance,isTap,viewFov} from "../client/src/engine/cameraInput";
+import {relativeMotion,THIRD_PERSON,thirdPersonBasis,thirdPersonProjection,godElevation,godFitDistance,collisionDistance,isTap,viewFov,stairCameraYaw} from "../client/src/engine/cameraInput";
 test("WASD is relative to displayed heading, diagonals normalized",()=>{
   assert.deepEqual(relativeMotion(0,0,1),{x:0,z:1});
   assert.deepEqual(relativeMotion(0,1,0),{x:-1,z:0});
@@ -60,4 +60,13 @@ test("FPS pinch/wheel changes visible FOV, other modes keep viewport framing",()
   assert.equal(viewFov(1366/768,"boss",1.6),65);
   assert.ok(viewFov(390/844,"fps",1.5)<72);
   assert.equal(viewFov(.5,"fps",10),35);
+});
+
+test("stair camera remains forward/backwards along the safe corridor rather than across its rail",()=>{
+  for(let yaw=-Math.PI*2;yaw<=Math.PI*2;yaw+=.03){
+    const v=stairCameraYaw(yaw,.55);assert.ok(Math.abs(Math.sin(v))<=Math.sin(.55)+1e-8);
+    assert.ok(Math.abs(Math.asin(thirdPersonBasis(v).back[1])-.34)<1e-8);
+  }
+  assert.ok(Math.abs(stairCameraYaw(.3,.55)-.3)<1e-8);
+  assert.ok(Math.abs(stairCameraYaw(Math.PI/2,.55)-.55)<1e-8);
 });

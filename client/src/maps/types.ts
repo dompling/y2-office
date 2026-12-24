@@ -142,7 +142,12 @@ export interface OfficeMapPlugin {
   /** Indoor outer wall clearance for the chibi model's actual head width. */
   wallClearance?:number;
   /** Actual static geometry used to limit person camera segments. */
-  cameraOcclusion?:{nodeNameIncludes:readonly string[];materialNameIncludes:readonly string[];clearance:number};
+  cameraOcclusion?:{nodeNameIncludes:readonly string[];materialNameIncludes:readonly string[];clearance:number;
+    /** Local, authored gaps in otherwise solid interior shell. Closed with the existing named building material, hidden with the God cutaway. */
+    seals?:readonly {id:string;x:number;y:number;z:number;width:number;height:number;depth:number;materialPrefix:string}[];
+    /** Keep the third person camera inside the physical stair corridor (map units/radians). */
+    stairCamera?:{inset:number;maxSideYaw:number}
+  };
   /** Explicit authored seats only: not every NPC anchor is a user action. */
   interactions?:readonly {stationId:string;label:string;kind:"sit"|"work"|"coffee"|"rest";markerHeight?:number}[];
   schemaVersion: 1;

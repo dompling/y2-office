@@ -218,3 +218,25 @@ test("office lounge rest anchors contact the two real armchair cushions instead 
   }
   geom.dispose();mat.dispose();
 });
+
+
+test("authored east-stair seam closes actual 0.20m wall gap without occupying the stair lane",()=>{
+  const office=MAP_PLUGINS.find(m=>m.id==="y2-office")!,blob=zlib.gunzipSync(readResource(office.modelAsset)),d=doc(office.modelAsset),bin=28+blob.readUInt32LE(12);
+  const wall=d.nodes.find((n:any)=>n.name==="Envelope / 1").children.map((i:number)=>d.nodes[i]).find((n:any)=>n.name==="custom F01 / Travertine cream microcement");
+  assert.ok(wall);const prim=d.meshes[wall.mesh].primitives[0];
+  const values=(id:number,count:number)=>{const a=d.accessors[id],v=d.bufferViews[a.bufferView],width=a.componentType===5123?2:4,start=bin+(v.byteOffset??0)+(a.byteOffset??0),stride=v.byteStride??width*count,out=[];for(let i=0;i<a.count;i++)for(let k=0;k<count;k++){const p=start+i*stride+k*width;out.push(a.componentType===5126?blob.readFloatLE(p):width===2?blob.readUInt16LE(p):blob.readUInt32LE(p));}return out;};
+  const g=new THREE.BufferGeometry();g.setAttribute("position",new THREE.Float32BufferAttribute(values(prim.attributes.POSITION,3),3));g.setIndex(values(prim.indices,1));
+  const mat=new THREE.MeshBasicMaterial({side:THREE.DoubleSide}),existing=new THREE.Mesh(g,mat),def=office.cameraOcclusion!.seals![0]!,sealed=new THREE.Mesh(new THREE.BoxGeometry(def.width,def.height,def.depth),mat);
+  sealed.position.set(def.x,def.y,def.z);sealed.updateMatrixWorld(true);
+  assert.ok(def.x-def.width/2>office.stair!.x1,"must not narrow the actual stair");
+  const ray=(y:number,z:number)=>new THREE.Raycaster(new THREE.Vector3(6.69,y,z),new THREE.Vector3(1,0,0),0,2);
+  for(const z of [-3,.8,4.5]){
+    assert.ok(ray(3.55,z).intersectObject(existing,false).length>0);
+    assert.equal(ray(3.70,z).intersectObject(existing,false).length,0);
+    assert.ok(ray(3.70,z).intersectObject(sealed,false).length>0);
+    assert.equal(ray(3.20,z).intersectObject(sealed,false).length,0,"leave original wall and legitimate windows unmodified");
+  }
+  assert.equal(ray(3.70,-6).intersectObject(sealed,false).length,0);
+  console.log("STAIR SEAM",def.id,"top gap closed y=",def.y-def.height/2,def.y+def.height/2,"east wall",def.x-def.width/2);
+  g.dispose();sealed.geometry.dispose();mat.dispose();
+});

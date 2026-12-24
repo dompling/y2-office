@@ -67,7 +67,14 @@ export const y2OfficeMap: OfficeMapPlugin = {
   floorHeight: 3.8,
   bodyRadius: 0.2,
   wallClearance:.46,
-  cameraOcclusion:{nodeNameIncludes:["Envelope","04_STAIR"],materialNameIncludes:["F11 / interior safety glass"],clearance:.12},
+  cameraOcclusion:{
+    nodeNameIncludes:["Envelope","04_STAIR"],materialNameIncludes:["F11 / interior safety glass"],clearance:.12,
+    // The east stair opening exposed a real 0.20m band between the
+    // otherwise solid wall ending at y3.60 and the upper wall at y3.80.
+    // Overlap 1cm each side; keep legitimate north/west windows intact.
+    seals:[{id:"east-stair-wall-seam",x:7.93,y:3.70,z:.75,width:.20,height:.22,depth:7.86,materialPrefix:"F01 / Travertine cream microcement"}],
+    stairCamera:{inset:.18,maxSideYaw:.55},
+  },
   navRadius: 0.27,
   bounds: { x0: -7.76, x1: 7.76, z0: -6.5, z1: 6.5 },
   // Boss opens in the lobby facing into the room, third-person camera

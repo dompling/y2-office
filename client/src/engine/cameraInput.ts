@@ -54,3 +54,12 @@ export function viewFov(aspect:number,mode:string,zoom:number) {
   const base=aspect<.7?72:aspect<1?66:60;
   return mode==="fps"?Math.min(85,Math.max(35,base/zoom)):mode==="boss"?THIRD_PERSON.fov:base;
 }
+
+/** Closest forward/backward corridor angle. Retain the requested yaw in
+ * the controller; only constrain the rendered third-person yaw on the
+ * actual staircase, returning to free yaw on either landing. */
+export function stairCameraYaw(yaw:number,maxSideYaw:number){
+  const axis=Math.cos(yaw)>=0?0:Math.PI;
+  const delta=Math.atan2(Math.sin(yaw-axis),Math.cos(yaw-axis));
+  return axis+Math.max(-maxSideYaw,Math.min(maxSideYaw,delta));
+}

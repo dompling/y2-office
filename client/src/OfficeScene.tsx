@@ -51,7 +51,7 @@ import { AssetSession, assetCacheStats, type AssetStatus, type AssetLease } from
 import { disposeObjectTrees } from "./plugins/disposal";
 import { qualityProfile, QUALITY_LABEL, readRenderQuality, saveRenderQuality, slowManualFrames, textureAnisotropy, type RenderQuality } from "./plugins/quality";
 import { MapPackIndex } from "./plugins/mapPack";
-import { relativeMotion, THIRD_PERSON, thirdPersonBasis, thirdPersonProjection, godElevation, godFitDistance, collisionDistance, isTap, viewFov } from "./engine/cameraInput";
+import { relativeMotion, THIRD_PERSON, thirdPersonBasis, thirdPersonProjection, godElevation, godFitDistance, collisionDistance, isTap, viewFov, stairCameraYaw } from "./engine/cameraInput";
 import { applyMapArtDirection,mapHudPalette } from "./engine/mapArtDirection";
 import { nextWalkSurface, stairBlockedOnFloor, stairEnvelope, stairHeight, stairInterior, stairLane } from "./engine/navigationSurface";
 import { mountSceneObject, type MountedSceneObject } from "./plugins/sceneObjectsRuntime";
@@ -2293,6 +2293,22 @@ function OfficeSceneRuntime(props: RuntimeProps) {
                 }
               }
             });
+            // Authored, small shell closures reuse the already-tuned original
+            // building PBR material, no extra image/model request. They are
+            // owned and disposed with this map, indexed separately from the
+            // immutable base GLB and hidden only in the overview cutaway.
+            let baseMeshCount=0;
+            building.traverse(o=>{if(o instanceof THREE.Mesh)baseMeshCount++;});
+            for(const def of mapPlugin.cameraOcclusion?.seals??[]){
+              let material:THREE.Material|undefined;
+              building.traverse(o=>{if(!material&&o instanceof THREE.Mesh)material=(Array.isArray(o.material)?o.material:[o.material]).find(m=>m.name.startsWith(def.materialPrefix));});
+              if(!material)throw Error("Missing interior seal material "+def.id);
+              const seal=new THREE.Mesh(new THREE.BoxGeometry(def.width,def.height,def.depth),material);
+              seal.name="interior-seal:"+def.id;seal.position.set(def.x,def.y,def.z);seal.receiveShadow=true;
+              building.add(seal);cameraBlockers.push(seal);godHidden.push(seal);
+            }
+            canvas.dataset.mapBaseMeshes=String(baseMeshCount);
+            canvas.dataset.interiorSeals=String(mapPlugin.cameraOcclusion?.seals?.length??0);
             if (mapPlugin.modelYOffset) building.position.y = mapPlugin.modelYOffset;
             scene.add(building);
           let meshCount=0;
@@ -3267,7 +3283,11 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       function bossCamPose(dt: number): {pos:THREE.Vector3;look:THREE.Vector3} {
         const me=controlledActor(),p=me.root.position;
         const kYaw=1-Math.exp(-16*dt);
-        camYaw=swingTo(camYaw,camYawT,kYaw);
+        const stair=mapPlugin.stair,stairRig=mapPlugin.cameraOcclusion?.stairCamera;
+        const inStair=!!stair&&!!stairRig&&stairLane(stair,p.x)&&stairInterior(stair,p.z)&&Math.abs(p.y-stairHeight(stair,FH,p.z))<.25;
+        const effectiveYaw=inStair&&stairRig?stairCameraYaw(camYawT,stairRig.maxSideYaw):camYawT;
+        camYaw=swingTo(camYaw,effectiveYaw,kYaw);
+        canvas.dataset.stairCameraConstrained=String(inStair);
         if(control.active&&!control.destination&&!dialogueMemberId&&(control.moving||pointers.size>0))me.heading=swingTo(me.heading,camYaw,kYaw);
         camEl=THIRD_PERSON.pitch;
         const basis=thirdPersonBasis(camYaw);
@@ -3285,6 +3305,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         }
         const available=(shoulder:number)=>{
           const ox=anchor.x+right.x*shoulder,oz=anchor.z+right.z*shoulder;
+          if(inStair&&stair&&stairRig&&stairInterior(stair,oz)&&(ox<stair.x0+stairRig.inset||ox>stair.x1-stairRig.inset))return 0;
           if(shoulder!==0&&!(mapPlugin.stair&&stairLane(mapPlugin.stair,ox)&&stairEnvelope(mapPlugin.stair,ox,oz))&&!free(floor,ox,oz,.14,[[p.x,p.z]]))return 0;
           const origin=new THREE.Vector3(ox,anchor.y,oz);
           let want=geometryClearance(origin,dir,camDistT);
@@ -3293,6 +3314,9 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             const x=ox+dir.x*d,z=oz+dir.z*d,y=anchor.y+dir.y*d;
             const inside=x>bnd.x0+.12&&x<bnd.x1-.12&&z>bnd.z0+.12&&z<bnd.z1-.12;
             if(!inside){if(mapPlugin.walkArea)continue;want=Math.max(.14,d-.14);break;}
+            if(inStair&&stair&&stairRig&&stairInterior(stair,z)&&(x<stair.x0+stairRig.inset||x>stair.x1-stairRig.inset)){
+              want=Math.max(.08,d-.14);break;
+            }
             if(isOnStair&&mapPlugin.stair&&stairEnvelope(mapPlugin.stair,x,z)&&
               y>stairHeight(mapPlugin.stair,FH,z)+.10)continue;
             if(y>p.y+1.9)continue;
