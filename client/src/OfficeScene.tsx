@@ -48,6 +48,7 @@ import {
 import { getRolePlugin, mintTemplate, type RolePlugin } from "./plugins/characters";
 import { pluginRegistry } from "./plugins";
 import { AssetSession, assetCacheStats, type AssetStatus, type AssetLease } from "./plugins/assetRuntime";
+import { PerformanceProbe,gamePerfEnabled } from "./engine/performanceProbe";
 import { disposeObjectTrees } from "./plugins/disposal";
 import { qualityProfile, QUALITY_LABEL, readRenderQuality, saveRenderQuality, slowManualFrames, textureAnisotropy, readNativeAA, alphaCoverageAllowed, aaDisplaySampling, hasNativeMsaa, knownNoMsaa, type RenderQuality } from "./plugins/quality";
 import { MapPackIndex } from "./plugins/mapPack";
@@ -395,12 +396,13 @@ export function loadSavedSceneState(mapId: string): SavedSceneState {
   return {};
 }
 
-type WorldSlot={id:string;key:number;initialView?:ViewMode};
+type WorldSlot={id:string;key:number;initialView?:ViewMode;preflightMs?:number};
 interface RuntimeProps extends Props {
   worldId:string;
   worldActive:boolean;
   worldHold:boolean;
   initialView?:ViewMode;
+  preflightMs?:number;
   mapNotice:{text:string;failed:boolean}|null;
   qualityMode:RenderQuality;
   qualityNotice:string|null;
@@ -446,6 +448,7 @@ export function OfficeScene(props: Props) {
     const next=MAP_PLUGINS.find(m=>m.id===id);
     if(!next||!pluginRegistry.get(id)){discard("地图版本或依赖不兼容");return;}
     const session=new AssetSession(2);
+    const preflightStart=performance.now();
     const t:Transition={slot:{id,key:++seq.current,initialView:activeView.current},session};
     transitionRef.current=t;
     setNotice({text:"正在检查 "+next.name+" · 当前地图保持可用",failed:false});
@@ -462,6 +465,7 @@ export function OfficeScene(props: Props) {
       if(transitionRef.current!==t||session.signal.aborted)return;
       session.close();
       t.slot.initialView=activeView.current;
+      t.slot.preflightMs=performance.now()-preflightStart;
       setNotice({text:"正在打开 "+next.name+" · 当前地图保持可用",failed:false});
       setStaging(t.slot);
       t.timer=window.setTimeout(()=>{if(transitionRef.current===t)discard("新场景首帧验证超时");},45_000);
@@ -494,7 +498,7 @@ export function OfficeScene(props: Props) {
     return <div key={slot.key} className="absolute inset-0" aria-hidden={!isActive||undefined}
       style={{visibility:isActive?"visible":"hidden",pointerEvents:isActive?"auto":"none"}}>
       <OfficeSceneRuntime {...props} speeches={isActive?props.speeches:undefined} musicPlaying={isActive&&props.musicPlaying}
-        worldId={slot.id} worldActive={isActive} worldHold={isActive&&!!staging} initialView={slot.initialView}
+        worldId={slot.id} worldActive={isActive} worldHold={isActive&&!!staging} initialView={slot.initialView} preflightMs={slot.preflightMs}
         mapNotice={isActive?notice:null} onMapRequest={requestMap}
         qualityMode={isActive?qualityMode:"auto"} qualityNotice={isActive?qualityNotice:null}
         onQualityMode={mode=>{if(activeRef.current.key===slot.key)chooseQuality(mode);}}
@@ -855,6 +859,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       const wrap = wrapRef.current;
       if (!wrap) return undefined;
       let disposed = false;
+      const perf=new PerformanceProbe(gamePerfEnabled(window.location.search));
       let worldAssetsReady=false,worldReported=false;
       const failWorld=(reason:string)=>{if(!disposed){worldAssetsReady=false;propsRef.current.onWorldFailure(reason);}};
       const mapPlugin: OfficeMapPlugin = getMapPlugin(mapId);
@@ -1727,6 +1732,14 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       let rolesTotal = 0;
       const assetSession = new AssetSession(lightProfile ? 2 : 3, (state: AssetStatus) => {
         if (disposed || state.id !== mapPlugin.modelAsset.id) return;
+        if(perf.enabled){
+          perf.mark("building-"+state.phase);
+          perf.asset("buildingAttempt",state.attempt);
+          if(state.phase==="ready"){
+            perf.asset("buildingReportedBytes",state.loaded);
+            perf.asset("buildingByteCacheHit",state.cacheHit??false);
+          }
+        }
         const now = performance.now();
         if (state.phase === "fetching" && (state.loaded===0 || now-lastAssetUi>160 || (state.total>0 && state.loaded>=state.total))) {
           lastAssetUi=now;
@@ -1923,6 +1936,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       }
 
       async function activateRoles() {
+        perf.mark("roles-start");
         const known = actors.map(actor=>({actor,spec:getRolePlugin(actor.person)})).filter(x=>x.spec!==undefined);
         rolesTotal=known.length;
         uiRef.current.setLoadStatus({stage:"people",loaded:0,total:rolesTotal,attempt:1});
@@ -1948,7 +1962,9 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         if(!disposed) {
           canvas.dataset.roleModels=String(actors.filter(a=>a.model).length);
           canvas.dataset.assetFailures=String(assetErrors.length);
-          if(assetErrors.length)failWorld(assetErrors.join("；"));else worldAssetsReady=true;
+          perf.mark("roles-complete");
+          perf.asset("roleModels",actors.filter(a=>a.model).length);
+          if(assetErrors.length)failWorld(assetErrors.join("；"));else {worldAssetsReady=true;perf.mark("world-assets-ready");}
           uiRef.current.setLoadStatus({
             stage:assetErrors.length?"degraded":"ready",loaded:actors.filter(a=>a.model).length,total:rolesTotal,attempt:1,
             detail:assetErrors.join("；"),
@@ -2245,11 +2261,13 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       }
 
       async function loadBuilding() {
+        perf.mark("building-start");
         try {
           const buildingRes=manifest!.assets.find(r=>r.id===mapPlugin.modelAsset.id);
           if (!buildingRes) throw new Error("地图模型未声明");
           const bundleLease=await assetSession.acquire(buildingRes,parseGltf,{priority:100,attempts:3,dispose:dropGltf});
           const gltf=bundleLease.value;
+          perf.mark("building-acquired");
           if(disposed) {dropGltf(gltf);return;}
             building = gltf.scene;
             building.updateMatrixWorld(true);
@@ -2357,7 +2375,9 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           renderer.shadowMap.needsUpdate = true;
           // Active map first: role texture/prop downloads do not compete
           // with the first useful building frame.
+          perf.mark("building-mounted");
           await mountObjects();
+          perf.mark("objects-mounted");
           if(!disposed)void activateRoles();
         } catch(err) {
           if(disposed)return;
@@ -4351,6 +4371,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const frameMs = ms - last;
         const dt = Math.min(0.16, Math.max(0, frameMs / 1000));
         last = ms;
+        const sampleCpu=perf.sampleFrame(frameMs);
+        const cpuStart=sampleCpu?performance.now():0;
         globalT += dt;
         stepBossControl(dt);
         for (const a of actors) stepActor(a, dt);
@@ -4384,11 +4406,13 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           a.root.visible = !hide;
           if (a.model) a.model.visible = !hide;
         }
+        const simEnd=sampleCpu?performance.now():0;
         applyCamera(dt);
         // Resize the drawing buffer BEFORE drawing the same frame. A post-
         // render setPixelRatio clears it, which previously exposed blank frames.
         changeQuality();syncHD();
         if(!propsRef.current.worldHold)adaptQuality(frameMs);
+        const cameraEnd=sampleCpu?performance.now():0;
         try {renderer.render(scene, cam);}catch(err){
           const reason=err instanceof Error?err.message:String(err);
           failWorld(reason);
@@ -4396,9 +4420,11 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           setWebglErrorDetail(reason);setWebglError(true);
           cancelAnimationFrame(raf);return;
         }
+        const submitEnd=sampleCpu?performance.now():0;
         if(worldAssetsReady&&!worldReported&&renderer.info.render.calls>0&&
            canvas.width>0&&canvas.height>0&&!renderer.getContext().isContextLost()) {
           worldReported=true;canvas.dataset.worldReady="true";
+          perf.mark("first-ready-frame");
           propsRef.current.onWorldReady();
         }
         // The adaptive buffer can change within the periodic UI statistics
@@ -4421,6 +4447,12 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           canvas.dataset.renderTriangles=String(renderer.info.render.triangles);
           canvas.dataset.frameMs=qualityEma.toFixed(1);canvas.dataset.actualFrameMs=frameMs.toFixed(1);
           const cacheStats=assetCacheStats();canvas.dataset.cacheBytes=String(cacheStats.bytes);canvas.dataset.cacheLeases=String(cacheStats.leases);
+          if(perf.enabled)canvas.dataset.gamePerf=JSON.stringify(perf.snapshot({
+            worldActive:propsRef.current.worldActive,stagedWorld:!propsRef.current.worldActive,activeWorldHeld:propsRef.current.worldHold,
+            calls:renderer.info.render.calls,triangles:renderer.info.render.triangles,geometries:renderer.info.memory.geometries,textures:renderer.info.memory.textures,
+            bufferWidth:gl.drawingBufferWidth,bufferHeight:gl.drawingBufferHeight,cacheBytes:cacheStats.bytes,cacheLeases:cacheStats.leases,pinnedBytes:cacheStats.pinnedBytes,
+            preflightMs:propsRef.current.preflightMs
+          }));
           canvas.dataset.pixelRatio=renderer.getPixelRatio().toFixed(2);
           canvas.dataset.devicePixelRatio=String(window.devicePixelRatio||1);
           canvas.dataset.bufferSize=canvas.width+"x"+canvas.height;
@@ -4438,7 +4470,12 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             setQualityInfo(dimensions+" · "+aa+(sample.superSampling?" · 超采样 "+sample.factor.toFixed(2)+"×":"")+hd);
           }
         }
+        const overlayStart=sampleCpu?performance.now():0;
         projectOverlays();
+        if(sampleCpu){
+          const end=performance.now();
+          perf.record({simulation:simEnd-cpuStart,cameraQuality:cameraEnd-simEnd,submit:submitEnd-cameraEnd,overlays:end-overlayStart,cpuTotal:end-cpuStart});
+        }
         if (firstFrame) {
           firstFrame = false;
           setSceneReady(true);
