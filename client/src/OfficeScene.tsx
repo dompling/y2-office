@@ -51,6 +51,7 @@ import { AssetSession, assetCacheStats, type AssetStatus, type AssetLease } from
 import { PerformanceProbe,gamePerfEnabled } from "./engine/performanceProbe";
 import { StaticMapBatches,STATIC_PICK_LAYER,staticBatchEnabled } from "./engine/staticMapBatches";
 import { PreparedAssets } from "./engine/preparedAssets";
+import { FloorBoundsIndex,NearestNavIndex } from "./engine/navigationIndex";
 import { disposeObjectTrees } from "./plugins/disposal";
 import { qualityProfile, QUALITY_LABEL, readRenderQuality, saveRenderQuality, slowManualFrames, textureAnisotropy, readNativeAA, alphaCoverageAllowed, aaDisplaySampling, hasNativeMsaa, knownNoMsaa, type RenderQuality } from "./plugins/quality";
 import { MapPackIndex } from "./plugins/mapPack";
@@ -1119,6 +1120,12 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       type Pt = [number, number];
       const BODY_R = mapPlugin.bodyRadius ?? 0.2;
       const NAV_R = mapPlugin.navRadius ?? 0.27;
+      // Conservative broad phase: exact legacy checks below decide every
+      // wall, seat and circle collision.
+      const rectIndex=new FloorBoundsIndex(mapPlugin.colliders,o=>{
+        const c=Math.max(0,o.clearance??0);return {floor:o.floor,x0:o.x0-c,x1:o.x1+c,z0:o.z0-c,z1:o.z1+c};
+      },1.5,perf.enabled);
+      const circleIndex=new FloorBoundsIndex(mapPlugin.circles,c=>({floor:c.floor,x0:c.x-c.r,x1:c.x+c.r,z0:c.z-c.r,z1:c.z+c.r}),1.5,perf.enabled);
       const free = (floor: number, x: number, z: number, r = BODY_R, ignore: Pt[] = []) => {
         const b = mapPlugin.bounds;
         const inset = Math.max(0.18, r * 0.75,mapPlugin.wallClearance??0);
@@ -1135,7 +1142,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         // The stair ramp is traversed on its centreline (nav) or via
         // groundFor (manual control), never as flat floor.
         if (mapPlugin.stair&&stairBlockedOnFloor(mapPlugin.stair,floor,x,z)) return false;
-        for (const o of mapPlugin.colliders) {
+        for (const o of rectIndex.query(floor,x,z,r)) {
           if (o.floor !== floor) continue;
           const rr=Math.max(r,o.clearance??0);
           if (!(x > o.x0 - rr && x < o.x1 + rr && z > o.z0 - rr && z < o.z1 + rr)) continue;
@@ -1156,7 +1163,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           }
           return false;
         }
-        for (const c of mapPlugin.circles) {
+        for (const c of circleIndex.query(floor,x,z,r)) {
           if (c.floor !== floor) continue;
           if (Math.hypot(x - c.x, z - c.z) < c.r + r) return false;
         }
@@ -1207,7 +1214,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         return !!s&&grid.floor===ramp.floor&&stairLane(s,grid.x)&&
           (ramp.floor===0?grid.z>=s.zBottom:grid.z<=s.zTop)&&Math.hypot(grid.x-ramp.x,grid.z-ramp.z)<.85;
       };
-      const neighbours = (idx: number): number[] => {
+      const computeNeighbours = (idx: number): number[] => {
         const n = nodes[idx];
         if (!n) return [];
         const out: number[] = [];
@@ -1246,6 +1253,11 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         }
         return out;
       };
+      // Graph geometry is static for the lifetime of this world.
+      // Cache exactly the same ordered neighbours used by DFS and A*.
+      const adjacency=nodes.map((_,idx)=>legal[idx]?computeNeighbours(idx):[]);
+      const neighbours=(idx:number):readonly number[]=>adjacency[idx]??[];
+      const adjacencyEdges=adjacency.reduce((n,a)=>n+a.length,0);
       const comp = new Int32Array(nodes.length).fill(-1);
       let mainComp = -1;
       {
@@ -1272,6 +1284,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           }
         }
       }
+      const nearestIndex=new NearestNavIndex(nodes.flatMap((n,index)=>legal[index]&&comp[index]===mainComp?[{x:n.x,y:n.y,z:n.z,floor:n.floor,index}]:[]),1.04,perf.enabled);
       function clearLine(
         floor: number,
         x: number,
@@ -1288,16 +1301,10 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         return true;
       }
       function nearNode(x: number, y: number, z: number, floor: number, ignore: Pt[]): number {
-        const cand: [number, number][] = [];
-        for (let k = 0; k < nodes.length; k++) {
-          const n = nodes[k];
-          if (!n || !legal[k] || comp[k] !== mainComp || n.floor !== floor) continue;
-          cand.push([(n.x - x) ** 2 + (n.z - z) ** 2 + (n.y - y) ** 2 * 4, k]);
-        }
-        cand.sort((p, q) => p[0] - q[0]);
+        const cand=nearestIndex.nearest(x,y,z,floor,100);
         const stair=mapPlugin.stair;
         const onStair=!!stair&&stairLane(stair,x)&&stairInterior(stair,z)&&Math.abs(y-stairHeight(stair,FH,z))<=.24;
-        for(const [,k] of cand.slice(0,100)){
+        for(const [,k] of cand){
           const n=nodes[k];if(!n)continue;
           if(n.ramp){
             if(onStair&&Math.hypot(n.x-x,n.z-z)<.85&&Math.abs(n.y-y)<=.4)return k;
@@ -4478,6 +4485,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           canvas.dataset.renderTriangles=String(renderer.info.render.triangles);
           canvas.dataset.frameMs=qualityEma.toFixed(1);canvas.dataset.actualFrameMs=frameMs.toFixed(1);
           const cacheStats=assetCacheStats();canvas.dataset.cacheBytes=String(cacheStats.bytes);canvas.dataset.cacheLeases=String(cacheStats.leases);
+          if(perf.enabled)canvas.dataset.navigationIndex=JSON.stringify({nodes:nodes.length,adjacencyEdges,rectangles:rectIndex.snapshot(),circles:circleIndex.snapshot(),nearest:nearestIndex.snapshot()});
           if(perf.enabled)canvas.dataset.gamePerf=JSON.stringify(perf.snapshot({
             worldActive:propsRef.current.worldActive,stagedWorld:!propsRef.current.worldActive,activeWorldHeld:propsRef.current.worldHold,
             calls:renderer.info.render.calls,triangles:renderer.info.render.triangles,geometries:renderer.info.memory.geometries,textures:renderer.info.memory.textures,
