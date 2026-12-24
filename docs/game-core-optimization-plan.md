@@ -33,7 +33,7 @@
 - [x] 第一批重复切图、取消、失败回退、两楼层/摄像机/拾取、独立地图不继承实例代理已真实验收。GPU 绝对显存峰值和连续20次切图留后续World阶段；不宣称已验证所有设备长期无泄漏。
 - 最终产品1e2a41e：51608159698 / test92b0f1a0 六个成功job（原场景54、HD12、AA33、core21、asset-origin10、HUD45）；两个失败日志保留：art软件返回Auto导致DPR0.6，nav取消固定诊断机位后仍未真实渲染新帧。单独复验51609253039 / test3c5457d4，同产品，art21/21（PC实际精细DPR1、手机1.5，前后均balanced），nav39/39（PC帧68→69、手机82→83，真实离座沿路径）；总235/235浏览器断言+40/40单元。桌面God测试实际记录原坐标命中SPAN；实际无遮挡canvas右键down/move/up、角度变化均确认，不把UI覆盖误作产品镜头故障。
 - 最终近景同帧：手机264→204 calls，268,674 triangles不变（相较上一候选消除11,976额外离屏面），原图MAE0.000178；PC401→325，321,182 triangles不变。全景490→414、338,168 triangles一致。不承诺软件p95每次下降或实体机FPS；保留关闭实例化开关。
-- [ ] 第二独立阶段再按晴屿高面数模型/相同几何重复进行测试，远处可选 LOD 保形，近景不损细节；可评估 Meshopt/KTX2 压缩，但先确认实际 Muse 浏览器与离线作者流程兼容。
+- [ ] 下一独立阶段晴屿地图重复景物保真合批：原GLB实查解码10,335,712B、291节点/108mesh定义/57材质，Palm grove组193个不透明primitive引用，整组重复理论148；按实际空间8m网格+相同几何/材质候选估算最多72次安全减少，候选已声明grove必需节点组和8m空间格，只处理同几何/材质的装饰生态树/花，原场景GLB/座椅/咖啡/码头/碰撞/导航/交互/角色不改；56/56本地单元（实际GLB204节点/193不透明引用/理论148重复、空间划分与原ray层/恢复/视锥）、严格TS与隔离真实两入口/CSS通过，真实同机位A/B及原11项回归待验。远景LOD、Meshopt/KTX2、真实设备GPU与显存峰值仍独立待做。
 
 ## 3. P1 World 与 Asset 生命周期（依赖 1；与 2 可分开）
 状态：第一批预解析资产交接已验收并合入主线2f86f723。预计 2–4 工作日。
@@ -61,11 +61,21 @@
 ## 5. P2 GameCore 模块化与内容包（依赖 1–4，逐子系统）
 预计 3–5 工作日，地图分块进一步按规模估算。
 - [x] RuntimeClock、NavigationCollision索引已有独立模块。
-- [x] P2A 独立WorldManager已合main89a82e76：事务身份/唯一staging token、所有权释放、超时epoch、取消、迟到回调、现存active/失败分类抽离React；渲染真实首帧/存储仍由UI适配器确认，原PreparedAssets与AssetSession契约不变。51/51本地单元、严格引擎TS、独立真实OfficeScene/CSS通过；原10项回归结果已核实：51619138675 / product89a82e76 / test809d3545，9/10 jobs、281/282浏览器+51/51单元，唯一手机God测试因只触发平移、两指送达未观测而失败（方向不变）。同产品定向51620412192 / testc18ada5d / job159554555931 46/46、51/51：实际HUD齿轮触点(356,78)命中SVG/gear、scenePointers=[]、热点0、yaw0.6870不变；双触点实际命中CANVAS、pointerId8与9各down/move/up、无cancel，yaw0.6870→0.4010，真实画面斜度保持。若真实双指进入仍不旋转则失败，未放宽原断言。原9项成功+定向HUD46=283/283有效同产品浏览器；真实World29/29共20次切换均1/0解析、22租约，拒绝新GPU保持renderer11及旧map，两canvas上限、源字节缓存24,190,665B。main普通快进89a82e76。
+- [x] P2A 独立WorldManager已合main89a82e76：事务身份/唯一staging token、所有权释放、超时epoch、取消、迟到回调、现存active/失败分类抽离React；渲染真实首帧/存储仍由UI适配器确认，原PreparedAssets与AssetSession契约不变。51/51本地单元、严格引擎TS、独立真实OfficeScene/CSS通过；原10项回归结果已核实：51619138675 / product89a82e76 / test809d3545，9/10 jobs、281/282浏览器+51/51单元，唯一手机God测试因只触发平移、两指送达未观测而失败（方向不变）。同产品定向51620412192 / testc18ada5d / job159554555931 46/46、51/51：实际HUD齿轮触点(356,78)命中SVG/gear、scenePointers=[]、热点0、yaw0.6870不变；双触点实际命中CANVAS、pointerId8与9各down/move/up、无cancel，yaw0.6870→0.4010，真实画面斜度保持。若真实双指进入仍不旋转则失败，未放宽原断言。原9项成功+定向HUD46=283/283有效同产品浏览器；真实World29/29共20次切换均1/0解析、22租约，拒绝新GPU保持renderer11及旧map，两canvas上限、源字节缓存24,190,665B。main普通快进89a82e76，archive/feat-world-manager-core核对原tip/祖先后删除该已合产品分支，远端17→16，test@c18ada5d保留。
 - [ ] 后续逐步拆分 AssetManager / RendererQuality / ActorAnimation / Interaction / InputOverlay。React 负责 UI、Muse状态交接。
-- [ ] P2B 数据内容清单v2候选已实现在独立分支：纯JSON、engine版本/依赖闭区间、必需能力、同源URL/builder key、来源许可、单包声明传输≤25MiB/解码≤64MiB、发布前临时注册表检查、不可变清单；SHA-256针对解gzip后字节，取资源及warm cache前验证、cache key含hash，错hash不进parser。旧三地图/角色v1继续兼容，未冒充已迁移。复用既有合法Hana配件GLB成为仅新增JSON/资产绑定的独立包示例，未改正式地图。54/54本地单元、严格TS、独立真实OfficeScene与content-pack渲染入口编译/CSS通过；20个负例均原子拒绝，实际56,140B解码、gzip/plain相同SHA，错误hash/warm篡改cache未进parser；PC/手机实际独立包draw/拾取/卸载同产品11项矩阵待验。
+- [x] P2B 数据内容清单v2已全量验收合main b9fa9273：纯JSON、engine版本/依赖闭区间、必需能力、同源URL/builder key、来源许可、单包声明传输≤25MiB/解码≤64MiB、发布前临时注册表检查、不可变清单；SHA-256针对解gzip后字节，取资源及warm cache前验证、cache key含hash，错hash不进parser。旧三地图/角色v1继续兼容，未冒充已迁移。复用既有合法Hana配件GLB成为仅新增JSON/资产绑定的独立包示例，未改正式地图。54/54本地单元、严格TS、独立真实OfficeScene与content-pack渲染入口编译/CSS通过；20个负例均原子拒绝，实际56,140B解码、gzip/plain相同SHA，错误hash/warm篡改cache未进parser；PC/手机实际独立包draw/拾取/卸载同产品11项矩阵全绿。
+- Actions [51621627465](https://github.com/dompling/y2-office/actions/runs/51621627465) completed/success：产品b9fa927357e1c8b56b191eabfbbcb90de1a9b617，脚本55232e4a26818e9a26d0501deb8e64d4c24c572f。11/11 jobs、292/292浏览器（场景54/HUD46/HD12/美术21/AA33/导航41/核心21/同源10/World29/固定步16/内容包9）、54/54单元；所有job精确pin/RESULT0失败、严格TS/真实OfficeScene及数据包入口/CSS核实。
+- 真实数据包job159558640555：既有Hana粉色装饰GLB经JSON注册14→15、5mesh/5拾取目标、5 draw calls/2080 triangles、射线命中白名单tasks、lease1。PC1366×768及手机实际780×1688，错误hash同URL实际HTTP200两次、parserCalls=0、有效lease仍1；5坏清单拒绝、注册数不变、外部请求0/JS错0；卸载回14、draw/target/lease=0。真实原图/日志[artifact17782662153](https://github.com/dompling/y2-office/actions/runs/51621627465/artifacts/17782662153)（2027-01-07过期）；样品只是独立模型包，不是正式地图或自动远程下载安装。
+- Git main普通快进b9fa9273、父89a82e76、tree39a40800a401f9f8c91df641eff85d66d6670e7b；archive/feat-content-pack-v2等于tip核对后删除唯一已合产品分支，远端18→17，test/分支保留。
 - [ ] 第一版地图按楼层/房间独立 chunk，模型/碰撞/导航/交互地址一起加载管理；实证新数据地图不改核心即注册，声明内嵌地址和物理独立资源的区别。
 - [ ] 维护架构文档、开发示例、失败/资源回收/版本兼容验收。AI 真实链及 Muse 正式部署仍需另行授权。
+
+## 当前阶段状态汇总
+- P0资源同源及性能观测已落地并实跑（实际GPU/实体手机基线仍未验）。
+- P1办公室静态批处理、World预解析交接已落地；晴屿同材质批处理本轮下一项、远景LOD与房间流式物理拆分仍未做。
+- P1导航静态碰撞/近邻/邻接索引与有界固定步已落地。相机碰撞索引、路线缓存、跨帧插值、角色距离更新分级、多体型全相位穿模与高躺椅完整动作未做。
+- P2 WorldManager/RuntimeClock、纯数据v2元数据和独立内容包示例已落地。完整GameCore各子系统与现有地图/角色v2迁移未做；独立房间/楼层GLB chunk和按需流式卸载仍未做（内嵌节点可寻址不等于物理拆分）。
+- 实体手机、Muse真空间/真实GPU峰值、真实AI对话（按用户暂停）均不写成已验证/已发布。
 
 ## 每阶段交付规则
 独立产品分支、独立 test/ 精确 pin，遵守 AGENTS 不使用正式 bun run build、.space-build、生产数据。真实 Chromium WebGL 运行、原始截图、性能记录；先跑本地静态/单元可行检查，再派发有明确判断依据的 Actions。只有当前候选真实全绿且主线仍为祖先才普通快进合入；仅清理已合并产品分支，先归档 tag 后验证每个 SHA，再删除。测试分支作为证据保留。未验证实体机、Muse 与全部连续动画不写成通过。

@@ -80,6 +80,7 @@ test("map contract rejects unknown version/capability, invalid spawn, or missing
   assert.match(mapCompatibility({...valid,requiredCapabilities:["unknown" as any]})!,/capability/);
   assert.match(mapCompatibility({...valid,spawn:{...valid.spawn,x:9}})!,/spawn/);
   assert.match(mapCompatibility({...valid,modelAsset:{...valid.modelAsset,required:false}})!,/building/);
+  assert.match(mapCompatibility({...valid,staticBatchCellMeters:8})!,/spatial cell/);
 });
 
 test("same-origin URLs follow browser base and canonical origin/port/encoding, never ambiguous authorities",()=>{

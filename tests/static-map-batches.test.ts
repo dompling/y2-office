@@ -33,3 +33,21 @@ test("static identical instances preserve source geometry, world matrices, picki
  batches.dispose();batches.dispose();assert.equal(released,1);assert.equal(geometryReleased,0);assert.equal(a.layers.mask,1);assert.equal(b.layers.mask,1);assert.equal(batches.root.parent,null);
  assert.equal(staticBatchEnabled("?y2StaticBatch=0"),false);assert.equal(staticBatchEnabled(""),true);
 });
+
+test("outdoor spatial cells keep repeated material geometry in local groups and preserve original ray targets",()=>{
+ const s=new THREE.Scene(),grove=new THREE.Group(),g=new THREE.BoxGeometry(.4,.4,.4),m=new THREE.MeshStandardMaterial();
+ s.add(grove);const originals=[-6,-5.4,1,1.6,9].map(x=>{const mesh=new THREE.Mesh(g,m);mesh.position.set(x,1,.4);grove.add(mesh);return mesh;});
+ const batches=new StaticMapBatches(s,[grove],new Set(),8);
+ assert.deepEqual(batches.report,{batches:2,sources:4,savedSubmissions:2});
+ const proxy=batches.root.children as THREE.InstancedMesh[];
+ assert.deepEqual(proxy.map(x=>x.userData.staticBatchCell),[{meters:8,id:"-1,0"},{meters:8,id:"0,0"}]);
+ assert.equal(originals[4]!.layers.mask,1);
+ const ray=new THREE.Raycaster(new THREE.Vector3(-6,3,.4),new THREE.Vector3(0,-1,0));ray.layers.enable(STATIC_PICK_LAYER);
+ assert.equal(ray.intersectObject(originals[0]!)[0]?.object,originals[0]);
+ const cam=new THREE.OrthographicCamera(-.8,.8,.8,-.8,.1,20);cam.position.set(-6,1,8);cam.lookAt(-6,1,.4);cam.updateMatrixWorld(true);
+ batches.prepareFrame(cam,true);
+ assert.ok(proxy[0]!.count>0);assert.equal(proxy[1]!.count,0);
+ batches.prepareFrame(cam,false);assert.equal(proxy[0]!.count,2);assert.equal(proxy[1]!.count,2);
+ batches.dispose();assert.ok(originals.every(o=>o.layers.mask===1));
+ assert.throws(()=>new StaticMapBatches(s,[grove],new Set(),0),/spatial cell/);
+});

@@ -46,7 +46,13 @@ export const qingyuIslandMap: OfficeMapPlugin = {
     {id:"pier",pathPrefix:"Pier & canoe",label:"码头",required:true},
     {id:"lighthouse",pathPrefix:"Lighthouse islet",label:"灯塔",required:true},
     {id:"sand",pathPrefix:"Sand games",label:"游戏区",required:true},
+    {id:"grove",pathPrefix:"Palm grove",label:"椰林与花径",required:true},
   ],
+  // Only the authored decorative ecology subtree: no loungers, cafe,
+  // pier, landmarks or collision/station metadata are replaced. Keep
+  // matching meshes within spatial cells to limit union bounds.
+  staticBatchGroupIds:["grove"],
+  staticBatchCellMeters:8,
   sceneObjects: [],
   modelYOffset: -0.17,
   walkArea: { radius: 7.0, dock: [-1.3, 3.5, 0.85, 9.1] },

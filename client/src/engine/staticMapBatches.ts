@@ -34,7 +34,8 @@ export class StaticMapBatches {
   private hasPrevious=false;
   private culling=false;
   private dirty=true;
-  constructor(scene:THREE.Scene,rooms:readonly THREE.Object3D[],excluded:ReadonlySet<THREE.Object3D>){
+  constructor(scene:THREE.Scene,rooms:readonly THREE.Object3D[],excluded:ReadonlySet<THREE.Object3D>,cellMeters?:number){
+    if(cellMeters!==undefined&&(!Number.isFinite(cellMeters)||cellMeters<1||cellMeters>12))throw new Error("Invalid static batch spatial cell");
     this.root.name="gamecore:static-render-batches";
     scene.updateMatrixWorld(true);
     // Explicit map-authored room boundaries: never instance across rooms
@@ -44,11 +45,18 @@ export class StaticMapBatches {
       const groups=new Map<string,THREE.Mesh<THREE.BufferGeometry,THREE.MeshStandardMaterial>[]>();
       room.traverse(o=>{
         if(!eligible(o,excluded)||claimed.has(o))return;
-        const key=[o.geometry.uuid,o.material.uuid,o.castShadow,o.receiveShadow,o.renderOrder,o.frustumCulled].join("/");
+        let cell="";
+        if(cellMeters!==undefined){
+          if(!o.geometry.boundingSphere)o.geometry.computeBoundingSphere();
+          const center=o.geometry.boundingSphere!.center.clone().applyMatrix4(o.matrixWorld);
+          if(!Number.isFinite(center.x)||!Number.isFinite(center.z))return;
+          cell=Math.floor(center.x/cellMeters)+","+Math.floor(center.z/cellMeters);
+        }
+        const key=[o.geometry.uuid,o.material.uuid,o.castShadow,o.receiveShadow,o.renderOrder,o.frustumCulled,cell].join("/");
         const group=groups.get(key)??[];
         group.push(o);groups.set(key,group);
       });
-      for(const sources of groups.values()){
+      for(const [key,sources] of groups){
         if(sources.length<2)continue;
         const first=sources[0]!;
         const mesh=new THREE.InstancedMesh(first.geometry,first.material,sources.length);
@@ -56,6 +64,7 @@ export class StaticMapBatches {
         mesh.castShadow=first.castShadow;mesh.receiveShadow=first.receiveShadow;
         mesh.renderOrder=first.renderOrder;mesh.frustumCulled=first.frustumCulled;
         mesh.userData.staticSourceIds=sources.map(o=>o.uuid);
+        if(cellMeters!==undefined)mesh.userData.staticBatchCell={meters:cellMeters,id:key.slice(key.lastIndexOf("/")+1)};
         mesh.raycast=()=>{}; // all picking is on the unchanged original nodes
         for(const source of sources){claimed.add(source);source.layers.set(STATIC_PICK_LAYER);}
         const bounds=sources.map(source=>{

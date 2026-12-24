@@ -2386,7 +2386,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
               // A render-only proxy outside the addressed source tree.
               // The original GLB/mesh names, picking, transforms, collision
               // and visible floor hierarchy are never replaced.
-              staticBatches=new StaticMapBatches(scene,mapPlugin.staticBatchGroupIds.flatMap(id=>mapPack!.group(id)),new Set([...cameraBlockers,...godHidden]));
+              staticBatches=new StaticMapBatches(scene,mapPlugin.staticBatchGroupIds.flatMap(id=>mapPack!.group(id)),new Set([...cameraBlockers,...godHidden]),mapPlugin.staticBatchCellMeters);
             }
             canvas.dataset.staticBatches=JSON.stringify(staticBatches?.report??{batches:0,sources:0,savedSubmissions:0});
           let meshCount=0;

@@ -162,6 +162,8 @@ export interface OfficeMapPlugin {
   nodeGroups: readonly NodeAddressGroup[];
   /** Required, static room groups eligible for render-only instance batches. */
   staticBatchGroupIds?:readonly string[];
+  /** Optional meter-sized spatial cells within a static outdoor group. */
+  staticBatchCellMeters?:number;
   sceneObjects: SceneObjectPlugin[];
   /** Shift the model so its walking surface sits at y=0. */
   modelYOffset?: number;

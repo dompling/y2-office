@@ -315,3 +315,25 @@ test("actual pre-parsed independent required GLB mounts unchanged with transferr
   mounted.unmount();mounted.unmount();assert.equal(scene.children.length,0);assert.equal(targets.length,0);assert.equal(assetCacheStats().leases,0);
  }finally{holder.close();src.close();dst.close();box.dispose();cylinder.dispose();clearAssetCache();}
 });
+
+test("island ecology batch declaration addresses actual decorative subtree, excludes rest/landmarks and leaves geometry manifest intact",()=>{
+ const island=MAP_PLUGINS.find(m=>m.id==="qingyu-island")!;
+ assert.deepEqual(island.staticBatchGroupIds,["grove"]);assert.equal(island.staticBatchCellMeters,8);
+ const group=island.nodeGroups.find(g=>g.id==="grove");assert.ok(group?.required);
+ const d=doc(island.modelAsset),root=d.nodes.findIndex((n:any)=>String(n.name).startsWith(group!.pathPrefix));
+ assert.ok(root>=0);const ids:number[]=[];
+ function visit(i:number){ids.push(i);for(const c of d.nodes[i].children??[])visit(c);}
+ visit(root);
+ assert.equal(ids.length,204);
+ assert.ok(ids.every(i=>!(/lounger|hammock|cottage|pier|lighthouse|arrival|sand games/i.test(d.nodes[i].name??""))));
+ const counts=new Map<string,number>();
+ for(const i of ids){const mi=d.nodes[i].mesh;if(mi===undefined)continue;for(const [k,p] of d.meshes[mi].primitives.entries()){
+  if((d.materials[p.material??0].alphaMode??"OPAQUE")!=="OPAQUE")continue;
+  const key=mi+":"+k;counts.set(key,(counts.get(key)??0)+1);
+ }}
+ assert.equal([...counts.values()].reduce((n,v)=>n+v,0),193);
+ console.log("ISLAND ECOLOGY",ids.length,"nodes, 193 opaque primitive references, theoretical repeated submissions",[...counts.values()].reduce((n,v)=>n+v-1,0));
+ assert.equal([...counts.values()].reduce((n,v)=>n+v-1,0),148);
+ assert.ok(MAP_PLUGINS.find(m=>m.id==="lumen-station")!.staticBatchGroupIds===undefined);
+ assert.ok(MAP_PLUGINS.find(m=>m.id==="y2-office")!.staticBatchCellMeters===undefined);
+});

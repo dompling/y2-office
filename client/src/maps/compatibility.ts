@@ -22,6 +22,8 @@ export function mapCompatibility(map:OfficeMapPlugin):string|null{
   if(map.staticBatchGroupIds&&(!Array.isArray(map.staticBatchGroupIds)||
     new Set(map.staticBatchGroupIds).size!==map.staticBatchGroupIds.length||
     map.staticBatchGroupIds.some(id=>!map.nodeGroups.some(g=>g.id===id&&g.required))))return "Invalid static batch room groups";
+  if(map.staticBatchCellMeters!==undefined&&(!map.staticBatchGroupIds?.length||
+    !finite(map.staticBatchCellMeters)||map.staticBatchCellMeters<1||map.staticBatchCellMeters>12))return "Invalid static batch spatial cell";
   if(map.wallClearance!==undefined&&(!finite(map.wallClearance)||map.wallClearance<0||map.wallClearance>.9))return "Invalid map wall clearance";
   if(map.stair){
     const s=map.stair;
