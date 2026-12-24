@@ -17,7 +17,9 @@ const cache = new Map<string, ArrayBuffer>();
 const references=new Map<string,number>();
 const CACHE_BUDGET = 24 * 1024 * 1024;
 let cacheBytes = 0;
-const cacheKey = (r: AssetResource) => r.id + "@" + r.version + ":" + r.url;
+// All callers use a validated, resolved absolute URL. The raw relative
+// manifest string is not a cache identity: document base can change.
+const cacheKey = (r: AssetResource) => JSON.stringify([r.id,r.version,r.kind,r.url]);
 function forget(key: string) {
   const prior = cache.get(key);
   if (prior) cacheBytes -= prior.byteLength;
@@ -40,11 +42,26 @@ export function assetCacheStats() { return { entries: cache.size, bytes: cacheBy
 export interface AssetLease<T>{value:T;release:()=>void}
 export function clearAssetCache() { cache.clear(); cacheBytes = 0; }
 
-function sameOriginUrl(url: string): URL {
-  const resolved = new URL(url, globalThis.location.href);
-  if (resolved.origin !== globalThis.location.origin ||
-      (resolved.protocol !== "http:" && resolved.protocol !== "https:") ||
-      resolved.username || resolved.password) throw new Error("Asset URL must remain on the current origin");
+/** Resolve as a browser resource URL, but accept only unambiguous same-
+ * origin HTTP(S). document.baseURI is the normal browser base (including
+ * a same-origin Muse subpath); a different-origin base must fail closed
+ * for relative resources. A URL is resolved exactly once per acquisition. */
+export function sameOriginUrl(raw: string, pageHref=globalThis.location.href,
+  baseHref=typeof document!=="undefined"?document.baseURI:pageHref): URL {
+  const denied=()=>new Error("Asset URL must remain on the current origin");
+  // Reject authority ambiguities and parser-discarded whitespace/control
+  // characters instead of silently allowing them to be normalized.
+  if(typeof raw!=="string"||!raw||/[\\\\\x00-\x20\x7f]/.test(raw)||raw.startsWith("//")||
+      /%(?![0-9a-f]{2})/i.test(raw)||
+      (/^[a-z][a-z0-9+.-]*:/i.test(raw)&&!/^https?:\/\/[^/]/i.test(raw)))throw denied();
+  let page:URL,resolved:URL;
+  try{page=new URL(pageHref);resolved=new URL(raw,baseHref);}catch{throw denied();}
+  if(!/^https?:$/.test(page.protocol)||!/^https?:$/.test(resolved.protocol)||
+      resolved.origin!==page.origin||resolved.username||resolved.password||
+      /%(?:0[0-9a-f]|1[0-9a-f]|7f|2f|5c)/i.test(resolved.pathname))throw denied();
+  // Fragments are never part of a network fetch. Canonicalize cache/lease
+  // identity to the actual request target; keep query bytes intact.
+  resolved.hash="";
   return resolved;
 }
 async function collect(stream: ReadableStream<Uint8Array>, limit: number, signal: AbortSignal,
@@ -131,7 +148,10 @@ export class AssetSession {
    * scene; the cache never keeps GPU data after unloading a map. */
   retain(resource:AssetResource):()=>void {
     if(this.closed)throw abortError();
-    const key=cacheKey(resource);
+    return this.retainKey(cacheKey(this.resolveResource(resource)));
+  }
+  private retainKey(key:string):()=>void {
+    if(this.closed)throw abortError();
     references.set(key,(references.get(key)??0)+1);
     let held=true;
     const release=()=>{
@@ -145,12 +165,27 @@ export class AssetSession {
   }
   async acquire<T>(resource:AssetResource,parse:(bytes:ArrayBuffer,signal:AbortSignal)=>Promise<T>,
     options:{priority?:number;attempts?:number;dispose?:(value:T)=>void}={}):Promise<AssetLease<T>> {
-    const value=await this.load(resource,parse,options);
+    if(this.closed)throw abortError();
+    const resolved=this.resolveResource(resource);
+    const value=await this.loadResolved(resolved,parse,options);
     if(this.closed){options.dispose?.(value);throw abortError();}
-    return {value,release:this.retain(resource)};
+    return {value,release:this.retainKey(cacheKey(resolved))};
   }
-  load<T>(resource: AssetResource, parse: (bytes: ArrayBuffer, signal: AbortSignal) => Promise<T>,
+  async load<T>(resource: AssetResource, parse: (bytes: ArrayBuffer, signal: AbortSignal) => Promise<T>,
     options: { priority?: number; attempts?: number; dispose?: (value:T) => void } = {}): Promise<T> {
+    if(this.closed)throw abortError();
+    return this.loadResolved(this.resolveResource(resource),parse,options);
+  }
+  private resolveResource(resource:AssetResource):AssetResource {
+    try{return {...resource,url:sameOriginUrl(resource.url).href};}
+    catch(err){
+      const message=err instanceof Error?err.message:String(err);
+      this.emit({id:resource.id,phase:"failed",attempt:0,loaded:0,total:0,error:message});
+      throw new Error(resource.id+": "+message);
+    }
+  }
+  private loadResolved<T>(resource: AssetResource, parse: (bytes: ArrayBuffer, signal: AbortSignal) => Promise<T>,
+    options: { priority?: number; attempts?: number; dispose?: (value:T) => void }): Promise<T> {
     if (this.closed) return Promise.reject(abortError());
     this.emit({ id: resource.id, phase: "queued", attempt: 1, loaded: 0, total: 0 });
     return new Promise<T>((resolve, reject) => {
@@ -189,17 +224,23 @@ export class AssetSession {
         if (this.abort.signal.aborted) throw abortError();
         let bytes = attempt === 1 ? cache.get(key) : undefined;
         if (bytes) {
+          if(bytes.byteLength>r.maxDecodedBytes)throw new Error("Cached asset exceeds decoded byte budget");
           cacheHit = true;
           cache.delete(key); cache.set(key, bytes);
           loaded = total = bytes.byteLength;
         } else {
-          const url = sameOriginUrl(r.url);
+          // r.url was validated before lookup/queue; never re-resolve a
+          // relative URL against a mutable document base during retry.
+          const url = new URL(r.url);
           if (attempt > 1) url.searchParams.set("asset-retry", String(attempt) + "-" + Date.now());
           bump();
           deadline = setTimeout(abort, 60_000);
           this.emit({id:r.id, phase:"fetching", attempt, loaded, total});
-          const response = await fetch(url.href, { signal: controller.signal, credentials: "same-origin",
+          const response = await fetch(url.href, { signal: controller.signal, mode:"same-origin",credentials: "same-origin",
             cache: attempt === 1 ? "default" : "reload", redirect: "error" });
+          if(response.redirected||response.type==="opaque"||response.type==="opaqueredirect")
+            throw new Error("Asset redirects and opaque responses are not permitted");
+          if(response.url)sameOriginUrl(response.url);
           if (!response.ok) throw new Error("HTTP " + response.status);
           total = Number(response.headers.get("content-length")) || 0;
           if (total > Math.max(r.maxTransferBytes,r.maxDecodedBytes)) throw new Error("Declared transfer exceeds asset budget");

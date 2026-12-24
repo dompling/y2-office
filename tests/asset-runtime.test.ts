@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { gzipSync } from "node:zlib";
-import { AssetSession, assetCacheStats, clearAssetCache, type AssetStatus } from "../client/src/plugins/assetRuntime.ts";
+import { AssetSession, assetCacheStats, clearAssetCache, sameOriginUrl, type AssetStatus } from "../client/src/plugins/assetRuntime.ts";
 import { PluginRegistry, glbResource, type AssetPlugin } from "../client/src/plugins/types.ts";
 import { mapCompatibility } from "../client/src/maps/compatibility.ts";
 import type { OfficeMapPlugin } from "../client/src/maps/types.ts";
@@ -80,4 +80,62 @@ test("map contract rejects unknown version/capability, invalid spawn, or missing
   assert.match(mapCompatibility({...valid,requiredCapabilities:["unknown" as any]})!,/capability/);
   assert.match(mapCompatibility({...valid,spawn:{...valid.spawn,x:9}})!,/spawn/);
   assert.match(mapCompatibility({...valid,modelAsset:{...valid.modelAsset,required:false}})!,/building/);
+});
+
+test("same-origin URLs follow browser base and canonical origin/port/encoding, never ambiguous authorities",()=>{
+ const page="https://preview.local:443/muse/space/route",base="https://PREVIEW.local/muse/build/";
+ assert.equal(sameOriginUrl("assets/hero%20model.glb?rev=2#ignored",page,base).href,"https://preview.local/muse/build/assets/hero%20model.glb?rev=2");
+ assert.equal(sameOriginUrl("/assets/x.glb",page,base).href,"https://preview.local/assets/x.glb");
+ assert.equal(sameOriginUrl("https://PREVIEW.local:443/assets/%E6%B5%8B%E8%AF%95.glb",page,base).origin,"https://preview.local");
+ assert.equal(sameOriginUrl("../x.glb",page,base).pathname,"/muse/x.glb");
+ assert.equal(sameOriginUrl("http://preview.local:80/x","http://preview.local/page").origin,"http://preview.local");
+ const invalid=["https://x.preview.local/a","https://preview.local.example/a","http://preview.local/a","https://preview.local:444/a",
+  "//preview.local/a","//other.local/a","https://name@preview.local/a","https://a:b@preview.local/a",
+  "https:preview.local/a","https:///preview.local/a","https://preview.local\\@other.local/a",
+  "javascript:void(0)","data:application/octet-stream;base64,AA==","blob:https://preview.local/x","file:///tmp/a",
+  " https://preview.local/x","/a\nb","/a%2fb","/a%5cb","/a%00b","/a%ZZ"];
+ for(const raw of invalid)assert.throws(()=>sameOriginUrl(raw,page,base),/current origin/,raw);
+ assert.throws(()=>sameOriginUrl("./assets/x",page,"https://other.local/root/"),/current origin/);
+});
+test("same relative resource changes cache identity with base; invalid warm cache never bypasses URL policy",async()=>{
+ clearAssetCache();
+ const old=Object.getOwnPropertyDescriptor(globalThis,"document");
+ let base="https://preview.local/muse/a/";
+ Object.defineProperty(globalThis,"document",{configurable:true,value:{get baseURI(){return base;}}});
+ const urls:string[]=[];const data=(n:number)=>dataGLB({asset:{version:"2.0"},extras:{revision:n}});
+ const read=async(b:ArrayBuffer)=>{const v=new DataView(b);return JSON.parse(new TextDecoder().decode(new Uint8Array(b,20,v.getUint32(12,true)))).extras.revision};
+ mock(async (url,init)=>{
+  assert.equal(init?.mode,"same-origin");assert.equal(init?.credentials,"same-origin");assert.equal(init?.redirect,"error");
+  urls.push(url);return response(data(url.includes("/muse/a/")?1:2));
+ });
+ const r={...resource("same-relative"),url:"./library/model.glb"},session=new AssetSession(1);
+ try{
+  const a=await session.acquire(r,read);assert.equal(a.value,1);
+  const canon=await session.acquire({...r,url:"https://PREVIEW.local:443/muse/a/library/model.glb#display"},read);
+  assert.equal(canon.value,1);assert.equal(urls.length,1);
+  base="https://preview.local/muse/b/";
+  const b=await session.acquire(r,read);assert.equal(b.value,2);assert.equal(urls.length,2);
+  assert.deepEqual(urls,["https://preview.local/muse/a/library/model.glb","https://preview.local/muse/b/library/model.glb"]);
+  base="https://other.local/muse/b/";
+  await assert.rejects(session.acquire(r,read),/current origin/);assert.equal(urls.length,2);
+  await assert.rejects(session.load({...r,url:"//preview.local/x"},read),/current origin/);assert.equal(urls.length,2);
+  a.release();canon.release();b.release();assert.equal(assetCacheStats().leases,0);
+ }finally{session.close();if(old)Object.defineProperty(globalThis,"document",old);else delete (globalThis as {document?:unknown}).document;clearAssetCache();}
+});
+test("queued and retried resource keeps its resolved request URL and rejects redirect responses",async()=>{
+ clearAssetCache();let base="https://preview.local/muse/a/";
+ const old=Object.getOwnPropertyDescriptor(globalThis,"document");
+ Object.defineProperty(globalThis,"document",{configurable:true,value:{get baseURI(){return base;}}});
+ const urls:string[]=[];let release=()=>{};
+ const wait=new Promise<void>(r=>release=r);
+ const s=new AssetSession(1);
+ try{
+   mock(async(url,init)=>{assert.equal(init?.redirect,"error");urls.push(url);if(url.includes("hold"))await wait;return response(bytes);});
+   const hold=s.acquire(resource("hold"),parse);
+   const queued=s.acquire({...resource("queued-origin"),url:"./queued.glb"},parse);
+   base="https://preview.local/muse/b/";release();
+   await Promise.all([hold,queued]);assert.ok(urls.includes("https://preview.local/muse/a/queued.glb"));
+   mock(async()=>{const r=response(bytes);Object.defineProperty(r,"redirected",{value:true});return r;});
+   await assert.rejects(s.acquire({...resource("redirect"),url:"./redir.glb"},parse,{attempts:1}),/redirects/);
+ }finally{s.close();if(old)Object.defineProperty(globalThis,"document",old);else delete (globalThis as {document?:unknown}).document;clearAssetCache();}
 });
