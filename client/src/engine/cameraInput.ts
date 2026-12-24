@@ -5,11 +5,20 @@ export function relativeMotion(yaw:number,right:number,forward:number) {
 }
 /** Third-person shoulder rig: only explicit horizontal input rotates the
  * camera. Neither movement direction nor pitch/zoom gestures steer it. */
-export const THIRD_PERSON={pitch:.34,distance:4.15,shoulder:.38,lookHeight:1.05,fov:65} as const;
+export const THIRD_PERSON={pitch:.34,distance:4.15,shoulder:.38,lookHeight:.93,fov:65,maxNearFov:98} as const;
 export function thirdPersonBasis(yaw:number) {
   const ce=Math.cos(THIRD_PERSON.pitch);
   return {back:[-Math.sin(yaw)*ce,Math.sin(THIRD_PERSON.pitch),-Math.cos(yaw)*ce] as const,
     right:[-Math.cos(yaw),0,Math.sin(yaw)] as const};
+}
+/** When clearance collapses, recenter the shoulder and widen the
+ * vertical FOV only enough to keep the nearby chibi readable. The
+ * pitch and intended distance never change; open-space rig is unchanged. */
+export function thirdPersonProjection(distance:number,aspect:number) {
+  const d=Math.max(.14,distance);
+  const fov=Math.min(THIRD_PERSON.maxNearFov,Math.max(THIRD_PERSON.fov,2*Math.atan(.76/d)*180/Math.PI));
+  const shoulder=THIRD_PERSON.shoulder*Math.max(0,Math.min(1,(d-.42)/1.58));
+  return {fov,shoulder:Math.min(shoulder,d*Math.tan(fov*Math.PI/360)*Math.max(.1,aspect)*.33)};
 }
 export const GOD_ELEVATION={min:.48,max:1.17} as const;
 export function godElevation(value:number) {

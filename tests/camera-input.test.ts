@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {relativeMotion,THIRD_PERSON,thirdPersonBasis,godElevation,godFitDistance,collisionDistance,isTap,viewFov} from "../client/src/engine/cameraInput";
+import {relativeMotion,THIRD_PERSON,thirdPersonBasis,thirdPersonProjection,godElevation,godFitDistance,collisionDistance,isTap,viewFov} from "../client/src/engine/cameraInput";
 test("WASD is relative to displayed heading, diagonals normalized",()=>{
   assert.deepEqual(relativeMotion(0,0,1),{x:0,z:1});
   assert.deepEqual(relativeMotion(0,1,0),{x:-1,z:0});
@@ -16,6 +16,16 @@ test("third person shoulder rig holds pitch, perpendicular offset, and distance 
   }
   assert.equal(viewFov(.462,"boss",2),THIRD_PERSON.fov);
   assert.equal(viewFov(1.78,"boss",.5),THIRD_PERSON.fov);
+});
+test("short collision rig recentres portrait shoulder and only widens near-camera FOV",()=>{
+  const normal=thirdPersonProjection(4.15,390/844),near=thirdPersonProjection(.7,390/844),critical=thirdPersonProjection(.14,390/844);
+  assert.equal(normal.fov,65);assert.equal(normal.shoulder,.38);
+  assert.ok(near.fov>65&&near.fov<=98);assert.ok(near.shoulder<.1);
+  assert.equal(critical.shoulder,0);assert.equal(critical.fov,98);
+  for(const a of [.46,1.78])for(const d of [.14,.42,.7,1.4,4.15]) {
+    const p=thirdPersonProjection(d,a);
+    assert.ok(p.shoulder<=d*Math.tan(p.fov*Math.PI/360)*a*.33+1e-8);
+  }
 });
 test("god view fits both axes on desktop and portrait without near-horizontal / vertical poles",()=>{
   const bounds={x0:-7.76,x1:7.76,y0:0,y1:7.6,z0:-6.5,z1:6.5};

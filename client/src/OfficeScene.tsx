@@ -28,7 +28,7 @@
 // never replayed on open. Tapping a person greets first (turn, wave,
 // a line); tapping again opens their drawer. Everyone's spot is
 // saved in this browser, so reopening finds people where they were.
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ComponentProps } from "react";
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { clone as cloneSkeleton } from "three/addons/utils/SkeletonUtils.js";
@@ -51,10 +51,40 @@ import { AssetSession, assetCacheStats, type AssetStatus, type AssetLease } from
 import { disposeObjectTrees } from "./plugins/disposal";
 import { qualityProfile, QUALITY_LABEL, readRenderQuality, saveRenderQuality, slowManualFrames, textureAnisotropy, type RenderQuality } from "./plugins/quality";
 import { MapPackIndex } from "./plugins/mapPack";
-import { relativeMotion, THIRD_PERSON, thirdPersonBasis, godElevation, godFitDistance, collisionDistance, isTap, viewFov } from "./engine/cameraInput";
+import { relativeMotion, THIRD_PERSON, thirdPersonBasis, thirdPersonProjection, godElevation, godFitDistance, collisionDistance, isTap, viewFov } from "./engine/cameraInput";
 import { mountSceneObject, type MountedSceneObject } from "./plugins/sceneObjectsRuntime";
 
 const FIELDS = actionFields<typeof Actions>();
+type HudIconName="gear"|"info"|"help"|"eye"|"third"|"god"|"map"|"quality"|"all"|"floor1"|"floor2"|"office"|"island"|"rocket"|"auto"|"balanced"|"hd"|"close";
+function SceneHudIcon({name}:{name:HudIconName}){
+  let shape;
+  switch(name){
+    case "gear":shape=<><path d="M10 3h4l.7 2.6 2 .9 2.4-1.2 2 3.4-1.8 2v2.5l1.8 2-2 3.4-2.4-1.2-2 .9L14 21h-4l-.7-2.7-2-.9-2.4 1.2-2-3.4 1.8-2v-2.5l-1.8-2 2-3.4 2.4 1.2 2-.9z"/><circle cx="12" cy="12" r="3.2"/></>;break;
+    case "info":shape=<><circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10h.01" strokeWidth="2.5"/></>;break;
+    case "help":shape=<><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 4.4 2.65c-1 .55-1.4 1-1.4 2.35m0 3h.01" strokeWidth="2"/></>;break;
+    case "eye":shape=<><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z"/><circle cx="12" cy="12" r="2.7"/></>;break;
+    case "third":shape=<><circle cx="9" cy="7" r="3"/><path d="M3 20v-3a6 6 0 0 1 12 0v3H3z"/><rect x="16" y="5" width="6" height="5" rx="1"/><path d="m16 8-3 1"/></>;break;
+    case "god":shape=<><path d="m12 2 10 5-10 5L2 7zM2 7v10l10 5 10-5V7M12 12v10"/><path d="m7 4.5 10 5"/></>;break;
+    case "map":shape=<><path d="m3 5 6-3 6 3 6-3v17l-6 3-6-3-6 3zM9 2v17M15 5v17"/><circle cx="12" cy="11" r="1.4" fill="currentColor"/></>;break;
+    case "quality":shape=<><path d="m12 3 8 8-8 10-8-10zM4 11h16M12 3l-3 8 3 10 3-10z"/><path d="M21 3v4m-2-2h4"/></>;break;
+    case "all":case "floor1":case "floor2":shape=<><path d="m12 2 9 5-9 5-9-5z" fill={name==="floor2"?"currentColor":"none"}/><path d="m3 12 9 5 9-5M3 12v5l9 5 9-5v-5" fill={name==="floor1"?"currentColor":"none"}/>{name==="all"&&<path d="M12 12v5" strokeDasharray="2 2"/>}</>;break;
+    case "office":shape=<><path d="M3 21V4h12v17M15 10h6v11H3M6 8h2m3 0h1M6 12h2m3 0h1M6 16h2m3 0h1M18 14v2"/></>;break;
+    case "island":shape=<><path d="M12 15c0-5 1-8 4-11M16 4c-4-3-7-1-8 2 3-1 5 0 8-2 4-1 7 1 6 4-3-2-4-2-6-4M16 4c1-3 4-3 5-2M3 18c2-3 16-3 18 0M2 21h20"/></>;break;
+    case "rocket":shape=<><path d="M10 15c-2-2-2-4-1-7 2-4 7-6 12-6 0 5-2 10-6 12-3 1-5 1-7-1M9 8l-5 2-1 5 6-2m6 2-2 6 5-1 2-5"/><circle cx="16" cy="7" r="2"/><path d="M7 17 3 21m6-2-2 3"/></>;break;
+    case "auto":shape=<><path d="M3 17a9 9 0 0 1 18 0M12 17l4-5M5 17h14"/><circle cx="12" cy="17" r="1.3" fill="currentColor"/></>;break;
+    case "balanced":shape=<><path d="m12 3 8 8-8 10-8-10zM4 11h16M9 11l3 10 3-10"/></>;break;
+    case "hd":shape=<><path d="m12 3 8 8-8 10-8-10zM4 11h16M9 11l3 10 3-10"/><path d="M21 1v4m-2-2h4M3 2v4M1 4h4"/></>;break;
+    case "close":shape=<path d="m6 6 12 12M18 6 6 18"/>;break;
+  }
+  return <svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">{shape}</svg>;
+}
+function SceneHudButton({icon,label,active=false,className="",...props}:ComponentProps<"button">&{icon:HudIconName;label:string;active?:boolean}){
+  return <button type="button" title={label} aria-label={label} {...props}
+    className={"grid h-11 w-11 shrink-0 place-items-center rounded-xl border border-white/15 shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f4d47c] disabled:opacity-35 "+(active?"bg-[#e9c46a] text-[#2b2110]":"bg-[#264b3e] text-[#fff5df] hover:bg-[#386350]")+" "+className}>
+    <SceneHudIcon name={icon}/>
+  </button>;
+}
+
 
 export type SceneStatus = "idle" | "busy" | "meeting" | "slacking" | "offline";
 
@@ -535,15 +565,21 @@ function OfficeSceneRuntime(props: RuntimeProps) {
   const [qualityMenuOpen,setQualityMenuOpen]=useState(false);
   const [qualityInfo,setQualityInfo]=useState("");
   const [hudPanel,setHudPanel]=useState<"info"|"help"|null>(null);
+  const [settingsOpen,setSettingsOpen]=useState(false);
   const hudId=useId();
+  const settingsButton=useRef<HTMLButtonElement>(null);
   const infoButton=useRef<HTMLButtonElement>(null),helpButton=useRef<HTMLButtonElement>(null);
+  const mapButton=useRef<HTMLButtonElement>(null),qualityButton=useRef<HTMLButtonElement>(null);
   function toggleHud(panel:"info"|"help") {
     setMapMenuOpen(false);setQualityMenuOpen(false);
     setHudPanel(open=>open===panel?null:panel);
   }
   function closeHud(refocus=false){
-    if(refocus){const button=hudPanel==="info"?infoButton.current:hudPanel==="help"?helpButton.current:null;button?.focus({preventScroll:true});}
+    if(refocus){const button=hudPanel==="info"?infoButton.current:hudPanel==="help"?helpButton.current:mapMenuOpen?mapButton.current:qualityMenuOpen?qualityButton.current:settingsButton.current;button?.focus({preventScroll:true});}
     setHudPanel(null);setMapMenuOpen(false);setQualityMenuOpen(false);
+  }
+  function closeSettings(){
+    closeHud();setSettingsOpen(false);settingsButton.current?.focus({preventScroll:true});
   }
   const mapSwitchNotice=props.mapNotice;
 
@@ -3220,24 +3256,42 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const dir=new THREE.Vector3(...basis.back);
         const right=new THREE.Vector3(...basis.right);
         const floor=clamp(Math.round(p.y/FH),0,mapPlugin.floors-1);
-        const look=new THREE.Vector3(p.x,p.y+THIRD_PERSON.lookHeight,p.z);
-        // Offset the whole rig, not just the eye. This keeps its pitch
-        // invariant even along a wall; retract the shoulder if blocked.
-        let shoulder:number=THIRD_PERSON.shoulder;
-        if(!free(floor,p.x+right.x*shoulder,p.z+right.z*shoulder,.14,[[p.x,p.z]]))shoulder=0;
-        look.addScaledVector(right,shoulder);
-        let want:number=camDistT;
-        for(let d=.28;d<=camDistT+.001;d+=.14){
-          const x=look.x+dir.x*d,z=look.z+dir.z*d,y=look.y+dir.y*d;
-          const inside=x>bnd.x0+.12&&x<bnd.x1-.12&&z>bnd.z0+.12&&z<bnd.z1-.12;
-          if(!inside){
-            if(mapPlugin.walkArea)continue;
-            want=Math.max(.14,d-.14);break;
-          }
-          if(y>p.y+1.9)continue;
-          if(!free(floor,x,z,.14,[[p.x,p.z]])){want=Math.max(.14,d-.14);break;}
+        // The actual animated model is a separate world root and can
+        // have seat lift/offset. Aim at its upper-body bones when mounted,
+        // instead of a disconnected offset that can miss a close avatar.
+        const anchor=new THREE.Vector3(p.x,p.y+THIRD_PERSON.lookHeight,p.z);
+        const head=me.model?.getObjectByName("Head"),chest=me.model?.getObjectByName("Chest");
+        if(head&&chest){
+          const body=head.getWorldPosition(new THREE.Vector3()).lerp(chest.getWorldPosition(new THREE.Vector3()),.55);
+          anchor.set(clamp(body.x,p.x-.18,p.x+.18),clamp(body.y,p.y+.72,p.y+1.15),clamp(body.z,p.z-.18,p.z+.18));
         }
+        const available=(shoulder:number)=>{
+          const ox=anchor.x+right.x*shoulder,oz=anchor.z+right.z*shoulder;
+          if(shoulder!==0&&!free(floor,ox,oz,.14,[[p.x,p.z]]))return 0;
+          let want:number=camDistT;
+          for(let d=.14;d<=camDistT+.001;d+=.14){
+            const x=ox+dir.x*d,z=oz+dir.z*d,y=anchor.y+dir.y*d;
+            const inside=x>bnd.x0+.12&&x<bnd.x1-.12&&z>bnd.z0+.12&&z<bnd.z1-.12;
+            if(!inside){if(mapPlugin.walkArea)continue;want=Math.max(.14,d-.14);break;}
+            if(y>p.y+1.9)continue;
+            if(!free(floor,x,z,.14,[[p.x,p.z]])){want=Math.max(.14,d-.14);break;}
+          }
+          return want;
+        };
+        const centerSafe=available(0);
+        // Shrink lateral offset based on the actual clearance, not the
+        // ideal 4.15m. A short portrait rig used to frame the back of
+        // the head on one edge instead of the selected person.
+        let shoulder=thirdPersonProjection(Math.min(camDist,centerSafe),cam.aspect).shoulder;
+        let want=available(shoulder);
+        if(want<centerSafe*.92){shoulder=0;want=centerSafe;}
         camDist=collisionDistance(camDist,want,dt);
+        shoulder=Math.min(shoulder,thirdPersonProjection(camDist,cam.aspect).shoulder);
+        // Recheck the final shoulder path; no wall collision exception.
+        const finalSafe=available(shoulder);
+        if(finalSafe<camDist){shoulder=0;want=centerSafe;camDist=collisionDistance(camDist,want,dt);}
+        else want=finalSafe;
+        const look=anchor.clone().addScaledVector(right,shoulder);
         const pos=look.clone().addScaledVector(dir,camDist);
         camState.camYaw=camYawT;
         camState.camEl=THIRD_PERSON.pitch;
@@ -3247,6 +3301,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         canvas.dataset.thirdPersonAvailableDistance=want.toFixed(4);
         canvas.dataset.thirdPersonDesiredDistance=String(camDistT);
         canvas.dataset.thirdPersonShoulder=String(shoulder);
+        canvas.dataset.thirdPersonNear=String(camDist<1.4);
         canvas.dataset.cameraYaw=camYaw.toFixed(4);
         return {pos,look};
       }
@@ -3313,7 +3368,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           curLook.copy(pose.look);
         }
         cam.lookAt(curLook);
-        const fov=viewFov(cam.aspect,viewModeRef.current,fpsZoom);
+        const fov=viewModeRef.current==="boss"?thirdPersonProjection(camDist,cam.aspect).fov:viewFov(cam.aspect,viewModeRef.current,fpsZoom);
         if(cam.fov!==fov){cam.fov=fov;cam.updateProjectionMatrix();}
         cam.updateMatrixWorld();
       }
@@ -3892,7 +3947,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const h = wrap?.clientHeight ?? 0;
         if (!w || !h) return;
         cam.aspect = w / h;
-        cam.fov = viewFov(w/h,viewModeRef.current,fpsZoom);
+        cam.fov = viewModeRef.current==="boss"?thirdPersonProjection(camDist,w/h).fov:viewFov(w/h,viewModeRef.current,fpsZoom);
         cam.updateProjectionMatrix();
         if(godAutoFit)godDist=fitGodDist();
         profile=makeProfile(w,h);
@@ -4295,196 +4350,65 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         );
       })}
 
-      {/* A single responsive HUD: short native disclosure buttons by default,
-          with descriptions below the toolbar. Never overlap a long status line
-          with view/map/quality controls on narrow screens. */}
-      <div className="pointer-events-none absolute inset-x-3 z-10 flex max-h-[75dvh] flex-col gap-1.5"
+      {/* All scene controls live under one gear. Important errors remain
+          visible even with settings closed. No visible button captions. */}
+      <div className="pointer-events-none absolute inset-x-3 z-10 flex max-h-[78dvh] flex-col items-end gap-1.5"
         style={{top:`calc(56px + ${safeTop})`}}
         onPointerDown={e=>e.stopPropagation()}
-        onKeyDown={e=>{if(e.key==="Escape"&&(hudPanel||mapMenuOpen||qualityMenuOpen)){e.stopPropagation();closeHud(true);}}}>
-        <div className="flex flex-wrap items-start justify-between gap-1.5" data-testid="scene-hud-toolbar">
-          <div className="pointer-events-auto flex max-w-full flex-wrap items-center gap-1.5">
-            <button ref={infoButton} type="button" aria-label="地图信息 · 展开或收起" aria-expanded={hudPanel==="info"}
-              aria-controls={hudId+"-info"} onClick={()=>toggleHud("info")}
-              className="rounded-full border border-white/25 bg-[#16382e]/90 px-3 py-2 text-xs font-bold text-[#ffefd5] shadow-lg backdrop-blur-md focus-visible:ring-2 focus-visible:ring-[#e9c46a]">
-              {map.name}{getMapFallbackReason()?" ⚠":""} <span aria-hidden="true">{hudPanel==="info"?"▴":"▾"}</span>
-            </button>
-            <button ref={helpButton} type="button" aria-label="操作与状态 · 展开或收起" aria-expanded={hudPanel==="help"}
-              aria-controls={hudId+"-help"} onClick={()=>toggleHud("help")}
-              className="rounded-full border border-white/25 bg-[#16382e]/90 px-3 py-2 text-xs font-bold text-[#ffefd5] shadow-lg backdrop-blur-md focus-visible:ring-2 focus-visible:ring-[#e9c46a]">
-              {viewMode!=="god"&&canControlBoss?(controlledAuto?"巡逻":"控制中"):"操作"} <span aria-hidden="true">{hudPanel==="help"?"▴":"▾"}</span>
-            </button>
-          </div>
-          {/* Camera, map and quality navigation always remain available. */}
-          <div className="pointer-events-auto ml-auto flex max-w-full flex-col items-end gap-1.5">
-        <div
-          className="flex overflow-hidden rounded-full border border-white/25 bg-[#16382e]/90 shadow-lg backdrop-blur-md"
-          role="group"
-          aria-label="视角切换"
-        >
-          <button
-            type="button"
-            aria-label={`${controlledPerson?.name ?? "安静"}FPS第一人称视角`}
-            aria-pressed={viewMode === "fps"}
-            disabled={!canControlBoss}
-            className={`px-3 py-2 text-xs font-bold transition-colors disabled:opacity-40 ${
-              viewMode === "fps" ? "bg-[#e9c46a] text-[#2b2110]" : "text-[#fff5df]"
-            }`}
-            onClick={() => switchMode("fps")}
-          >
-            FPS视角
-          </button>
-          <button
-            type="button"
-            aria-label={`${controlledPerson?.name ?? "安静"}第三人称视角`}
-            aria-pressed={viewMode === "boss"}
-            disabled={!canControlBoss}
-            className={`px-3 py-2 text-xs font-bold transition-colors disabled:opacity-40 ${
-              viewMode === "boss" ? "bg-[#e9c46a] text-[#2b2110]" : "text-[#fff5df]"
-            }`}
-            onClick={() => switchMode("boss")}
-          >
-            第三人称
-          </button>
-          <button
-            type="button"
-            aria-label="上帝视角俯瞰全屋"
-            aria-pressed={viewMode === "god"}
-            className={`px-3.5 py-2 text-xs font-bold transition-colors ${
-              viewMode === "god" ? "bg-[#e9c46a] text-[#2b2110]" : "text-[#fff5df]"
-            }`}
-            onClick={() => switchMode("god")}
-          >
-            上帝视角
-          </button>
+        onKeyDown={e=>{if(e.key==="Escape"&&settingsOpen){e.preventDefault();e.stopPropagation();if(hudPanel||mapMenuOpen||qualityMenuOpen)closeHud(true);else closeSettings();}}}>
+        <div className="pointer-events-auto flex items-end flex-col gap-1.5 max-w-full" data-testid="scene-hud-toolbar">
+          <SceneHudButton ref={settingsButton} icon="gear" label="场景设置" active={settingsOpen}
+            aria-expanded={settingsOpen} aria-controls={hudId+"-settings"}
+            className="rounded-full shadow-lg backdrop-blur-md"
+            onClick={()=>settingsOpen?closeSettings():setSettingsOpen(true)}/>
+          {settingsOpen&&<div id={hudId+"-settings"} role="region" aria-label="场景设置图标" className="max-w-full flex flex-col gap-1.5 rounded-2xl bg-[#173a30]/95 p-2 shadow-2xl ring-1 ring-white/15 backdrop-blur-md">
+            <div className="flex flex-wrap gap-1.5 justify-end" role="group" aria-label="场景选项">
+              <SceneHudButton ref={infoButton} icon="info" label="地图信息 · 展开或收起" active={hudPanel==="info"} aria-expanded={hudPanel==="info"} aria-controls={hudId+"-info"} onClick={()=>toggleHud("info")}/>
+              <SceneHudButton ref={helpButton} icon="help" label="操作与状态 · 展开或收起" active={hudPanel==="help"} aria-expanded={hudPanel==="help"} aria-controls={hudId+"-help"} onClick={()=>toggleHud("help")}/>
+              <SceneHudButton ref={mapButton} icon="map" label="切换地图插件" active={mapMenuOpen} aria-expanded={mapMenuOpen} aria-controls={hudId+"-maps"} onClick={()=>{setHudPanel(null);setQualityMenuOpen(false);setMapMenuOpen(open=>!open);}}/>
+              <SceneHudButton ref={qualityButton} icon={props.qualityMode==="hd"?"hd":props.qualityMode==="balanced"?"balanced":"quality"} label="切换画质档位" active={qualityMenuOpen} aria-expanded={qualityMenuOpen} aria-controls={hudId+"-quality"} onClick={()=>{setHudPanel(null);setMapMenuOpen(false);setQualityMenuOpen(open=>!open);}}/>
+            </div>
+            <div className="flex flex-wrap justify-end gap-1.5 border-t border-white/10 pt-1.5" role="group" aria-label="视角切换">
+              <SceneHudButton icon="eye" label={`${controlledPerson?.name??"安静"}FPS第一人称视角`} active={viewMode==="fps"} aria-pressed={viewMode==="fps"} disabled={!canControlBoss} onClick={()=>{closeHud();switchMode("fps");}}/>
+              <SceneHudButton icon="third" label={`${controlledPerson?.name??"安静"}第三人称视角`} active={viewMode==="boss"} aria-pressed={viewMode==="boss"} disabled={!canControlBoss} onClick={()=>{closeHud();switchMode("boss");}}/>
+              <SceneHudButton icon="god" label="上帝视角俯瞰全屋" active={viewMode==="god"} aria-pressed={viewMode==="god"} onClick={()=>{closeHud();switchMode("god");}}/>
+            </div>
+            {viewMode==="god"&&map.floors>1&&<div role="group" aria-label="楼层显示" className="flex flex-wrap justify-end gap-1.5 border-t border-white/10 pt-1.5">
+              {(["all","0","1"] as const).map(focus=><SceneHudButton key={focus} icon={focus==="all"?"all":focus==="0"?"floor1":"floor2"} label={focus==="all"?"显示双层全屋":`只看${Number(focus)+1}F`} active={floorFocus===focus} aria-pressed={floorFocus===focus} onClick={()=>switchFloorFocus(focus)}/>)}
+            </div>}
+          </div>}
         </div>
-        <div className="flex max-w-full flex-wrap justify-end gap-1.5">
-          {viewMode === "god" && map.floors > 1 && (
-            <>
-              <div
-                className="flex overflow-hidden rounded-full border border-white/25 bg-[#16382e]/85 shadow-lg backdrop-blur-md"
-                role="group"
-                aria-label="楼层显示"
-              >
-                {(
-                  [
-                    ["all", "全屋"],
-                    ["0", "1F"],
-                    ["1", "2F"],
-                  ] as [FloorFocus, string][]
-                ).map(([focus, label]) => (
-                  <button
-                    key={focus}
-                    type="button"
-                    aria-label={focus === "all" ? "显示双层全屋" : `只看${label}`}
-                    aria-pressed={floorFocus === focus}
-                    className={`px-3 py-1.5 text-xs font-bold transition-colors ${
-                      floorFocus === focus ? "bg-[#e9c46a] text-[#2b2110]" : "text-[#fff5df]"
-                    }`}
-                    onClick={() => {
-                      switchFloorFocus(focus);
-                    }}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </>
-          )}
-          <button
-            type="button"
-            aria-label="切换地图插件"
-            aria-expanded={mapMenuOpen}
-            aria-controls={hudId+"-maps"}
-            className="rounded-full border border-white/25 bg-[#16382e]/85 px-3 py-1.5 text-xs font-bold text-[#fff5df] shadow-lg backdrop-blur-md transition-transform active:scale-95"
-            onClick={() => {setHudPanel(null);setQualityMenuOpen(false);setMapMenuOpen((open) => !open);}}
-          >
-            地图
-          </button>
-          <button type="button" aria-label="切换画质档位" aria-expanded={qualityMenuOpen} aria-controls={hudId+"-quality"}
-            className="rounded-full border border-white/25 bg-[#16382e]/85 px-3 py-1.5 text-xs font-bold text-[#fff5df] shadow-lg backdrop-blur-md"
-            onClick={()=>{setHudPanel(null);setMapMenuOpen(false);setQualityMenuOpen(open=>!open);}}>画质·{QUALITY_LABEL[props.qualityMode]}</button>
-        </div>
-          </div>
-        </div>
-        {hudPanel==="info"&&<section id={hudId+"-info"} role="region" aria-label="地图信息" className="pointer-events-auto max-h-[min(40dvh,320px)] w-72 max-w-full self-start overflow-y-auto rounded-2xl bg-[#fffaf0]/97 p-3 shadow-2xl ring-1 ring-black/10">
+        {settingsOpen&&hudPanel==="info"&&<section id={hudId+"-info"} role="region" aria-label="地图信息" className="pointer-events-auto max-h-[min(35dvh,320px)] w-72 max-w-full overflow-y-auto rounded-2xl bg-[#fffaf0]/97 p-3 shadow-2xl ring-1 ring-black/10">
           <div className="flex items-start justify-between gap-2"><div><h3 className="text-sm font-black text-[#213c34]">{map.name}</h3><p className="text-xs text-[#7a6f5c]">{map.subtitle}</p></div>
-            <button type="button" aria-label="收起地图信息" className="rounded-full bg-[#efe7d3] px-3 py-2 text-xs font-bold text-[#5c5546]" onClick={()=>closeHud(true)}>收起</button></div>
+            <SceneHudButton icon="close" label="收起地图信息" onClick={()=>closeHud(true)}/></div>
           {getMapFallbackReason()&&<p className="mt-2 text-xs font-medium text-[#a8432a]">地图不兼容，已返回默认地图</p>}
           {zoneName&&<p className="mt-2 text-xs text-[#213c34]">当前区域：{zoneName}</p>}
           <p className="mt-2 text-xs leading-relaxed text-[#5c5546]">{map.description}</p>
+          <div className="mt-1.5 flex flex-wrap gap-x-2 gap-y-0.5">{map.credits.map(credit=>credit.url?<a key={credit.label} href={credit.url} target="_blank" rel="noopener noreferrer" className="text-[11px] text-[#17453a] underline">{credit.label}</a>:<span key={credit.label} className="text-[11px] text-[#7a6f5c]">{credit.label}</span>)}</div>
         </section>}
-        {hudPanel==="help"&&<section id={hudId+"-help"} role="region" aria-label="操作与状态" className="pointer-events-auto max-h-[min(40dvh,320px)] w-72 max-w-full self-start overflow-y-auto rounded-2xl bg-[#fffaf0]/97 p-3 shadow-2xl ring-1 ring-black/10">
-          <div className="flex items-center justify-between gap-2"><h3 className="text-sm font-black text-[#213c34]">操作与状态</h3><button type="button" aria-label="收起操作与状态" className="rounded-full bg-[#efe7d3] px-3 py-2 text-xs font-bold text-[#5c5546]" onClick={()=>closeHud(true)}>收起</button></div>
+        {settingsOpen&&hudPanel==="help"&&<section id={hudId+"-help"} role="region" aria-label="操作与状态" className="pointer-events-auto max-h-[min(35dvh,320px)] w-72 max-w-full overflow-y-auto rounded-2xl bg-[#fffaf0]/97 p-3 shadow-2xl ring-1 ring-black/10">
+          <div className="flex items-center justify-between gap-2"><h3 className="text-sm font-black text-[#213c34]">操作与状态</h3><SceneHudButton icon="close" label="收起操作与状态" onClick={()=>closeHud(true)}/></div>
           <p role="status" className="mt-2 rounded-lg bg-[#e9e9d9] p-2 text-xs font-bold text-[#213c34]">{viewMode==="god"?"上帝视角 · 观察地图":!canControlBoss?"观察模式":controlledAuto?`${controlledPerson?.name??"安静"}自由活动巡逻中`:`你正在控制${controlledPerson?.name??"安静"} · 松手一会儿自己活动`}</p>
           <ul className="mt-2 space-y-1.5 text-xs leading-relaxed text-[#5c5546]">
-            <li><b>人物视角：</b>摇杆 / WASD / 方向键移动；FPS 可上下左右环视、滚轮或捏合调焦距；第三人称固定肩后俯角与距离，仅水平拖转（遇障碍自动缩短）。空格跳跃。</li>
-            <li><b>上帝视角：</b>拖动平移，右键或双指环视与缩放，点区域圆环跳转，1F/2F切换楼层。</li>
+            <li><b>人物视角：</b>摇杆 / WASD / 方向键移动；FPS 可上下左右环视、滚轮或捏合调焦距；第三人称固定肩后俯角与距离，仅水平拖转（遇障碍自动缩短、近处收肩并扩大视野）。空格跳跃。</li>
+            <li><b>上帝视角：</b>拖动平移，右键或双指环视与缩放，点区域圆环跳转，楼层图标切换。</li>
             <li><b>互动：</b>点击人物打招呼、再点详情；点击物件打开功能；靠近人物按 E 或点提示对话。</li>
-            <li><b>画质：</b>右侧按钮切换自动、精细、高清；若设备卡顿自动保护可恢复。</li>
+            <li><b>画质：</b>齿轮里的钻石图标切换自动、精细、高清；若设备卡顿自动保护可恢复。</li>
           </ul>
         </section>}
+        {settingsOpen&&qualityMenuOpen&&<section id={hudId+"-quality"} role="region" aria-label="画质设置" className="pointer-events-auto max-h-[min(34dvh,260px)] overflow-y-auto w-64 max-w-full rounded-2xl bg-[#fffaf0]/97 p-3 shadow-2xl ring-1 ring-black/10">
+          <p className="text-xs font-black text-[#213c34]">渲染画质 · {QUALITY_LABEL[props.qualityMode]}</p><p className="text-[11px] text-[#7a6f5c]">{qualityInfo||"等待首帧"}</p>
+          <div className="mt-2 flex gap-2 justify-center">{(["auto","balanced","hd"] as const).map(mode=><SceneHudButton key={mode} icon={mode} label={"画质 "+QUALITY_LABEL[mode]} active={props.qualityMode===mode} aria-pressed={props.qualityMode===mode} onClick={()=>{props.onQualityMode(mode);closeHud(true);}}/>)}</div>
+          <p className="mt-2 text-[11px] leading-relaxed text-[#7a6f5c]">从左到右：自动 / 精细 / 高清。受设备与像素预算限制；严重卡顿会保护性切回自动。</p>
+        </section>}
+        {settingsOpen&&mapMenuOpen&&<section id={hudId+"-maps"} role="region" aria-label="地图插件" className="pointer-events-auto max-h-[min(34dvh,300px)] overflow-y-auto w-64 max-w-full rounded-2xl bg-[#fffaf0]/97 p-3 shadow-2xl ring-1 ring-black/10">
+          <p className="text-xs font-black text-[#213c34]">{map.name} · 当前地图</p>
+          <div className="mt-2 flex flex-wrap gap-2 justify-center">{MAP_PLUGINS.map(plugin=><SceneHudButton key={plugin.id} icon={plugin.id==="y2-office"?"office":plugin.id==="qingyu-island"?"island":plugin.id==="lumen-station"?"rocket":"map"} label={`切换到地图${plugin.name}`} active={plugin.id===mapId} aria-pressed={plugin.id===mapId} onClick={()=>{closeSettings();switchMap(plugin.id);}}/>)}</div>
+          <p className="mt-2 text-[11px] leading-relaxed text-[#7a6f5c]">{MAP_PLUGINS.map(plugin=>plugin.name).join(" / ")}</p>
+        </section>}
+        {getMapFallbackReason()&&!mapSwitchNotice&&<div role="alert" className="pointer-events-auto self-end max-w-64 rounded-xl bg-[#fffaf0]/95 px-3 py-2 text-[11px] text-[#a8432a] shadow-lg">地图不兼容，已返回默认地图</div>}
         {props.qualityNotice&&<div role="status" className="pointer-events-auto self-end max-w-64 rounded-xl bg-[#fffaf0]/95 px-3 py-2 text-[11px] text-[#213c34] shadow-lg">{props.qualityNotice}</div>}
-        {qualityMenuOpen&&<div id={hudId+"-quality"} role="region" aria-label="画质设置" className="pointer-events-auto self-end pop-in max-h-[min(48dvh,390px)] overflow-y-auto w-64 max-w-full rounded-2xl bg-[#fffaf0]/97 p-3 shadow-2xl ring-1 ring-black/10">
-          <p className="text-xs font-black text-[#213c34]">渲染画质 · {qualityInfo||"等待首帧"}</p>
-          {(["auto","balanced","hd"] as const).map(mode=><button key={mode} type="button" aria-label={"画质 "+QUALITY_LABEL[mode]} aria-pressed={props.qualityMode===mode}
-            className={"mt-2 w-full rounded-lg px-3 py-2 text-left text-xs font-bold "+(props.qualityMode===mode?"bg-[#17453a] text-[#f3eee3]":"bg-[#efe7d3] text-[#2b2620]")}
-            onClick={()=>{props.onQualityMode(mode);setQualityMenuOpen(false);}}>{QUALITY_LABEL[mode]} · {mode==="auto"?"按设备动态调节":mode==="balanced"?"最高 1.5× CSS 像素":"最高 2× CSS 像素 + 原始高清人物贴图"}</button>)}
-          <p className="mt-2 text-[11px] leading-relaxed text-[#7a6f5c]">精细/高清受屏幕DPR、显卡和像素预算限制。连续严重卡顿或显卡上下文丢失会回到自动；不会为画质隐去必需物件。</p>
-        </div>}
-        {mapSwitchNotice&&(
-          <div role={mapSwitchNotice.failed?"alert":"status"} className="pointer-events-auto self-end max-w-64 rounded-xl bg-[#fffaf0]/95 px-3 py-2 text-[11px] font-medium text-[#213c34] shadow-lg">{mapSwitchNotice.text}</div>
-        )}
-        {mapMenuOpen && (
-          <div id={hudId+"-maps"} role="region" aria-label="地图插件" className="pointer-events-auto self-end pop-in max-h-[min(48dvh,390px)] overflow-y-auto w-64 max-w-full rounded-2xl bg-[#fffaf0]/97 p-3 shadow-2xl ring-1 ring-black/10 backdrop-blur-md">
-            <p className="text-xs font-black text-[#213c34]">地图插件</p>
-            <p className="mt-0.5 text-[11px] leading-relaxed text-[#7a6f5c]">
-              场景是可更换的插件模板，以后新增的地图会出现在这里。
-            </p>
-            <div className="mt-2 flex flex-col gap-1.5">
-              {MAP_PLUGINS.map((plugin) => (
-                <button
-                  key={plugin.id}
-                  type="button"
-                  aria-label={`切换到地图${plugin.name}`}
-                  aria-pressed={plugin.id === mapId}
-                  className={`rounded-xl px-3 py-2 text-left transition-colors ${
-                    plugin.id === mapId
-                      ? "bg-[#17453a] text-[#f3eee3]"
-                      : "bg-[#efe7d3] text-[#2b2620] active:bg-[#e4d9bd]"
-                  }`}
-                  onClick={() => switchMap(plugin.id)}
-                >
-                  <span className="block text-sm font-bold">
-                    {plugin.name}
-                    {plugin.id === mapId ? " · 使用中" : ""}
-                  </span>
-                  <span className="block text-[11px] opacity-80">{plugin.subtitle}</span>
-                </button>
-              ))}
-            </div>
-            <p className="mt-2 text-[11px] leading-relaxed text-[#7a6f5c]">{map.description}</p>
-            <div className="mt-1.5 flex flex-wrap gap-x-2 gap-y-0.5">
-              {map.credits.map((credit) =>
-                credit.url ? (
-                  <a
-                    key={credit.label}
-                    href={credit.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-[11px] font-medium text-[#17453a] underline underline-offset-2"
-                  >
-                    {credit.label}
-                  </a>
-                ) : (
-                  <span key={credit.label} className="text-[11px] text-[#7a6f5c]">
-                    {credit.label}
-                  </span>
-                ),
-              )}
-            </div>
-          </div>
-        )}
+        {mapSwitchNotice&&<div role={mapSwitchNotice.failed?"alert":"status"} className="pointer-events-auto self-end max-w-64 rounded-xl bg-[#fffaf0]/95 px-3 py-2 text-[11px] font-medium text-[#213c34] shadow-lg">{mapSwitchNotice.text}</div>}
       </div>
 
       {/* Joystick (boss view): thumb walks the boss, drag elsewhere
