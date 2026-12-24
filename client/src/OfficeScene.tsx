@@ -3639,7 +3639,12 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             node = node.parent;
           }
           if (hidden) continue;
-          return (h.object.userData.ownerId as string | undefined) ?? null;
+          const ownerId=h.object.userData.ownerId as string|undefined;
+          // The old sofa card covers a broad invisible box. Genuine visible,
+          // walkable floor within it must remain a ground-navigation target;
+          // actual furniture, people and explicit action markers still win.
+          if(occlude&&ownerId==="sofa"&&castGround(x,y))continue;
+          return ownerId??null;
         }
         return null;
       }
@@ -4396,6 +4401,20 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           worldReported=true;canvas.dataset.worldReady="true";
           propsRef.current.onWorldReady();
         }
+        // The adaptive buffer can change within the periodic UI statistics
+        // interval. Publish sampling for the rendered backing size immediately,
+        // and query GL only when dimensions/display scale actually change.
+        const bufferKey=gl.drawingBufferWidth+"x"+gl.drawingBufferHeight;
+        const displayKey=bufferKey+"/"+canvas.clientWidth+"x"+canvas.clientHeight+"/"+(window.devicePixelRatio||1);
+        if(displayKey!==aaBufferKey){
+          aaBufferKey=displayKey;measuredAA=readNativeAA(gl);
+          const sample=aaDisplaySampling(measuredAA,gl.drawingBufferWidth,gl.drawingBufferHeight,canvas.clientWidth,canvas.clientHeight,window.devicePixelRatio||1);
+          canvas.dataset.aaContext=measuredAA.antialias===null?"unknown":String(measuredAA.antialias);
+          canvas.dataset.aaSamples=measuredAA.samples===null?"unknown":String(measuredAA.samples);
+          canvas.dataset.aaDrawingBuffer=bufferKey;
+          canvas.dataset.aaMode=sample.mode;
+          canvas.dataset.aaSupersample=sample.factor.toFixed(3);
+        }
         if(ms-telemetryAt>1000) {
           telemetryAt=ms;
           canvas.dataset.renderCalls=String(renderer.info.render.calls);
@@ -4408,16 +4427,6 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           canvas.dataset.cssSize=canvas.clientWidth+"x"+canvas.clientHeight;
           canvas.dataset.qualityFloor=profile.minRatio.toFixed(2);
           canvas.dataset.qualityMode=appliedQuality;
-          // Recheck the actual default framebuffer at each new backing size
-          // (not every frame). No render targets/postprocess/context rebuild.
-          const bufferKey=gl.drawingBufferWidth+"x"+gl.drawingBufferHeight;
-          if(bufferKey!==aaBufferKey){aaBufferKey=bufferKey;measuredAA=readNativeAA(gl);}
-          const sample=aaDisplaySampling(measuredAA,gl.drawingBufferWidth,gl.drawingBufferHeight,canvas.clientWidth,canvas.clientHeight,window.devicePixelRatio||1);
-          canvas.dataset.aaContext=measuredAA.antialias===null?"unknown":String(measuredAA.antialias);
-          canvas.dataset.aaSamples=measuredAA.samples===null?"unknown":String(measuredAA.samples);
-          canvas.dataset.aaDrawingBuffer=bufferKey;
-          canvas.dataset.aaMode=sample.mode;
-          canvas.dataset.aaSupersample=sample.factor.toFixed(3);
           canvas.dataset.hdTextures=String(roleTextures.filter(b=>!!b.hd).length);
           canvas.dataset.hdFailed=String(roleTextures.filter(b=>b.failed).length);
           canvas.dataset.anisotropy=String(anisotropy());
@@ -4425,6 +4434,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             const dimensions=canvas.width+"×"+canvas.height+" · DPR "+renderer.getPixelRatio().toFixed(2);
             const hd=appliedQuality==="hd"?" · 高清贴图 "+canvas.dataset.hdTextures+"/"+roleTextures.length+(canvas.dataset.hdFailed!=="0"?"（部分使用标准贴图）":""):"";
             const aa=hasNativeMsaa(measuredAA)?"原生 MSAA "+measuredAA.samples+"×":knownNoMsaa(measuredAA)?"无原生 MSAA":"原生 MSAA 未确认";
+            const sample=aaDisplaySampling(measuredAA,gl.drawingBufferWidth,gl.drawingBufferHeight,canvas.clientWidth,canvas.clientHeight,window.devicePixelRatio||1);
             setQualityInfo(dimensions+" · "+aa+(sample.superSampling?" · 超采样 "+sample.factor.toFixed(2)+"×":"")+hd);
           }
         }
