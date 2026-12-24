@@ -52,7 +52,7 @@ import { disposeObjectTrees } from "./plugins/disposal";
 import { qualityProfile, QUALITY_LABEL, readRenderQuality, saveRenderQuality, slowManualFrames, textureAnisotropy, type RenderQuality } from "./plugins/quality";
 import { MapPackIndex } from "./plugins/mapPack";
 import { relativeMotion, THIRD_PERSON, thirdPersonBasis, thirdPersonProjection, godElevation, godFitDistance, collisionDistance, isTap, viewFov, stairCameraYaw } from "./engine/cameraInput";
-import { applyMapArtDirection,mapHudPalette } from "./engine/mapArtDirection";
+import { applyMapArtDirection,applyMapFurniture,mapHudPalette } from "./engine/mapArtDirection";
 import { nextWalkSurface, stairBlockedOnFloor, stairEnvelope, stairHeight, stairInterior, stairLane } from "./engine/navigationSurface";
 import { mountSceneObject, type MountedSceneObject } from "./plugins/sceneObjectsRuntime";
 
@@ -2228,7 +2228,12 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           if(disposed) {dropGltf(gltf);return;}
             building = gltf.scene;
             building.updateMatrixWorld(true);
+            let baseMeshCount=0;
+            building.traverse(o=>{if(o instanceof THREE.Mesh)baseMeshCount++;});
             const artReport=applyMapArtDirection(building,mapPlugin.artDirection);
+            const furnitureReport=applyMapFurniture(building,mapPlugin.artDirection);
+            canvas.dataset.mapFurniture=String(furnitureReport.replaced);
+            canvas.dataset.mapTaskTv=String(furnitureReport.tv);
             canvas.dataset.mapArtDirection=artReport.id;
             canvas.dataset.mapStyledMaterials=String(artReport.changed);
             canvas.dataset.mapStyleMatches=JSON.stringify(artReport.matched);
@@ -2297,8 +2302,6 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             // building PBR material, no extra image/model request. They are
             // owned and disposed with this map, indexed separately from the
             // immutable base GLB and hidden only in the overview cutaway.
-            let baseMeshCount=0;
-            building.traverse(o=>{if(o instanceof THREE.Mesh)baseMeshCount++;});
             for(const def of mapPlugin.cameraOcclusion?.seals??[]){
               let material:THREE.Material|undefined;
               building.traverse(o=>{if(!material&&o instanceof THREE.Mesh)material=(Array.isArray(o.material)?o.material:[o.material]).find(m=>m.name.startsWith(def.materialPrefix));});

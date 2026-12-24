@@ -12,6 +12,8 @@
 import type { MapStation, OfficeMapPlugin } from "./types";
 import modelUrl from "../assets/y2-office.glb.gz";
 import { glbResource, MiB } from "../plugins/types";
+import type { FurnitureVolume } from "../engine/mapFurniture";
+const rounded=(min:FurnitureVolume["min"],max:FurnitureVolume["max"],round:number,rake?:number):FurnitureVolume=>({min,max,round,rake});
 
 const PI = Math.PI;
 
@@ -231,6 +233,40 @@ export const y2OfficeMap: OfficeMapPlugin = {
       active:"#e5b19e",activeInk:"#3a2825",focus:"#f4caaf",
       ink:"#31455d",notice:"#e7eaf0",link:"#365c88",
     },
+    furniture:{
+      // Exact source-local bounds from the bundled GLB. The rounded meshes
+      // have the same extents, same anchors and same original material UV use.
+      rules:[
+        {ancestor:"Desk_10",material:"Worktop_Oak",count:6,vertices:24,volumes:[
+          rounded([-.7,.71,-.35],[.7,.74,.35],.10)]},
+        {ancestor:"Desk_10",material:"Frame_Black",count:6,vertices:168,volumes:[
+          rounded([-.67,0,-.32],[-.63,.71,-.28],.14),
+          rounded([-.67,0,.28],[-.63,.71,.32],.14),
+          rounded([-.67,.02,-.28],[-.63,.06,.28],.13),
+          rounded([.63,0,-.32],[.67,.71,-.28],.14),
+          rounded([.63,0,.28],[.67,.71,.32],.14),
+          rounded([.63,.02,-.28],[.67,.06,.28],.13),
+          rounded([-.63,.34,-.31],[.63,.71,-.29],.09)]},
+        {ancestor:"Monitor_11",material:"Frame_Black",count:7,vertices:120,color:0xc5d3dc,volumes:[
+          rounded([-.11,0,-.16],[.11,.012,-.02],.22),
+          rounded([-.025,.012,-.12],[.025,.12,-.08],.20),
+          rounded([-.28,.1,-.10],[.28,.4248,-.07],.09),
+          rounded([-.22,0,.03],[.22,.018,.17],.15),
+          rounded([.27,0,.06],[.33,.02,.15],.32)]},
+        {ancestor:"Keycaps & notepad",material:"F09 / charcoal frames",count:7,vertices:24,color:0xe3ded2,volumes:[
+          rounded([-.165,.0005,-.0575],[.165,.0155,.0575],.14)]},
+        {ancestor:"Office_Chair_12",material:"FU_Fabric_Charcoal",count:6,vertices:693,volumes:[
+          rounded([-.246,.44625,-.246],[.246,.5378,.246],.24),
+          rounded([-.247056,.5904,-.428872],[.247056,1.146848,-.2431],.25,-.55)]},
+        {ancestor:"Conference_Chair_69",material:"MR_Fabric_Grey",count:6,vertices:216,volumes:[
+          rounded([-.25,.465,-.23],[.25,.53,.25],.22)]},
+        {ancestor:"Conference_Chair_69",material:"MR_Mesh_Black",count:6,vertices:96,volumes:[
+          rounded([-.22,.609457,-.382828],[.22,1.118743,-.269444],.26,-.55)]},
+      ],
+      taskTv:{material:"Board / studio tasks",color:0x35495e,ledColor:0xc2e0ff,
+        body:rounded([-.045,1.045,.700],[2.765,2.175,.764],.06),
+        led:rounded([2.535,1.075,.764],[2.58,1.091,.770],.28)},
+    },
     materials:[
       {prefix:"F01 /",gain:[1.16,1.17,1.2],roughness:.95,mapTone:{lift:.25,desaturate:.46,wash:.025}},
       {prefix:"F02 /",roughness:.88,roughnessLift:.50,mapTone:{lift:1,desaturate:.42,wash:.08}},
@@ -255,8 +291,8 @@ export const y2OfficeMap: OfficeMapPlugin = {
       {prefix:"Worktop_Stone",gain:[1.15,1.15,1.16],roughness:.76,metalness:0,mapTone:{lift:.65,desaturate:.45,wash:.025},roughnessLift:.4},
       {prefix:"Worktop_Oak",mapTone:{lift:1,desaturate:.3,wash:.16,neutralBase:true},roughness:.8,roughnessLift:.40},
       {prefix:"Unit_White",color:0xf2eee6,roughness:.73},
-      {prefix:"FU_Fabric_Charcoal",gain:[1.35,.66,1.5],roughness:.94},
-      {prefix:"MR_Fabric_Grey",gain:[1.12,.70,1.5],roughness:.94},
+      {prefix:"FU_Fabric_Charcoal",gain:[1.35,.66,1.5],mapTone:{lift:1,desaturate:.18,wash:.10},roughness:.94},
+      {prefix:"MR_Fabric_Grey",gain:[1.12,.70,1.5],mapTone:{lift:.85,desaturate:.22,wash:.10},roughness:.94},
       {prefix:"MR_Walnut",mapTone:{lift:1,desaturate:.42,wash:.16,neutralBase:true},roughness:.82,roughnessLift:.40},
       {prefix:"MR_Steel_Black",color:0x4e6173,roughness:.7,metalness:.1},
       {prefix:"MR_Steel_Grey",color:0x8495a5,roughness:.65,metalness:.18},

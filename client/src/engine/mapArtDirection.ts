@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { applyFurniture,validateFurniture,type FurnitureProfile } from "./mapFurniture";
 /** Trusted, data-only material override, scoped to the map building bundle.
  * Keep the original textures, alpha/side and topology; never tint characters,
  * hide geometry or change shader passes to stylize the room. */
@@ -29,6 +30,7 @@ export interface MapArtDirection {
   id:string;
   materials:readonly MapMaterialRule[];
   hudPalette?:Readonly<MapHudPalette>;
+  furniture?:FurnitureProfile;
 }
 export function mapHudPalette(profile:MapArtDirection|undefined):Readonly<MapHudPalette>{
   return profile?.hudPalette??DEFAULT_MAP_HUD_PALETTE;
@@ -48,7 +50,7 @@ export function validateMapArtDirection(profile:MapArtDirection|undefined):strin
       (r.roughnessLift!==undefined&&!unit(r.roughnessLift))||
       (r.roughness!==undefined&&!unit(r.roughness))||(r.metalness!==undefined&&!unit(r.metalness)))return "Invalid map art material rule";
   }
-  return null;
+  return validateFurniture(profile.furniture);
 }
 /** Keep the original PBR sampling and UV/normal/roughness channels; only
  * grade the already sampled diffuse RGB in linear space. Cache key includes
@@ -75,6 +77,7 @@ function applyMapTone(m:THREE.MeshStandardMaterial,rule:MapMaterialRule){
   m.customProgramCacheKey=()=>origKey+JSON.stringify([tone,roughLift]);
   m.needsUpdate=true;
 }
+export function applyMapFurniture(root:THREE.Object3D,profile:MapArtDirection|undefined){return applyFurniture(root,profile?.furniture);}
 export function applyMapArtDirection(root:THREE.Object3D,profile:MapArtDirection|undefined){
   if(!profile)return {id:"original",changed:0,matched:[] as string[]};
   const issue=validateMapArtDirection(profile);

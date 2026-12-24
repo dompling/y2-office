@@ -240,3 +240,58 @@ test("authored east-stair seam closes actual 0.20m wall gap without occupying th
   console.log("STAIR SEAM",def.id,"top gap closed y=",def.y-def.height/2,def.y+def.height/2,"east wall",def.x-def.width/2);
   g.dispose();sealed.geometry.dispose();mat.dispose();
 });
+
+test("office rounded furniture replaces exact GLB primitives without moving seats or task artwork",async()=>{
+  const office=MAP_PLUGINS.find(m=>m.id==="y2-office")!;
+  const profile=office.artDirection!.furniture!;
+  const {GLTFLoader}=await import("three/addons/loaders/GLTFLoader.js");
+  const {applyFurniture}=await import("../client/src/engine/mapFurniture");
+  const raw=zlib.gunzipSync(readResource(office.modelAsset)),jsonLength=raw.readUInt32LE(12);
+  const json=JSON.parse(raw.subarray(20,20+jsonLength).toString());
+  // Node fixture lacks browser image decoding. Strip only texture references
+  // from materials; retain actual GLB geometry, node hierarchy and transforms.
+  for(const m of json.materials){
+    delete m.normalTexture;delete m.emissiveTexture;delete m.occlusionTexture;
+    if(m.pbrMetallicRoughness){delete m.pbrMetallicRoughness.baseColorTexture;delete m.pbrMetallicRoughness.metallicRoughnessTexture;}
+  }
+  const encoded=Buffer.from(JSON.stringify(json)),pad=(4-encoded.length%4)%4;
+  const tail=raw.subarray(20+jsonLength),head=Buffer.from(raw.subarray(0,20));
+  head.writeUInt32LE(encoded.length+pad,12);head.writeUInt32LE(20+encoded.length+pad+tail.length,8);
+  const binary=Buffer.concat([head,encoded,Buffer.alloc(pad,32),tail]);
+  const gltf=await new GLTFLoader().parseAsync(binary.buffer.slice(binary.byteOffset,binary.byteOffset+binary.byteLength),"");
+  gltf.scene.updateMatrixWorld(true);
+  const before=new Map<THREE.Mesh,{geo:THREE.BufferGeometry;matrix:THREE.Matrix4;bounds:THREE.Box3;name:string}>();
+  gltf.scene.traverse(o=>{if(o instanceof THREE.Mesh){o.geometry.computeBoundingBox();before.set(o,{geo:o.geometry,matrix:o.matrixWorld.clone(),bounds:o.geometry.boundingBox!.clone(),name:o.name});}});
+  const screen=[...before.keys()].find(m=>!Array.isArray(m.material)&&m.material.name==="Board / studio tasks")!;
+  const lounge=[...before.keys()].filter(m=>!Array.isArray(m.material)&&m.material.name==="RL_Velvet_Green");
+  assert.ok(screen);assert.ok(lounge.length>0);
+  const rayHeight=(x:number,z:number)=>{
+    const ray=new THREE.Raycaster(new THREE.Vector3(x,2,z),new THREE.Vector3(0,-1,0));
+    return ray.intersectObjects(lounge,false)[0]?.point.y;
+  };
+  const seatHeights=[rayHeight(-4.86,1.88),rayHeight(-4.86,4.18)];
+  const triangles=(g:THREE.BufferGeometry)=>(g.index?.count??g.attributes.position!.count)/3;
+  const oldTriangles=[...before.keys()].reduce((n,m)=>n+triangles(m.geometry),0);
+  const report=applyFurniture(gltf.scene,profile);
+  assert.equal(report.replaced,44);assert.equal(report.tv,1);
+  gltf.scene.updateMatrixWorld(true);
+  let changed=0;
+  for(const [m,old] of before){
+    assert.ok(m.matrixWorld.equals(old.matrix)&&m.name===old.name);
+    if(m.geometry!==old.geo){
+      changed++;m.geometry.computeBoundingBox();
+      assert.ok(m.geometry.boundingBox!.min.distanceTo(old.bounds.min)<.003);
+      assert.ok(m.geometry.boundingBox!.max.distanceTo(old.bounds.max)<.003);
+    }
+  }
+  assert.equal(changed,44);
+  const newTriangles=[...before.keys()].reduce((n,m)=>n+triangles(m.geometry),0);
+  assert.ok(newTriangles-oldTriangles<35000,"rounded office geometry exceeds mobile triangle budget");
+  assert.deepEqual([rayHeight(-4.86,1.88),rayHeight(-4.86,4.18)],seatHeights);
+  assert.ok(seatHeights.every(y=>y!==undefined&&Math.abs(y-.553)<.01),JSON.stringify(seatHeights));
+  assert.equal(screen.geometry,before.get(screen)!.geo);
+  for(const seat of lounge)assert.equal(seat.geometry,before.get(seat)!.geo);
+  assert.ok(gltf.scene.getObjectByName("TaskTV_RoundedHousing"));
+  assert.ok(gltf.scene.getObjectByName("TaskTV_StatusLight"));
+  console.log("OFFICE FURNITURE",report.replaced,"exact source primitives; preserved lounge seats and task artwork; TV housings",report.tv,"triangle delta",newTriangles-oldTriangles,"unchanged lounge seat heights",seatHeights);
+});
