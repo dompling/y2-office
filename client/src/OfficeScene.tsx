@@ -52,6 +52,7 @@ import { PerformanceProbe,gamePerfEnabled } from "./engine/performanceProbe";
 import { StaticMapBatches,STATIC_PICK_LAYER,staticBatchEnabled } from "./engine/staticMapBatches";
 import { PreparedAssets } from "./engine/preparedAssets";
 import { FloorBoundsIndex,NearestNavIndex } from "./engine/navigationIndex";
+import { RuntimeClock } from "./engine/runtimeClock";
 import { disposeObjectTrees } from "./plugins/disposal";
 import { qualityProfile, QUALITY_LABEL, readRenderQuality, saveRenderQuality, slowManualFrames, textureAnisotropy, readNativeAA, alphaCoverageAllowed, aaDisplaySampling, hasNativeMsaa, knownNoMsaa, type RenderQuality } from "./plugins/quality";
 import { MapPackIndex } from "./plugins/mapPack";
@@ -2845,19 +2846,17 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       // Dialogue partner the boss is talking to (faces her, Talk clip).
       let dialogueMemberId: number | null = null;
 
-      function stepActor(a: Actor, dt: number) {
+      // Motion/decision ticks operate on authoritative world coordinates.
+      // Skeleton evaluation, badge drawing and visual offsets run once per
+      // rendered frame below, regardless of the number of simulation steps.
+      function stepActorMotion(a: Actor, dt: number, desiredMap: ReadonlyMap<number, MapStation | null>, nowMs: number) {
         const person = peopleRef.current.find((p) => p.id === a.person.id) ?? a.person;
-        if (person.status !== a.badgeStatus) {
-          a.badgeStatus = person.status;
-          a.drawBadgeCard(person.status);
-        }
         const isControlled = control.active && control.actorId === a.person.id;
         const inDialogue = dialogueMemberId === a.person.id;
         // Grace ends early if their status changes (a new task
         // discussion must still gather everyone at once).
         if (a.graceUntil && person.status !== a.graceStatus) a.graceUntil = 0;
-        const inGrace = performance.now() < a.graceUntil;
-        const desiredMap = desiredStations();
+        const inGrace = nowMs < a.graceUntil;
         const desired =
           isControlled || inDialogue || inGrace
             ? null
@@ -2868,7 +2867,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           );
           if (wanted) {
             if (a.walking) {
-              const now = performance.now();
+              const now = nowMs;
               if (now >= a.vacateAt) {
                 a.vacateAt = now + 600;
                 nextWander(a);
@@ -2902,7 +2901,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         if (
           !a.walking &&
           a.dest &&
-          performance.now() >= a.reactUntil &&
+          nowMs >= a.reactUntil &&
           !isControlled &&
           !inDialogue
         ) {
@@ -2923,10 +2922,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             }
           }
         }
-        const nowMs = performance.now();
         const reacting = nowMs < a.reactUntil;
-        const reactT = reacting ? (nowMs - a.reactStart) / 1000 : 0;
-        const reactEnv = reacting ? clamp((a.reactUntil - nowMs) / 500, 0, 1) : 0;
         const pos = a.root.position;
         if (inDialogue) {
           a.heading = swingTo(
@@ -3110,6 +3106,26 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           a.hold -= dt;
           if (a.hold <= 0 && !inGrace) nextWander(a);
         }
+        // Constrain immediately within every motion tick, not only on
+        // the next render: traffic separation sees the physical heading.
+        const st=mapPlugin.stair;
+        if(st&&stairLane(st,pos.x)&&stairInterior(st,pos.z)&&Math.abs(pos.y-stairHeight(st,FH,pos.z))<.25)a.heading=stairBodyHeading(a.heading);
+        const seated=!a.walking&&(!isControlled||control.pose&&!control.moving)&&(a.action==="type"||a.action==="meet"||a.action==="rest");
+        if(seated&&a.dest?.seatApproach)a.heading=a.dest.yaw;
+        a.root.rotation.y=a.heading;
+      }
+
+      let poseUpdates=0,mixerUpdates=0,poseFrames=0,maxPoseUpdatesPerFrame=0,maxMixerUpdatesPerFrame=0;
+      function updateActorPose(a: Actor, dt: number, nowMs: number) {
+        const person=peopleRef.current.find(p=>p.id===a.person.id)??a.person;
+        if(person.status!==a.badgeStatus){a.badgeStatus=person.status;a.drawBadgeCard(person.status);}
+        const isControlled=control.active&&control.actorId===a.person.id;
+        const inDialogue=dialogueMemberId===a.person.id;
+        const reacting=nowMs<a.reactUntil;
+        const reactT=reacting?(nowMs-a.reactStart)/1000:0;
+        const reactEnv=reacting?clamp((a.reactUntil-nowMs)/500,0,1):0;
+        const pos=a.root.position;
+        if(perf.enabled)poseUpdates++;
         const walking = a.walking;
         const walkingNow =
           (walking && !reacting && nowMs >= a.yieldUntil) ||
@@ -3285,6 +3301,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           );
           a.model.rotation.y = a.heading;
           a.mixer.update(reduced ? dt * 0.4 : dt);
+          if(perf.enabled)mixerUpdates++;
           if(tail){
             const targetLift=onPhysicalTread?(bodyStair?.tailLift??0):sit?(a.dest?.tailLift??0):0;
             const previous=a.tailLiftCurrent??0;
@@ -4239,7 +4256,10 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       resize();
       if(godAutoFit)overview(true);
       applyVisibility();
-      for (const a of actors) stepActor(a, 0);
+      {const desired=desiredStations(),now=performance.now();
+       for(const a of actors){stepActorMotion(a,0,desired,now);updateActorPose(a,0,now);}}
+      // Initial pose is not a rendered-frame update.
+      poseUpdates=0;mixerUpdates=0;
       applyCamera();
 
       sceneApiRef.current = {
@@ -4347,6 +4367,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
 
       let raf = 0;
       let last = performance.now();
+      const runtimeClock=new RuntimeClock();
       // Frame-time based auto quality: web GPUs / software renderers
       // that cannot hold ~26fps step pixel ratio down, then drop
       // shadows, instead of freezing on a heavy first frame.
@@ -4391,6 +4412,10 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       let firstFrame = true;
       let lastPosSave = 0;
       const onHideSave = () => {
+        // A sleeping tab may not receive animation frames. Discard the
+        // elapsed wall interval on both hide and resume, not just while
+        // hidden frames happen to run.
+        last=performance.now();runtimeClock.reset();
         if (document.visibilityState === "hidden") savePositions();
       };
       document.addEventListener("visibilitychange", onHideSave);
@@ -4406,13 +4431,23 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const minFrameMs=propsRef.current.worldHold?120:softwareRenderer?50:profile.phone?33:0;
         if (minFrameMs && ms - last < minFrameMs) return;
         const frameMs = ms - last;
-        const dt = Math.min(0.16, Math.max(0, frameMs / 1000));
+        const dt = Math.min(0.20, Math.max(0, frameMs / 1000));
         last = ms;
         const sampleCpu=perf.sampleFrame(frameMs);
         const cpuStart=sampleCpu?performance.now():0;
+        // Real wall frame time drives visual playback and camera, but
+        // collision, walking and decision retries consume bounded fixed
+        // simulation ticks. No CPU/GPU debt is accumulated after a stall.
+        const tick=runtimeClock.advance(frameMs);
         globalT += dt;
-        stepBossControl(dt);
-        for (const a of actors) stepActor(a, dt);
+        for(let step=0;step<tick.steps;step++){
+          stepBossControl(runtimeClock.stepSeconds);
+          const desired=desiredStations();
+          for(const a of actors)stepActorMotion(a,runtimeClock.stepSeconds,desired,ms);
+        }
+        const oldPose=poseUpdates,oldMixers=mixerUpdates;
+        for(const a of actors)updateActorPose(a,dt,ms);
+        if(perf.enabled){poseFrames++;maxPoseUpdatesPerFrame=Math.max(maxPoseUpdatesPerFrame,poseUpdates-oldPose);maxMixerUpdatesPerFrame=Math.max(maxMixerUpdatesPerFrame,mixerUpdates-oldMixers);}
         refreshActionAnchors(dt);
         if(goalMarker.visible&&!reduced){const pulse=1+.06*Math.sin(globalT*3);goalMarker.scale.set(pulse,pulse,1);}
         stepEncounter();
@@ -4486,6 +4521,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           canvas.dataset.frameMs=qualityEma.toFixed(1);canvas.dataset.actualFrameMs=frameMs.toFixed(1);
           const cacheStats=assetCacheStats();canvas.dataset.cacheBytes=String(cacheStats.bytes);canvas.dataset.cacheLeases=String(cacheStats.leases);
           if(perf.enabled)canvas.dataset.navigationIndex=JSON.stringify({nodes:nodes.length,adjacencyEdges,rectangles:rectIndex.snapshot(),circles:circleIndex.snapshot(),nearest:nearestIndex.snapshot()});
+          if(perf.enabled)canvas.dataset.runtimeClock=JSON.stringify({...runtimeClock.snapshot(),poseFrames,poseUpdates,mixerUpdates,maxPoseUpdatesPerFrame,maxMixerUpdatesPerFrame,actors:actors.length});
           if(perf.enabled)canvas.dataset.gamePerf=JSON.stringify(perf.snapshot({
             worldActive:propsRef.current.worldActive,stagedWorld:!propsRef.current.worldActive,activeWorldHeld:propsRef.current.worldHold,
             calls:renderer.info.render.calls,triangles:renderer.info.render.triangles,geometries:renderer.info.memory.geometries,textures:renderer.info.memory.textures,
