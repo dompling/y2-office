@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {nextWalkSurface,stairBlockedOnFloor,stairHeight,stairInterior,stairLane} from "../client/src/engine/navigationSurface";
+import {nextWalkSurface,stairBlockedOnFloor,stairHeight,stairInterior,stairLane,stairBodyHeading,stairTreadCenter} from "../client/src/engine/navigationSurface";
 import type {MapStair} from "../client/src/maps/types";
 const s:MapStair={x0:5.74,x1:7.64,centerX:6.69,zBottom:4.55,zTop:-3.06,treads:20,railClearance:.60};
 const FH=3.8,free=(floor:number,x:number,z:number)=>x>-7.3&&x<7.3&&z>-6&&z<6&&!stairBlockedOnFloor(s,floor,x,z);
@@ -38,4 +38,11 @@ test("side entry and mid-stair side exit reject rather than teleport to other fl
   assert.equal(nextWalkSurface(s,FH,2,mid,3.2,mid.z,free),null);
   assert.equal(nextWalkSurface(undefined,FH,1,{x:0,y:0,z:0},1,1,()=>true),0);
   assert.equal(nextWalkSurface(undefined,FH,1,{x:0,y:1.9,z:0},1,1,()=>true),null);
+});
+
+test("stopped stair actor faces the tread centre instead of straddling adjacent risers sideways",()=>{
+  const z=stairTreadCenter(s,.8);assert.ok(Math.abs(stairHeight(s,FH,z)-1.9)<1e-6);
+  assert.equal(stairHeight(s,FH,z-.125),stairHeight(s,FH,z+.125));
+  assert.equal(stairBodyHeading(Math.PI/2),0);assert.equal(stairBodyHeading(Math.PI*.75),Math.PI);
+  for(let i=0;i<20;i++){const a=s.zBottom-(i+.12)*(s.zBottom-s.zTop)/20,c=stairTreadCenter(s,a);assert.equal(stairHeight(s,FH,a),stairHeight(s,FH,c));}
 });

@@ -16,6 +16,15 @@ export function stairHeight(stair:MapStair,height:number,z:number){
   if(!count)return k*height;
   return Math.max(0,Math.ceil(k*count-1e-7))*height/count;
 }
+/** Standing/clicked locations on an actual tread use its centre, so the
+ * chibi's approximately .21m shoes do not straddle a higher riser. */
+export function stairTreadCenter(stair:MapStair,z:number){
+  if(!stair.treads||z<=stair.zTop||z>=stair.zBottom)return z;
+  const width=(stair.zBottom-stair.zTop)/stair.treads;
+  const i=Math.max(1,Math.min(stair.treads,Math.ceil((stair.zBottom-z)/width-1e-7)));
+  return stair.zBottom-(i-.5)*width;
+}
+export function stairBodyHeading(yaw:number){return Math.cos(yaw)>=0?0:Math.PI;}
 export function stairInterior(stair:MapStair,z:number){
   return z>stair.zTop+1e-5&&z<stair.zBottom-1e-5;
 }

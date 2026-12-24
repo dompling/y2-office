@@ -53,7 +53,7 @@ import { qualityProfile, QUALITY_LABEL, readRenderQuality, saveRenderQuality, sl
 import { MapPackIndex } from "./plugins/mapPack";
 import { relativeMotion, THIRD_PERSON, thirdPersonBasis, thirdPersonProjection, godElevation, godFitDistance, collisionDistance, isTap, viewFov, stairCameraYaw } from "./engine/cameraInput";
 import { applyMapArtDirection,applyMapFurniture,mapHudPalette } from "./engine/mapArtDirection";
-import { nextWalkSurface, stairBlockedOnFloor, stairEnvelope, stairHeight, stairInterior, stairLane } from "./engine/navigationSurface";
+import { nextWalkSurface, stairBlockedOnFloor, stairEnvelope, stairHeight, stairInterior, stairLane, stairBodyHeading, stairTreadCenter } from "./engine/navigationSurface";
 import { mountSceneObject, type MountedSceneObject } from "./plugins/sceneObjectsRuntime";
 
 const FIELDS = actionFields<typeof Actions>();
@@ -2678,7 +2678,11 @@ function OfficeSceneRuntime(props: RuntimeProps) {
                 zone: seat?.zone ?? "lobby",
                 seatLift: seat?.seatLift,
               });
-              a.root.position.y=mapPlugin.stair&&stairLane(mapPlugin.stair,spot.x)&&stairInterior(mapPlugin.stair,spot.z)?stairHeight(mapPlugin.stair,FH,spot.z):floor*FH;
+              const physicalStair=mapPlugin.stair;
+              if(physicalStair&&stairLane(physicalStair,spot.x)&&stairInterior(physicalStair,spot.z)){
+                if(!spot.walking){a.root.position.x=physicalStair.centerX;a.root.position.z=stairTreadCenter(physicalStair,spot.z);}
+                a.root.position.y=stairHeight(physicalStair,FH,a.root.position.z);
+              }else a.root.position.y=floor*FH;
               if (spot.walking && seat && Math.hypot(seat.x - spot.x, seat.z - spot.z) >= 0.6) {
                 // Resume the journey they were on.
                 a.dest = seat;
@@ -3042,6 +3046,12 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           reacting && !sit && !offline && !reduced
             ? Math.abs(Math.sin(reactT * 9)) * 0.075 * reactEnv
             : 0;
+        // The actual stair tread is narrower in its rise direction
+        // than a sideways chibi stance. Face up/down the stairs, while
+        // the camera remains independently rotatable in its safe rig.
+        const bodyStair=mapPlugin.stair;
+        if(bodyStair&&stairLane(bodyStair,pos.x)&&stairInterior(bodyStair,pos.z)&&Math.abs(pos.y-stairHeight(bodyStair,FH,pos.z))<.25)
+          a.heading=stairBodyHeading(a.heading);
         a.root.rotation.y = a.heading;
         a.rig.position.y = (walkingNow ? 0.026 * Math.abs(u) : 0.006 * breath) + hop;
         a.hips.position.y = sit ? 0.58 : 0.505;
@@ -3602,7 +3612,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           if(!stairLane(s,point.x))return null;
           const y=stairHeight(s,FH,point.z);
           if(Math.abs(point.y-y)>.28)return null;
-          return {id:"ground",x:s.centerX,z:point.z,floor:clamp(Math.round(y/FH),0,mapPlugin.floors-1),walkY:y,yaw:0,action:"stand",zone:"ground"};
+          return {id:"ground",x:s.centerX,z:stairTreadCenter(s,point.z),floor:clamp(Math.round(y/FH),0,mapPlugin.floors-1),walkY:y,yaw:0,action:"stand",zone:"ground"};
         }
         const floor=Math.round(point.y/FH);
         if(floor<0||floor>=mapPlugin.floors||Math.abs(point.y-floor*FH)>(mapPlugin.walkArea ? .26 : .16)||
