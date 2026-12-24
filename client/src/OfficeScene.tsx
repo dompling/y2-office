@@ -47,9 +47,9 @@ import {
 } from "./maps";
 import { getRolePlugin, mintTemplate, type RolePlugin } from "./plugins/characters";
 import { pluginRegistry } from "./plugins";
-import { AssetSession, assetCacheStats, type AssetStatus } from "./plugins/assetRuntime";
+import { AssetSession, assetCacheStats, type AssetStatus, type AssetLease } from "./plugins/assetRuntime";
 import { disposeObjectTrees } from "./plugins/disposal";
-import { qualityProfile } from "./plugins/quality";
+import { qualityProfile, QUALITY_LABEL, readRenderQuality, saveRenderQuality, slowManualFrames, textureAnisotropy, type RenderQuality } from "./plugins/quality";
 import { MapPackIndex } from "./plugins/mapPack";
 import { relativeMotion, shouldFollowRun, collisionDistance, isTap, viewFov } from "./engine/cameraInput";
 import { mountSceneObject, type MountedSceneObject } from "./plugins/sceneObjectsRuntime";
@@ -370,6 +370,10 @@ interface RuntimeProps extends Props {
   worldHold:boolean;
   initialView?:ViewMode;
   mapNotice:{text:string;failed:boolean}|null;
+  qualityMode:RenderQuality;
+  qualityNotice:string|null;
+  onQualityMode(mode:RenderQuality):void;
+  onQualityGuard(reason:string):void;
   onMapRequest(id:string):void;
   onViewChange(mode:ViewMode):void;
   onWorldReady():void;
@@ -385,6 +389,11 @@ export function OfficeScene(props: Props) {
   const activeRef=useRef(active);
   const [staging,setStaging]=useState<WorldSlot|null>(null);
   const [notice,setNotice]=useState<{text:string;failed:boolean}|null>(null);
+  const [qualityMode,setQualityMode]=useState<RenderQuality>(readRenderQuality);
+  const [qualityNotice,setQualityNotice]=useState<string|null>(null);
+  function chooseQuality(mode:RenderQuality,reason?:string){
+    setQualityMode(mode);saveRenderQuality(mode);setQualityNotice(reason??null);
+  }
   const seq=useRef(0),activeView=useRef<ViewMode|undefined>(undefined);
   type Transition={slot:WorldSlot;session:AssetSession;timer?:number};
   const transitionRef=useRef<Transition|null>(null);
@@ -455,6 +464,9 @@ export function OfficeScene(props: Props) {
       <OfficeSceneRuntime {...props} speeches={isActive?props.speeches:undefined} musicPlaying={isActive&&props.musicPlaying}
         worldId={slot.id} worldActive={isActive} worldHold={isActive&&!!staging} initialView={slot.initialView}
         mapNotice={isActive?notice:null} onMapRequest={requestMap}
+        qualityMode={isActive?qualityMode:"auto"} qualityNotice={isActive?qualityNotice:null}
+        onQualityMode={mode=>{if(activeRef.current.key===slot.key)chooseQuality(mode);}}
+        onQualityGuard={reason=>{if(activeRef.current.key===slot.key)chooseQuality("auto",reason);}}
         onViewChange={mode=>{if(activeRef.current.key===slot.key)activeView.current=mode;}}
         onWorldReady={()=>publish(slot)} onWorldFailure={reason=>fail(slot,reason)}/>
     </div>;
@@ -520,6 +532,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
   const mapId=props.worldId;
   const map=getMapPlugin(mapId);
   const [mapMenuOpen,setMapMenuOpen]=useState(false);
+  const [qualityMenuOpen,setQualityMenuOpen]=useState(false);
+  const [qualityInfo,setQualityInfo]=useState("");
   const mapSwitchNotice=props.mapNotice;
 
   // Camera mode: resume last time's view for this map; third-person
@@ -860,6 +874,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         if (disposed) return;
         failWorld("WebGL 上下文丢失");
         if(!propsRef.current.worldActive)return;
+        if(propsRef.current.qualityMode!=="auto")propsRef.current.onQualityGuard("高画质下 WebGL 上下文丢失，已切回自动；可重试3D场景");
         const now = Date.now();
         const retry = contextRetryRef.current;
         if (now - retry.windowStart > 60_000) {
@@ -909,7 +924,12 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         // Keep the normal profile.
       }
       const lightProfile = smallScreen || softwareRenderer;
-      let profile = qualityProfile(wrap.clientWidth,wrap.clientHeight,window.devicePixelRatio,softwareRenderer,mapPlugin.environment.pixelRatioCap ?? 1.4);
+      const gl=renderer.getContext();
+      const maxBufferDimension=Math.min(renderer.capabilities.maxTextureSize,gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) as number);
+      let appliedQuality=propsRef.current.worldActive?propsRef.current.qualityMode:"auto";
+      const makeProfile=(w:number,h:number)=>qualityProfile(w,h,window.devicePixelRatio,softwareRenderer,mapPlugin.environment.pixelRatioCap??1.4,appliedQuality,maxBufferDimension);
+      const anisotropy=()=>textureAnisotropy(appliedQuality,softwareRenderer,smallScreen,renderer.capabilities.getMaxAnisotropy());
+      let profile = makeProfile(wrap.clientWidth,wrap.clientHeight);
       let basePixelRatio = profile.ratio;
       let pixelRatio = basePixelRatio;
       renderer.setPixelRatio(pixelRatio);
@@ -1648,9 +1668,47 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           const tex=await new THREE.TextureLoader().loadAsync(url);
           tex.flipY=false; tex.colorSpace=THREE.SRGBColorSpace;
           tex.wrapS=THREE.RepeatWrapping; tex.wrapT=THREE.RepeatWrapping;
-          tex.anisotropy=Math.min(softwareRenderer?2:4,renderer.capabilities.getMaxAnisotropy());
+          tex.anisotropy=anisotropy();
           return tex;
         } finally { URL.revokeObjectURL(url); }
+      }
+      type RoleTextureBinding={spec:RolePlugin;base:THREE.Texture;materials:THREE.MeshStandardMaterial[];hd?:AssetLease<THREE.Texture>;pending:boolean;failed:boolean};
+      const roleTextures:RoleTextureBinding[]=[];
+      let hdSession:AssetSession|null=null;
+      const wantsHD=()=>propsRef.current.worldActive&&!propsRef.current.worldHold&&appliedQuality==="hd";
+      function clearHD(){
+        hdSession?.close();hdSession=null;
+        for(const b of roleTextures){
+          if(b.hd){for(const m of b.materials){m.map=b.base;m.needsUpdate=true;}b.hd.value.dispose();b.hd.release();b.hd=undefined;}
+          b.pending=false;b.failed=false;
+        }
+      }
+      function syncHD(){
+        if(!wantsHD()){if(hdSession)clearHD();return;}
+        if(!hdSession)hdSession=new AssetSession(2);
+        const session=hdSession;
+        for(const b of roleTextures){
+          if(b.hd||b.pending||b.failed)continue;
+          b.pending=true;
+          void session.acquire(b.spec.diffuseHD,parseDiffuse,{priority:20,attempts:2,dispose:t=>t.dispose()}).then(lease=>{
+            if(disposed||hdSession!==session||!wantsHD()){lease.value.dispose();lease.release();return;}
+            b.pending=false;b.hd=lease;
+            lease.value.anisotropy=anisotropy();lease.value.needsUpdate=true;
+            for(const m of b.materials){m.map=lease.value;m.needsUpdate=true;}
+          },()=>{if(!disposed&&hdSession===session){b.pending=false;b.failed=true;}});
+        }
+      }
+      function applyTextureSampling(){
+        // Update UV sampling only; do not replace or hide scene geometry.
+        const seen=new Set<THREE.Texture>();
+        scene.traverse(o=>{if(o instanceof THREE.Mesh){
+          for(const m of Array.isArray(o.material)?o.material:[o.material]){
+            const mat=m as THREE.MeshStandardMaterial;
+            for(const t of [mat.map,mat.normalMap,mat.roughnessMap,mat.metalnessMap,mat.aoMap])if(t&&!seen.has(t)){
+              seen.add(t);const a=anisotropy();if(t.anisotropy!==a){t.anisotropy=a;t.needsUpdate=true;}
+            }
+          }
+        }});
       }
       async function loadRoleModel(actor:Actor,spec:RolePlugin,gltf:TemplateGltf) {
         const ownerId = `p:${actor.person.id}`;
@@ -1682,6 +1740,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             const scale = 0.78;
             inner.scale.setScalar(scale);
             inner.position.set(-0.1 * scale, 0.954955 * scale, -0.2 * scale);
+            const skinMaterials:THREE.MeshStandardMaterial[]=[];
             inner.traverse((o) => {
               if (o instanceof THREE.Mesh) {
                 o.userData.ownerId = ownerId;
@@ -1694,7 +1753,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
                   if (envTex) m.envMap = envTex;
                   o.material = m;
                   m.map = diffuse;
-                  m.needsUpdate = true;
+                  m.needsUpdate = true;skinMaterials.push(m);
                 }
                 targets.push(o);
               }
@@ -1703,6 +1762,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             model.add(inner);
             scene.add(model);
             actor.model = model;
+            roleTextures.push({spec,base:diffuse,materials:skinMaterials,pending:false,failed:false});
             const mixer = new THREE.AnimationMixer(inner);
             actor.mixer = mixer;
             actor.clips = new Map(
@@ -2139,7 +2199,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
                       std.envMap = envTex;
                   }
                   if (std.map)
-                    std.map.anisotropy = Math.min(softwareRenderer?2:smallScreen?4:8, renderer.capabilities.getMaxAnisotropy());
+                    std.map.anisotropy = anisotropy();
                   o.receiveShadow = !std.transparent;
                   o.castShadow = !std.transparent && !hide;
                 }
@@ -3823,7 +3883,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         cam.aspect = w / h;
         cam.fov = viewFov(w/h,viewModeRef.current,fpsZoom);
         cam.updateProjectionMatrix();
-        profile=qualityProfile(w,h,window.devicePixelRatio,softwareRenderer,mapPlugin.environment.pixelRatioCap??1.4);
+        profile=makeProfile(w,h);
         basePixelRatio=profile.ratio;
         pixelRatio=Math.max(profile.minRatio,Math.min(pixelRatio,basePixelRatio));
         if(renderer.getPixelRatio()!==pixelRatio)renderer.setPixelRatio(pixelRatio);
@@ -3947,7 +4007,24 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       let qualityEma = profile.targetMs;
       let qualityFrames = 0;
       let shadowsDropped = false;
+      let manualSlow=0,guarded=false;
+      function changeQuality(){
+        const next=propsRef.current.worldActive?propsRef.current.qualityMode:"auto";
+        if(next===appliedQuality)return;
+        appliedQuality=next;manualSlow=0;guarded=false;qualityFrames=0;
+        profile=makeProfile(wrap.clientWidth,wrap.clientHeight);basePixelRatio=profile.ratio;
+        pixelRatio=profile.ratio;qualityEma=profile.targetMs;
+        if(renderer.getPixelRatio()!==pixelRatio)renderer.setPixelRatio(pixelRatio);
+        if(next!=="hd")clearHD();
+        applyTextureSampling();
+        // Optional shadows stay dropped if device pressure already required it.
+      }
       function adaptQuality(frameMs: number) {
+        if(appliedQuality!=="auto"){
+          manualSlow=slowManualFrames(manualSlow,frameMs);
+          if(manualSlow>=6&&!guarded&&propsRef.current.worldActive){guarded=true;propsRef.current.onQualityGuard("画质过高导致连续严重卡顿，已切回自动；仍可重新选择精细档");}
+          return;
+        }
         frameMs=Math.min(frameMs,300); // sustained slow software frames must still adapt
         qualityEma = qualityEma * 0.92 + frameMs * 0.08;
         qualityFrames += 1;
@@ -4016,10 +4093,13 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         applyCamera(dt);
         // Resize the drawing buffer BEFORE drawing the same frame. A post-
         // render setPixelRatio clears it, which previously exposed blank frames.
+        changeQuality();syncHD();
         if(!propsRef.current.worldHold)adaptQuality(frameMs);
         try {renderer.render(scene, cam);}catch(err){
           const reason=err instanceof Error?err.message:String(err);
-          failWorld(reason);setWebglErrorDetail(reason);setWebglError(true);
+          failWorld(reason);
+          if(propsRef.current.worldActive&&propsRef.current.qualityMode!=="auto")propsRef.current.onQualityGuard("高画质渲染失败，已切回自动；可重试3D场景");
+          setWebglErrorDetail(reason);setWebglError(true);
           cancelAnimationFrame(raf);return;
         }
         if(worldAssetsReady&&!worldReported&&renderer.info.render.calls>0&&
@@ -4038,6 +4118,15 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           canvas.dataset.bufferSize=canvas.width+"x"+canvas.height;
           canvas.dataset.cssSize=canvas.clientWidth+"x"+canvas.clientHeight;
           canvas.dataset.qualityFloor=profile.minRatio.toFixed(2);
+          canvas.dataset.qualityMode=appliedQuality;
+          canvas.dataset.hdTextures=String(roleTextures.filter(b=>!!b.hd).length);
+          canvas.dataset.hdFailed=String(roleTextures.filter(b=>b.failed).length);
+          canvas.dataset.anisotropy=String(anisotropy());
+          if(propsRef.current.worldActive){
+            const dimensions=canvas.width+"×"+canvas.height+" · DPR "+renderer.getPixelRatio().toFixed(2);
+            const hd=appliedQuality==="hd"?" · 高清贴图 "+canvas.dataset.hdTextures+"/"+roleTextures.length+(canvas.dataset.hdFailed!=="0"?"（部分使用标准贴图）":""):"";
+            setQualityInfo(dimensions+hd);
+          }
         }
         projectOverlays();
         if (firstFrame) {
@@ -4056,6 +4145,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       return () => {
         disposed = true;
         resetJoystick();
+        clearHD();
         assetSession.close();
         savePositions();
         document.removeEventListener("visibilitychange", onHideSave);
@@ -4291,11 +4381,22 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             aria-label="切换地图插件"
             aria-expanded={mapMenuOpen}
             className="rounded-full border border-white/25 bg-[#16382e]/85 px-3 py-1.5 text-xs font-bold text-[#fff5df] shadow-lg backdrop-blur-md transition-transform active:scale-95"
-            onClick={() => setMapMenuOpen((open) => !open)}
+            onClick={() => {setQualityMenuOpen(false);setMapMenuOpen((open) => !open);}}
           >
             地图
           </button>
+          <button type="button" aria-label="切换画质档位" aria-expanded={qualityMenuOpen}
+            className="rounded-full border border-white/25 bg-[#16382e]/85 px-3 py-1.5 text-xs font-bold text-[#fff5df] shadow-lg backdrop-blur-md"
+            onClick={()=>{setMapMenuOpen(false);setQualityMenuOpen(open=>!open);}}>画质·{QUALITY_LABEL[props.qualityMode]}</button>
         </div>
+        {props.qualityNotice&&<div role="status" className="max-w-64 rounded-xl bg-[#fffaf0]/95 px-3 py-2 text-[11px] text-[#213c34] shadow-lg">{props.qualityNotice}</div>}
+        {qualityMenuOpen&&<div className="pop-in w-64 rounded-2xl bg-[#fffaf0]/97 p-3 shadow-2xl ring-1 ring-black/10">
+          <p className="text-xs font-black text-[#213c34]">渲染画质 · {qualityInfo||"等待首帧"}</p>
+          {(["auto","balanced","hd"] as const).map(mode=><button key={mode} type="button" aria-label={"画质 "+QUALITY_LABEL[mode]} aria-pressed={props.qualityMode===mode}
+            className={"mt-2 w-full rounded-lg px-3 py-2 text-left text-xs font-bold "+(props.qualityMode===mode?"bg-[#17453a] text-[#f3eee3]":"bg-[#efe7d3] text-[#2b2620]")}
+            onClick={()=>{props.onQualityMode(mode);setQualityMenuOpen(false);}}>{QUALITY_LABEL[mode]} · {mode==="auto"?"按设备动态调节":mode==="balanced"?"最高 1.5× CSS 像素":"最高 2× CSS 像素 + 原始高清人物贴图"}</button>)}
+          <p className="mt-2 text-[11px] leading-relaxed text-[#7a6f5c]">精细/高清受屏幕DPR、显卡和像素预算限制。连续严重卡顿或显卡上下文丢失会回到自动；不会为画质隐去必需物件。</p>
+        </div>}
         {mapSwitchNotice&&(
           <div role={mapSwitchNotice.failed?"alert":"status"} className="max-w-64 rounded-xl bg-[#fffaf0]/95 px-3 py-2 text-[11px] font-medium text-[#213c34] shadow-lg">{mapSwitchNotice.text}</div>
         )}

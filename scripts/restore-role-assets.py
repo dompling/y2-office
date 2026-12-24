@@ -48,8 +48,8 @@ def view(doc, data, index):
 def image(doc, data, index):
     return Image.open(io.BytesIO(view(doc, data, doc["images"][index]["bufferView"]))).convert("RGB")
 
-def save_diffuse(im, output):
-    im.thumbnail((512, 512), Image.Resampling.LANCZOS)
+def save_diffuse(im, output, resolution=512):
+    im.thumbnail((resolution, resolution), Image.Resampling.LANCZOS)
     im.save(output, "JPEG", quality=88, optimize=True, subsampling=0)
 
 def accessory_model(doc, data):
@@ -108,6 +108,7 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("archive", type=Path)
     p.add_argument("--assets", type=Path, default=Path("client/src/assets"))
+    p.add_argument("--hd-only", action="store_true", help="Extract optional 1024px original-source diffuse images only")
     args = p.parse_args()
     assets = args.assets
     template, buf = unpack(gzip.decompress((assets/"mint-template.glb.gz").read_bytes()))
@@ -118,7 +119,7 @@ def main():
     boss = Image.frombytes("HSV", boss.size, bytes([c for h,s,v in boss.getdata()
                for c in ((96, max(s, 112), min(255, int(v*.62+18))) if
                          110<=h<=166 and s>=34 and v>=64 else (h,s,v))])).convert("RGB")
-    save_diffuse(boss, assets/"role-boss.jpg")
+    save_diffuse(boss, assets/("role-boss-hd.jpg" if args.hd_only else "role-boss.jpg"), 1024 if args.hd_only else 512)
     seen = set()
     with zipfile.ZipFile(args.archive) as archive:
         for name in archive.namelist():
@@ -134,9 +135,10 @@ def main():
             seen.add(role)
             tex = doc["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"]["index"]
             img = doc["textures"][tex]["source"]
-            save_diffuse(image(doc, data, img), assets/f"role-{role}.jpg")
-            (assets/f"role-{role}-acc.glb.gz").write_bytes(
-                gzip.compress(accessory_model(doc, data), compresslevel=9, mtime=0))
+            save_diffuse(image(doc, data, img), assets/f"role-{role}{'-hd' if args.hd_only else ''}.jpg", 1024 if args.hd_only else 512)
+            if not args.hd_only:
+                (assets/f"role-{role}-acc.glb.gz").write_bytes(
+                    gzip.compress(accessory_model(doc, data), compresslevel=9, mtime=0))
         assert seen == set(ROLES.values()), seen
     for path in sorted(assets.glob("role-*")):
         print(path.name, path.stat().st_size)

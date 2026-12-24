@@ -1,13 +1,29 @@
-/** Bound actual drawing-buffer pixels, retain readable geometry on phones,
- * and scale up against the target cadence rather than a desktop-only 17ms. */
-export function qualityProfile(width:number,height:number,dpr:number,software:boolean,cap:number) {
+export type RenderQuality = "auto" | "balanced" | "hd";
+export const QUALITY_LABEL:Record<RenderQuality,string>={auto:"自动",balanced:"精细",hd:"高清"};
+const STORAGE_KEY="y2-office-render-quality-v1";
+export function readRenderQuality():RenderQuality {
+  try{const v=window.localStorage.getItem(STORAGE_KEY);return v==="balanced"||v==="hd"?v:"auto";}catch{return "auto";}
+}
+export function saveRenderQuality(mode:RenderQuality){try{window.localStorage.setItem(STORAGE_KEY,mode);}catch{/* storage unavailable */}}
+/** Bounded drawing buffer. Manual tiers are opt-in, respect real DPR and
+ * GPU renderbuffer size, and may use more pixels than the auto software tier. */
+export function qualityProfile(width:number,height:number,dpr:number,software:boolean,cap:number,
+  mode:RenderQuality="auto",maxDimension=8192) {
   const phone=width<820;
-  const pixelBudget=software?(phone?450_000:700_000):phone?1_500_000:2_300_000;
-  const ceiling=software?(phone?1.12:.85):phone?1.75:cap;
-  const ratio=Math.min((dpr||1),ceiling,Math.sqrt(pixelBudget/Math.max(1,width*height)));
-  // A normal-sized phone should render at least at native CSS resolution,
-  // not fall to half a CSS pixel and stretch four times on a 2× display.
-  // Larger surfaces remain capped by the same explicit pixel budget.
-  const minRatio=Math.min(ratio,phone?1:software?.6:.85);
-  return {phone,ratio,shadows:!software&&!phone,minRatio,targetMs:software?66.67:phone?33.33:16.67};
+  const pixelBudget=mode==="auto"?(software?(phone?450_000:700_000):phone?1_500_000:2_300_000):
+    mode==="balanced"?(phone?1_200_000:2_000_000):(phone?1_500_000:2_600_000);
+  const ceiling=mode==="auto"?(software?(phone?1.12:.85):phone?1.75:cap):mode==="balanced"?1.5:2;
+  const ratio=Math.min((dpr||1),ceiling,Math.sqrt(pixelBudget/Math.max(1,width*height)),maxDimension/Math.max(1,width,height));
+  const minRatio=mode==="auto"?Math.min(ratio,phone?1:software?.6:.85):ratio;
+  return {phone,mode,ratio,shadows:!software&&!phone&&mode!=="hd",minRatio,targetMs:software?66.67:phone?33.33:16.67};
+}
+/** HD deliberately holds its chosen resolution. Six truly slow completed-frame
+ * intervals in succession imply a practically unusable view; return to auto.
+ * Do not react to isolated shader compilation or a backgrounded tab. */
+export function slowManualFrames(previous:number,frameMs:number):number {
+  return frameMs>750?previous+1:0;
+}
+export function textureAnisotropy(mode:RenderQuality,software:boolean,phone:boolean,max:number) {
+  const desired=mode==="hd"?8:mode==="balanced"?4:software?2:phone?4:8;
+  return Math.max(1,Math.min(max,desired));
 }

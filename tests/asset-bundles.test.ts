@@ -43,6 +43,10 @@ test("shared template and all seven runtime role files contain expected assets",
   assert.equal(rolePlugins.length,7);pluginRegistry.validateDependencies();
   for(const role of rolePlugins){
     const diffuse=readResource(role.diffuse);assert.equal(diffuse.subarray(0,3).toString("hex"),"ffd8ff");
+    const hd=readResource(role.diffuseHD);assert.equal(hd.subarray(0,3).toString("hex"),"ffd8ff");
+    assert.equal(role.diffuseHD.required,false);assert.ok(hd.length<role.diffuseHD.maxTransferBytes);
+    const dimensions=(jpeg:Buffer)=>{let off=2;while(off+9<jpeg.length&&jpeg[off]===255){const marker=jpeg[off+1],n=jpeg.readUInt16BE(off+2);if(marker===192||marker===194)return [jpeg.readUInt16BE(off+7),jpeg.readUInt16BE(off+5)];off+=2+n;}throw Error("JPEG size marker absent");};
+    assert.deepEqual(dimensions(diffuse),[512,512]);assert.deepEqual(dimensions(hd),[1024,1024]);
     assert.ok(diffuse.length<=role.diffuse.maxTransferBytes);
     if(role.accessory){
       const prop=doc(role.accessory);

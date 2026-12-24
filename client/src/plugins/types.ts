@@ -30,8 +30,8 @@ export function glbResource(id: string, url: string, maxTransferBytes: number,
   maxDecodedBytes: number, required = true): AssetResource {
   return { id, version: 1, kind: "glb", url, maxTransferBytes, maxDecodedBytes, required };
 }
-export function textureResource(id: string, url: string): AssetResource {
-  return { id, version: 1, kind: "texture", url, maxTransferBytes: MiB, maxDecodedBytes: MiB, required: true };
+export function textureResource(id: string, url: string, required=true): AssetResource {
+  return { id, version: 1, kind: "texture", url, maxTransferBytes: MiB, maxDecodedBytes: MiB, required };
 }
 export class PluginRegistry {
   private readonly plugins = new Map<string, AssetPlugin>();
