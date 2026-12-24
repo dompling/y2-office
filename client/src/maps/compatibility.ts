@@ -1,4 +1,5 @@
 import type { OfficeMapPlugin } from "./types";
+import { validateMapArtDirection } from "../engine/mapArtDirection";
 const supported=new Set(["building","physics","navigation","two-floor","hotspots"]);
 const finite=(...values:number[])=>values.every(Number.isFinite);
 export function mapCompatibility(map:OfficeMapPlugin):string|null{
@@ -18,5 +19,5 @@ export function mapCompatibility(map:OfficeMapPlugin):string|null{
   for(const c of map.colliders) if(!finite(c.x0,c.x1,c.z0,c.z1,c.floor)||c.x0>c.x1||c.z0>c.z1||c.floor<0||c.floor>=map.floors)return "Invalid collider";
   for(const h of map.hotspots) if(!h.id||!finite(h.x,h.y,h.z,h.w,h.h,h.d,h.floor)||h.w<=0||h.h<=0||h.d<=0||h.floor<0||h.floor>=map.floors)return "Invalid interaction anchor";
   if(new Set(map.nodeGroups.map(g=>g.id)).size!==map.nodeGroups.length)return "Duplicate node addresses";
-  return null;
+  return validateMapArtDirection(map.artDirection);
 }

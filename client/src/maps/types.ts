@@ -1,3 +1,4 @@
+import type { MapArtDirection } from "../engine/mapArtDirection";
 // ---------------------------------------------------------------------------
 // 地图插件模板 (map plugin template)
 //
@@ -129,6 +130,8 @@ export interface OfficeMapPlugin {
   credits: { label: string; url?: string }[];
   /** Active map pack; embedded furnishings/materials are owned by this manifest. */
   modelAsset: AssetResource;
+  /** Optional game art profile for this map only; geometry stays original. */
+  artDirection?: MapArtDirection;
   schemaVersion: 1;
   engineVersion: 1;
   coordinates: "metre-y-up-forward-z";
@@ -189,7 +192,7 @@ export interface OfficeMapPlugin {
   godKeepMaterialIncludes?: string;
   /**
    * Node-name prefixes per floor group, for the god-view floor focus
-   * (1F hides the upper groups, 2F shows everything dollhouse-style).
+   * (1F/2F show only the corresponding floor groups).
    */
   floorGroupPatterns: string[];
   environment: {
@@ -218,7 +221,7 @@ export interface OfficeMapPlugin {
   };
   godView: {
     target: [number, number];
-    /** Height of the god-view look target (Y2 section looks at y≈3.1). */
+    /** Legacy look target; fitted overview centres the selected world bounds. */
     targetY?: number;
     yaw: number;
     elevation: number;

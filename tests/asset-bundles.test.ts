@@ -6,6 +6,7 @@ import * as THREE from "three";
 import { MAP_PLUGINS, mapDiagnostics } from "../client/src/maps";
 import { pluginRegistry } from "../client/src/plugins";
 import { mintTemplate, rolePlugins } from "../client/src/plugins/characters";
+import { applyMapArtDirection, validateMapArtDirection } from "../client/src/engine/mapArtDirection";
 import { MapPackIndex } from "../client/src/plugins/mapPack";
 import { AssetSession, assetCacheStats, clearAssetCache } from "../client/src/plugins/assetRuntime";
 import { mountSceneObject } from "../client/src/plugins/sceneObjectsRuntime";
@@ -84,4 +85,37 @@ test("new tech map's original collider geometry has conservative connected stand
   assert.equal(all.length,34);
   for(const p of all){assert.ok(free(p.x,p.z),p.id);assert.ok([...seen].some(k=>{const [i,j]=k.split(",").map(Number) as [number,number];return Math.hypot(i*step-p.x,j*step-p.z)<.4}),p.id);}
   console.log("TECH",all.length,"safe anchors",seen.size,"connected grid nodes");
+});
+
+test("office map art profile matches original PBR names and never changes model topology or textures",()=>{
+  const office=MAP_PLUGINS.find(m=>m.id==="y2-office")!;
+  const profile=office.artDirection!;
+  assert.ok(profile);assert.equal(validateMapArtDirection(profile),null);
+  assert.ok(MAP_PLUGINS.filter(m=>m!==office).every(m=>m.artDirection===undefined));
+  const d=doc(office.modelAsset),root=new THREE.Group(),geometry=new THREE.BoxGeometry(),t=new THREE.Texture();
+  const mats=d.materials.map((m:any)=>{
+    const p=m.pbrMetallicRoughness??{};
+    const material=new THREE.MeshStandardMaterial({
+      name:m.name,color:new THREE.Color(...(p.baseColorFactor??[1,1,1]).slice(0,3) as [number,number,number]),
+      map:p.baseColorTexture?t:null,roughness:p.roughnessFactor??1,metalness:p.metallicFactor??1,
+      transparent:m.alphaMode==="BLEND",alphaTest:m.alphaMode==="MASK"?.5:0
+    });
+    root.add(new THREE.Mesh(geometry,material));return material;
+  });
+  const prior=mats.map((m:THREE.MeshStandardMaterial)=>({map:m.map,transparent:m.transparent,alphaTest:m.alphaTest,color:m.color.clone(),rough:m.roughness,metal:m.metalness}));
+  const result=applyMapArtDirection(root,profile);
+  assert.equal(result.id,"y2-cozy-chibi-v1");
+  assert.equal(result.matched.length,profile.materials.length);
+  assert.equal(root.children.length,d.materials.length);
+  assert.ok(result.changed>=profile.materials.length);
+  for(let i=0;i<mats.length;i++){
+    const m=mats[i]!,old=prior[i]!;
+    assert.equal(m.map,old.map);assert.equal(m.transparent,old.transparent);assert.equal(m.alphaTest,old.alphaTest);
+    if(m.transparent||m.alphaTest>0||!profile.materials.some(r=>m.name.startsWith(r.prefix))){
+      assert.ok(m.color.equals(old.color));assert.equal(m.roughness,old.rough);assert.equal(m.metalness,old.metal);}
+  }
+  assert.equal(applyMapArtDirection(root,undefined).changed,0);
+  assert.notEqual(validateMapArtDirection({id:"bad",materials:[{prefix:"x",gain:[2,1,1]}]}),null);
+  console.log("OFFICE STYLE",result.changed,"materials",result.matched.length,"rules; original textures and alpha preserved");
+  geometry.dispose();t.dispose();for(const m of mats)m.dispose();
 });

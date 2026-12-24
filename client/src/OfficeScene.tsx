@@ -52,6 +52,7 @@ import { disposeObjectTrees } from "./plugins/disposal";
 import { qualityProfile, QUALITY_LABEL, readRenderQuality, saveRenderQuality, slowManualFrames, textureAnisotropy, type RenderQuality } from "./plugins/quality";
 import { MapPackIndex } from "./plugins/mapPack";
 import { relativeMotion, THIRD_PERSON, thirdPersonBasis, thirdPersonProjection, godElevation, godFitDistance, collisionDistance, isTap, viewFov } from "./engine/cameraInput";
+import { applyMapArtDirection } from "./engine/mapArtDirection";
 import { mountSceneObject, type MountedSceneObject } from "./plugins/sceneObjectsRuntime";
 
 const FIELDS = actionFields<typeof Actions>();
@@ -2205,6 +2206,10 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           if(disposed) {dropGltf(gltf);return;}
             building = gltf.scene;
             building.updateMatrixWorld(true);
+            const artReport=applyMapArtDirection(building,mapPlugin.artDirection);
+            canvas.dataset.mapArtDirection=artReport.id;
+            canvas.dataset.mapStyledMaterials=String(artReport.changed);
+            canvas.dataset.mapStyleMatches=JSON.stringify(artReport.matched);
             // Resolve internal furniture/interaction addresses in the active bundle.
             let nodeIndex:MapPackIndex;
             try{nodeIndex=new MapPackIndex(mapPlugin.id,building,mapPlugin.nodeGroups);mapPack=nodeIndex;}
