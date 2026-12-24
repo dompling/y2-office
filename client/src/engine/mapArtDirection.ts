@@ -8,6 +8,11 @@ export interface MapMaterialRule {
   color?:number;
   /** Linear RGB gain for textured surfaces, retaining the original image. */
   gain?:readonly [number,number,number];
+  /** Optional bounded linear-space grade of the existing diffuse sample.
+   * No replacement texture, texture copy, UV change, or extra pass. */
+  mapTone?:Readonly<{lift:number;desaturate:number;wash:number;neutralBase?:boolean}>;
+  /** Minimum matte contribution, preserving the source roughness map. */
+  roughnessLift?:number;
   roughness?:number;
   metalness?:number;
 }
@@ -38,9 +43,37 @@ export function validateMapArtDirection(profile:MapArtDirection|undefined):strin
   for(const r of profile.materials){
     if(!r.prefix||(r.color!==undefined&&(!Number.isInteger(r.color)||r.color<0||r.color>0xffffff))||
       (r.gain!==undefined&&(!Array.isArray(r.gain)||r.gain.length!==3||r.gain.some((n:number)=>!Number.isFinite(n)||n<.5||n>1.5)))||
+      (r.mapTone!==undefined&&(!unit(r.mapTone.lift)||!unit(r.mapTone.desaturate)||!unit(r.mapTone.wash)||r.mapTone.wash>.24||
+        (r.mapTone.neutralBase!==undefined&&typeof r.mapTone.neutralBase!=="boolean")))||
+      (r.roughnessLift!==undefined&&!unit(r.roughnessLift))||
       (r.roughness!==undefined&&!unit(r.roughness))||(r.metalness!==undefined&&!unit(r.metalness)))return "Invalid map art material rule";
   }
   return null;
+}
+/** Keep the original PBR sampling and UV/normal/roughness channels; only
+ * grade the already sampled diffuse RGB in linear space. Cache key includes
+ * the grade so differently styled materials cannot share a wrong program. */
+function applyMapTone(m:THREE.MeshStandardMaterial,rule:MapMaterialRule){
+  const tone=m.map?rule.mapTone:undefined;
+  const roughLift=rule.roughnessLift;
+  if(!tone&&roughLift===undefined)return;
+  const fmt=(v:number)=>v.toFixed(4);
+  if(tone?.neutralBase)m.color.setRGB(1,1,1);
+  const origCompile=m.onBeforeCompile;
+  const origKey=m.customProgramCacheKey();
+  m.onBeforeCompile=(shader,renderer)=>{
+    origCompile.call(m,shader,renderer);
+    if(tone)shader.fragmentShader=shader.fragmentShader.replace("#include <map_fragment>",`#include <map_fragment>
+      vec3 toneRGB=clamp(diffuseColor.rgb,vec3(0.),vec3(1.));
+      float toneLuma=dot(toneRGB,vec3(.2126,.7152,.0722));
+      toneRGB=mix(toneRGB,vec3(toneLuma),${fmt(tone.desaturate)});
+      toneRGB=mix(toneRGB,sqrt(toneRGB),${fmt(tone.lift)});
+      diffuseColor.rgb=mix(toneRGB,vec3(1.),${fmt(tone.wash)});`);
+    if(roughLift!==undefined)shader.fragmentShader=shader.fragmentShader.replace("#include <roughnessmap_fragment>",`#include <roughnessmap_fragment>
+      roughnessFactor=mix(roughnessFactor,1.,${fmt(roughLift)});`);
+  };
+  m.customProgramCacheKey=()=>origKey+JSON.stringify([tone,roughLift]);
+  m.needsUpdate=true;
 }
 export function applyMapArtDirection(root:THREE.Object3D,profile:MapArtDirection|undefined){
   if(!profile)return {id:"original",changed:0,matched:[] as string[]};
@@ -58,6 +91,7 @@ export function applyMapArtDirection(root:THREE.Object3D,profile:MapArtDirection
       matched.add(rule.prefix);
       if(m.map){if(rule.gain){m.color.r*=rule.gain[0];m.color.g*=rule.gain[1];m.color.b*=rule.gain[2];}}
       else if(rule.color!==undefined)m.color.setHex(rule.color);
+      applyMapTone(m,rule);
       if(rule.roughness!==undefined)m.roughness=rule.roughness;
       if(rule.metalness!==undefined)m.metalness=rule.metalness;
       changed++;

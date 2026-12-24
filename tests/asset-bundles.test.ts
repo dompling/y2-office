@@ -97,18 +97,18 @@ test("office map art profile matches original PBR names and never changes model 
     const p=m.pbrMetallicRoughness??{};
     const material=new THREE.MeshStandardMaterial({
       name:m.name,color:new THREE.Color(...(p.baseColorFactor??[1,1,1]).slice(0,3) as [number,number,number]),
-      map:p.baseColorTexture?t:null,roughness:p.roughnessFactor??1,metalness:p.metallicFactor??1,
+      map:p.baseColorTexture?t:null,normalMap:m.normalTexture?t:null,roughnessMap:p.metallicRoughnessTexture?t:null,roughness:p.roughnessFactor??1,metalness:p.metallicFactor??1,
       transparent:m.alphaMode==="BLEND",alphaTest:m.alphaMode==="MASK"?.5:0
     });
     root.add(new THREE.Mesh(geometry,material));return material;
   });
-  const prior=mats.map((m:THREE.MeshStandardMaterial)=>({map:m.map,transparent:m.transparent,alphaTest:m.alphaTest,color:m.color.clone(),rough:m.roughness,metal:m.metalness}));
+  const prior=mats.map((m:THREE.MeshStandardMaterial)=>({map:m.map,normalMap:m.normalMap,roughnessMap:m.roughnessMap,transparent:m.transparent,alphaTest:m.alphaTest,color:m.color.clone(),rough:m.roughness,metal:m.metalness}));
   const result=applyMapArtDirection(root,profile);
-  assert.equal(result.id,"y2-almond-slate-v2");
+  assert.equal(result.id,"y2-light-oak-studio-v3");
   assert.equal(result.matched.length,profile.materials.length);
   assert.equal(root.children.length,d.materials.length);
-  assert.equal(profile.materials.length,42);
-  assert.equal(result.changed,49);
+  assert.equal(profile.materials.length,46);
+  assert.equal(result.changed,53);
   const colorOf=(prefix:string):THREE.Color=>{
     const material=mats.find((m:THREE.MeshStandardMaterial)=>m.name.startsWith(prefix));
     assert.ok(material,prefix+" absent");
@@ -124,10 +124,35 @@ test("office map art profile matches original PBR names and never changes model 
   }
   for(let i=0;i<mats.length;i++){
     const m=mats[i]!,old=prior[i]!;
-    assert.equal(m.map,old.map);assert.equal(m.transparent,old.transparent);assert.equal(m.alphaTest,old.alphaTest);
+    assert.equal(m.map,old.map);assert.equal(m.normalMap,old.normalMap);assert.equal(m.roughnessMap,old.roughnessMap);assert.equal(m.transparent,old.transparent);assert.equal(m.alphaTest,old.alphaTest);
     if(m.transparent||m.alphaTest>0||!profile.materials.some(r=>m.name.startsWith(r.prefix))){
       assert.ok(m.color.equals(old.color));assert.equal(m.roughness,old.rough);assert.equal(m.metalness,old.metal);}
   }
+  const floor=mats.find((m:THREE.MeshStandardMaterial)=>m.name.startsWith("F02 /"))!;
+  const desk=mats.find((m:THREE.MeshStandardMaterial)=>m.name==="Worktop_Oak")!;
+  const originalUV=floor.map!.matrix.clone();
+  const shader={fragmentShader:"#include <map_fragment>\n#include <roughnessmap_fragment>"};
+  floor.onBeforeCompile(shader as never,{} as never);
+  assert.match(shader.fragmentShader,/sqrt\(toneRGB\)/);
+  assert.match(shader.fragmentShader,/diffuseColor.rgb=mix\(toneRGB,vec3\(1.\),0.0800\)/);
+  assert.match(shader.fragmentShader,/roughnessFactor=mix\(roughnessFactor,1.,0.5000\)/);
+  assert.ok(!shader.fragmentShader.includes("diffuseColor.a="));
+  assert.ok(floor.map!.matrix.equals(originalUV));
+  assert.ok(desk.color.equals(new THREE.Color(1,1,1)));
+  assert.notEqual(floor.customProgramCacheKey(),desk.customProgramCacheKey());
+  const grade=profile.materials.find(r=>r.prefix==="F02 /")!.mapTone!;
+  // Typical walnut source texel measured from the model (sRGB 132/101/72).
+  // Verify the actual linear grade brightens every channel but remains warm.
+  const linear=new THREE.Color(0x846548);
+  const luma=.2126*linear.r+.7152*linear.g+.0722*linear.b;
+  const gradeChannel=(c:number)=>{
+    const desat=c*(1-grade.desaturate)+luma*grade.desaturate;
+    return ((1-grade.lift)*desat+grade.lift*Math.sqrt(desat))*(1-grade.wash)+grade.wash;
+  };
+  const bright=new THREE.Color(gradeChannel(linear.r),gradeChannel(linear.g),gradeChannel(linear.b));
+  assert.ok(bright.r>linear.r*1.8&&bright.g>linear.g*2&&bright.b>linear.b*3);
+  assert.ok(bright.r>bright.g&&bright.g>bright.b);
+  assert.notEqual(validateMapArtDirection({id:"bad",materials:[{prefix:"x",mapTone:{lift:1,desaturate:.3,wash:.5}}]}),null);
   assert.equal(applyMapArtDirection(root,undefined).changed,0);
   const hud=mapHudPalette(profile);
   assert.equal(hud.button,"#405875");
