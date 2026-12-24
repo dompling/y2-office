@@ -1,0 +1,53 @@
+# Y2 游戏式资源核心（候选 v1）
+
+## 边界与组件
+
+沿用 Three.js 0.161 / React / Muse TypeScript Space，不替换整个引擎。不执行远程 JS 插件；本版插件是编译进程序的可信数据清单 + 同源模型资源（类似 Unreal Asset Manager 的 Primary Asset / soft references）。
+
+- `plugins/types.ts`：资源 ID、版本、类型、必需性、传输/解码预算；插件能力/依赖注册与循环、重复、缺依赖检查。新增地图只写 `maps/*.ts` 清单和 `maps/index.ts` 注册行，无需修改 `OfficeScene.tsx`。当前不是远程热装任意代码。
+- `plugins/assetRuntime.ts`：World 所有资源使用独立 AssetSession，优先队列、并发限流、进度、失败重试、同源限制、gzip 流解压与长度校验。GLB 不允许外部 URI。按资源 ID/版本/URL 管理最近使用的已校验原始字节，24 MiB 上限；活动租约避免缓存驱逐。关闭时取消队列/网络，晚到的解码对象销毁。缓存不是 GPU 缓存。
+- `plugins/characters.ts`：7 人共用一份 Mint 蒙皮、26 骨和 30 动作，共享几何；角色包包含独立贴图、骨骼饰件、岗位映射与共享模板依赖。地图成功挂载后加载共享骨架及岗位数据，带贴图/配件校验；失败时维持已有程序化角色，并明确提示资源失败，不把错误的白模当完整角色。头像是原创本地 SVG 替代头像，不是假冒实际 Muse 头像。
+- `maps/types.ts` / `maps/compatibility.ts`：地图统一契约 v1、engine v1、米/Y-up/+Z 前向、能力 requirements、楼层、出生点、导航栅格、碰撞体、站位、热点、相机、内部节点组。旧包不符合契约时排除并显示诊断或安全回退。三张现有兼容地图：Y2 双层办公室、晴屿度假岛、星环观测站。星环沿用原始地图/碰撞配置，34 个保守站立锚点，尚未校准专属座椅动画。
+- `plugins/mapPack.ts`：对实际 GLB 所有节点建本地地址索引，以命名组验证必需资源，仅可选组可显隐。**原来一体式 GLB 内家具仍共享同一物理下载包**；地址可查，但不能宣称已每件独立下载或物理拆包。新增独立 GLB 物件见下一条。
+- `maps/sceneObjects.ts` / `plugins/sceneObjectsRuntime.ts`：地图所属的唱片机/人员牌可独立挂载、更新、卸载；支持独立 GLB、位置/楼层、旋转、缩放、交互标识。每个物件用自己的租约；地图退出移除点击目标并释放资源。完整独立流式地块、远程 JSON 插件清单、在线热更新为后续扩展，不在本轮假报完成。
+- `OfficeScene.tsx`：场景生命周期，先画当前世界，再用独立 staging session 下载、解码下一地图，确认必需节点与独立模型后再切换。快速重选会取消旧候选，预检失败保留旧场景/选择。此保证覆盖资源预检，不保证已经通过预检后的 GPU/浏览器崩溃也能无缝回滚。旧地图退出停止动作、移除监听，释放几何/材质/贴图/骨架/PMREM/GPU context。
+
+## 新增地图与独立模型
+
+复制 `maps/lumenStation.ts` 的数据契约，替换 `id`、`name`、`modelAsset`、版权信息、**实际**导航/楼层/碰撞/站位、`nodeGroups`、`sceneObjects`。在 `maps/index.ts` 添加该清单，不修改渲染器。必需节点组必须用真实 GLB 名称，匹配失败时不会隐式略过。独立物件用现有 manifest 类型：
+
+```ts
+import { glbResource, MiB } from "../plugins/types";
+import bench from "../assets/demo-bench.glb.gz";
+// 在地图的 sceneObjects 中；先填真实安全坐标并校验碰撞。
+{
+  kind: "model", id: "bench", floor: 0,
+  asset: glbResource("map/new-map/bench", bench, 2*MiB, 8*MiB),
+  x: 1, y: 0, z: -2, hotspot: "sofa"
+}
+```
+
+图片/模型更新时增加资源版本，确保资源身份与原路径一致。不允许外部 URL 引入附件、贴图、可执行脚本。所有素材先核许可证与再分发权限。
+
+## 性能与视觉
+
+活动地图按需加载，不同时解析三张地图；角色共享骨架/动画/几何，不解压七个同质大 GLB。先降低可选动态阴影，再依据实测帧时间调整像素负载；手机像素预算 110 万、桌面 230 万、软件渲染 42 万，高 DPR 不盲目全分辨率。隐藏标签页暂停渲染。提供 canvas `data-map-loaded`, `data-map-meshes`, `data-bundle-addresses`, `data-bundle-groups`, `data-role-models`, `data-asset-failures`, `data-cache-leases`, `data-cache-bytes`, `data-render-calls`, `data-render-triangles`, `data-frame-ms`, `data-actual-frame-ms`, `data-pixel-ratio` 等验收数据。
+
+原先普通 Web 源代码缺 13 份运行时角色文件（7 JPG + 6 GLB 配件）及 7 个头像引用，干净仓库无法完整打包；现用此前授权的 Mint V4 成品恢复 7+6 资源，保留共同模板。另一个可从代码/实际 GLB 位置确证的缺失原因是上帝视角全局 Z>5.88 切面和附件隐藏：门廊/书架/电梯/墙画/人物位于切面外。已移除全局深度切面，保留明确 envelope 背景剖切规则、KEEP 窗和 F02 楼板，不能以降低质量为由移除必需节点。视觉验收仍需按后面的真实运行项。
+
+## 视角与输入
+
+`engine/cameraInput.ts` 提供独立的镜头输入规则。移动使用实际显示 yaw，FPS 禁止自动跟随跑步方向，第三人称只在正前方跑步时跟随；防止横移/后退持续反馈导致绕圈。轨道镜头碰近障碍立即缩短，离开平滑拉远；更换控制人物、视角或场景重建时清除摇杆/键盘状态，捕获丢失和窗口失焦停止移动。远距离换人不让镜头在两间房之间飞穿。鼠标右键和修饰键、拖动再返回、以及按下到松开位移大于 6px 均不触发物件点击；FPS 滚轮/捏合现在改变可见 FOV，第三人称仍调整轨道距离。PC/手机真实操作仍需要可用 WebGL 环境验证，尤其楼梯边缘、玻璃、相机遮挡和焦距手感。
+
+## 当前验证与限制
+
+- 资源运行时 6/6：预算、无效资源、重试、引用/释放、取消和兼容性逻辑。
+- 真实资源包 4/4：原始 GLB 节点（Y2 251 地址/11 条必需组，晴屿 292/7，星环 151/8），共享骨架和七角色字段，真实独立配件 GLB 挂载/卸载，星环 34 安全锚点/3617 个连通栅格。节点结构检查并非画面截图。
+- `tests/camera-input.test.ts` 验证上述独立输入计算。全场景 React 入口可用公开依赖隔离编译（测试 fixture `tests/fixtures/office-scene-preview.tsx`，Muse 字段宏替身，无真实用户数据/AI 请求）。
+- 严格 TS 子集覆盖插件、地图、角色头像和镜头输入；完整 Muse SDK 类型检查与 builder 构建仍需真实 Muse 运行时。遵守 AGENTS.md，未在运行中 Space 执行 `bun run build`，未操作 `.space-build` 或 app.db。
+- 隔离 Chromium 最小 WebGL2 探针通过；实际 OfficeScene 候选和旧主线（仅补齐缺失资源以便编译）在 1366×768 / 390×844 均报 `Target crashed`，因此没有可靠手机/PC 截图或帧率对比，不能宣称解决全部视觉问题或真实设备性能已达标。独立预览环境需跑办公室→晴屿→办公室→星环、快速切图/缺资源回退、点击门廊/电梯/书架/墙画、七角色动作/材质、第一/第三人称/手机摇杆、GPU 内存反复进出稳定性。实际 Muse 空间还未部署本候选，需授权的非生产预览入口或维护者按 AGENTS 构建后验收。
+- 真正 Muse 角色 AI 对话明确延后，当前代码的本地 ambient bubbles 和已有对话行为保留，不是已认证的独立 agent 实时回复；本轮未改变后端代理/对话 API、数据库、安全权限或生产数据。
+
+## 素材出处
+
+Mint chibi (CC0) 与团队已交付 V4 衍生岗位贴图/配件/30 动作；原始 V4 文件不重复提交进仓库，`scripts/restore-role-assets.py` 可从持有的授权源恢复（512px 纹理、提取独立饰件），保留母版。Y2 / 晴屿原 CC BY4.0 / CC0 归属继续见 README。星环观测站采用原有成品：Space Station Hub [vinish.dev](https://vinish.dev/free-3d-models/sci-fi-game-worlds/space-station-hub) CC BY 4.0；Cartoon Rocket Ship [Mint](https://mint.gg/free-3d-models/cartoon-rocket-ship) CC0；团队修改为星环展馆（附原创地面/标识等），压缩入库。许可：[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。

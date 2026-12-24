@@ -38,49 +38,23 @@ import type { Actions } from "../../server/src/actions";
 import {
   MAP_PLUGINS,
   getMapPlugin,
+  getMapFallbackReason,
   loadSavedMapId,
   saveMapId,
   type MapStation,
   type OfficeMapPlugin,
   type StationAction,
 } from "./maps";
-import mintTemplateUrl from "./assets/mint-template.glb.gz";
-import bossDiffuseUrl from "./assets/role-boss.jpg";
-import duolaaDiffuseUrl from "./assets/role-duolaa.jpg";
-import duolaaAccUrl from "./assets/role-duolaa-acc.glb.gz";
-import hanaDiffuseUrl from "./assets/role-hana.jpg";
-import hanaAccUrl from "./assets/role-hana-acc.glb.gz";
-import ziggyDiffuseUrl from "./assets/role-ziggy.jpg";
-import ziggyAccUrl from "./assets/role-ziggy-acc.glb.gz";
-import henghengDiffuseUrl from "./assets/role-hengheng.jpg";
-import henghengAccUrl from "./assets/role-hengheng-acc.glb.gz";
-import geminiDiffuseUrl from "./assets/role-gemini.jpg";
-import geminiAccUrl from "./assets/role-gemini-acc.glb.gz";
-import dabaoDiffuseUrl from "./assets/role-dabao.jpg";
-import dabaoAccUrl from "./assets/role-dabao-acc.glb.gz";
+import { getRolePlugin, mintTemplate, type RolePlugin } from "./plugins/characters";
+import { pluginRegistry } from "./plugins";
+import { AssetSession, assetCacheStats, type AssetStatus } from "./plugins/assetRuntime";
+import { disposeObjectTrees } from "./plugins/disposal";
+import { qualityProfile } from "./plugins/quality";
+import { MapPackIndex } from "./plugins/mapPack";
+import { relativeMotion, shouldFollowRun, collisionDistance, isTap, viewFov } from "./engine/cameraInput";
+import { mountSceneObject, type MountedSceneObject } from "./plugins/sceneObjectsRuntime";
 
 const FIELDS = actionFields<typeof Actions>();
-
-// 大宝's per-role Mint derivatives, split for the shared template: the
-// role diffuse (hair/garment colours) and the accessory meshes bound
-// to Head/Chest. The boss wears a deep-emerald diffuse plus a little
-// gold crown built in code. An unknown member keeps the procedural
-// figure.
-interface RoleModelSpec {
-  diffuseUrl?: string;
-  accessoryUrl?: string;
-}
-function roleModelSpec(person: { name: string; isBoss: boolean }): RoleModelSpec | null {
-  if (person.isBoss) return { diffuseUrl: bossDiffuseUrl };
-  if (/多啦/.test(person.name)) return { diffuseUrl: duolaaDiffuseUrl, accessoryUrl: duolaaAccUrl };
-  if (/hana/i.test(person.name)) return { diffuseUrl: hanaDiffuseUrl, accessoryUrl: hanaAccUrl };
-  if (/ziggy/i.test(person.name)) return { diffuseUrl: ziggyDiffuseUrl, accessoryUrl: ziggyAccUrl };
-  if (/恒恒/.test(person.name)) return { diffuseUrl: henghengDiffuseUrl, accessoryUrl: henghengAccUrl };
-  if (/gemini/i.test(person.name)) return { diffuseUrl: geminiDiffuseUrl, accessoryUrl: geminiAccUrl };
-  if (/大宝|gpt|chatgpt|openai|dots/i.test(person.name))
-    return { diffuseUrl: dabaoDiffuseUrl, accessoryUrl: dabaoAccUrl };
-  return null;
-}
 
 export type SceneStatus = "idle" | "busy" | "meeting" | "slacking" | "offline";
 
@@ -448,6 +422,9 @@ export function OfficeScene(props: Props) {
   const [mapId, setMapId] = useState<string>(() => loadSavedMapId());
   const map = getMapPlugin(mapId);
   const [mapMenuOpen, setMapMenuOpen] = useState(false);
+  const pendingMapSwitch=useRef<{session:AssetSession;id:string}|null>(null);
+  const [mapSwitchNotice,setMapSwitchNotice]=useState<{text:string;failed:boolean}|null>(null);
+  useEffect(()=>()=>{pendingMapSwitch.current?.session.close();pendingMapSwitch.current=null;},[]);
 
   // Camera mode: resume last time's view for this map; third-person
   // by default for the owner.
@@ -483,7 +460,8 @@ export function OfficeScene(props: Props) {
   // Building + character model loading, with real progress: a bare
   // "加载中…" once left the owner staring at a pill with no end.
   const [loadStatus, setLoadStatus] = useState<{
-    stage: "building" | "people" | "ready" | "failed";
+    stage: "building" | "people" | "ready" | "degraded" | "failed";
+    detail?: string;
     loaded: number;
     total: number;
     attempt: number;
@@ -492,6 +470,7 @@ export function OfficeScene(props: Props) {
 
   // Joystick vector, written by the DOM joystick, read by the scene.
   const joyRef = useRef({ x: 0, y: 0, active: false });
+  const joyPointerRef = useRef<number | null>(null);
   const joyKnobRef = useRef<HTMLDivElement>(null);
   const joyBaseRef = useRef<HTMLDivElement>(null);
 
@@ -635,13 +614,50 @@ export function OfficeScene(props: Props) {
     floorFocusRef.current = focus;
     sceneApiRef.current?.setFloorFocus(focus);
   };
-  const switchMap = (id: string) => {
+  const switchMap = async (id: string) => {
     setMapMenuOpen(false);
-    if (id === mapId) return;
-    saveMapId(id);
-    setMapId(id);
-    closeDialogue();
-    setSceneReady(false);
+    // Preflight the next pack while the current world remains mounted.
+    // A newer request cancels staging only; a failed/stale candidate can
+    // never tear down the last usable scene or overwrite the saved map.
+    pendingMapSwitch.current?.session.close();
+    pendingMapSwitch.current=null;
+    if(id===mapId){setMapSwitchNotice(null);return;}
+    const next=MAP_PLUGINS.find(m=>m.id===id);
+    if(!next||!pluginRegistry.get(id)){
+      setMapSwitchNotice({text:"地图版本或依赖不兼容，已保留当前地图",failed:true});return;
+    }
+    const stage=new AssetSession(2);
+    const transition={session:stage,id};
+    pendingMapSwitch.current=transition;
+    setMapSwitchNotice({text:"正在检查 "+next.name+" · 当前地图保持可用",failed:false});
+    const parser=(b:ArrayBuffer)=>new GLTFLoader().parseAsync(b,"");
+    const dispose=(g:Awaited<ReturnType<typeof parser>>)=>disposeObjectTrees([g.scene]);
+    try {
+      // Parse actual GLB and validate required address groups, not merely
+      // HTTP status. Staging has no renderer/GPU context of its own.
+      const lease=await stage.acquire(next.modelAsset,parser,{attempts:2,priority:100,dispose});
+      try {new MapPackIndex(next.id,lease.value.scene,next.nodeGroups);}
+      finally {dispose(lease.value);lease.release();}
+      const requiredModels=next.sceneObjects.filter(o=>o.kind==="model"&&o.asset.required);
+      for(const item of requiredModels) {
+        if(item.kind!=="model")continue;
+        const object=await stage.acquire(item.asset,parser,{priority:50,dispose});
+        dispose(object.value);object.release();
+      }
+      if(pendingMapSwitch.current!==transition||stage.signal.aborted)return;
+      saveMapId(id);
+      setFloorFocus("all");floorFocusRef.current="all";
+      closeDialogue();
+      setSceneReady(false);
+      setMapId(id);
+      setMapSwitchNotice(null);
+    }catch(err){
+      if(pendingMapSwitch.current!==transition||stage.signal.aborted)return;
+      setMapSwitchNotice({text:"切换失败，保留当前地图："+(err instanceof Error?err.message:String(err)),failed:true});
+    }finally {
+      stage.close();
+      if(pendingMapSwitch.current===transition)pendingMapSwitch.current=null;
+    }
   };
 
   // UI callbacks the scene closure calls; kept in a ref so the scene
@@ -712,6 +728,8 @@ export function OfficeScene(props: Props) {
       if (!wrap) return undefined;
       let disposed = false;
       const mapPlugin: OfficeMapPlugin = getMapPlugin(mapId);
+      const manifest = pluginRegistry.get(mapPlugin.id);
+      if (!manifest || manifest.kind !== "map") throw new Error("地图插件未注册");
       const FH = mapPlugin.floorHeight;
       const roster = peopleRef.current;
       const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -811,7 +829,7 @@ export function OfficeScene(props: Props) {
       renderer.outputColorSpace = THREE.SRGBColorSpace;
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
       renderer.toneMappingExposure = mapPlugin.environment.exposure;
-      const smallScreen = window.innerWidth < 820;
+      const smallScreen = wrap.clientWidth < 820;
       // Web consistency: a desktop-size canvas on a software
       // renderer (SwiftShader/llvmpipe, some webviews) saturates the
       // main thread at full pixel ratio + shadows + unlimited fps,
@@ -829,12 +847,11 @@ export function OfficeScene(props: Props) {
         // Keep the normal profile.
       }
       const lightProfile = smallScreen || softwareRenderer;
-      const basePixelRatio = Math.min(
-        window.devicePixelRatio || 1,
-        softwareRenderer ? 0.6 : smallScreen ? 1.25 : (mapPlugin.environment.pixelRatioCap ?? 1.4),
-      );
-      renderer.setPixelRatio(basePixelRatio);
-      renderer.shadowMap.enabled = !lightProfile;
+      let profile = qualityProfile(wrap.clientWidth,wrap.clientHeight,window.devicePixelRatio,softwareRenderer,mapPlugin.environment.pixelRatioCap ?? 1.4);
+      let basePixelRatio = profile.ratio;
+      let pixelRatio = basePixelRatio;
+      renderer.setPixelRatio(pixelRatio);
+      renderer.shadowMap.enabled = profile.shadows;
       renderer.shadowMap.type =
         mapPlugin.environment.shadowType === "soft"
           ? THREE.PCFSoftShadowMap
@@ -846,10 +863,15 @@ export function OfficeScene(props: Props) {
       // fragment sample the env map (the frame-cost killer on phone
       // GPUs and software renderers).
       let envTex: THREE.Texture | null = null;
+      let envTarget: THREE.WebGLRenderTarget | null = null;
       try {
-        const pmrem = new THREE.PMREMGenerator(renderer);
-        envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-        pmrem.dispose();
+        // Software WebGL spends too long on PMREM generation before the first frame.
+        if (!softwareRenderer) {
+          const pmrem = new THREE.PMREMGenerator(renderer);
+          const studio = new RoomEnvironment();
+          try { envTarget = pmrem.fromScene(studio,0.04); envTex=envTarget.texture; }
+          finally { disposeObjectTrees([studio]); pmrem.dispose(); }
+        }
       } catch {
         // No env map: hemisphere + sun still light the room.
       }
@@ -1539,129 +1561,62 @@ export function OfficeScene(props: Props) {
           ringMat,
         };
         actors.push(actor);
-        const spec = roleModelSpec(person);
-        if (spec) loadRoleModel(actor, spec);
         return actor;
-      }
-
-      // Model files ship pre-gzipped (.glb.gz): the gateway does not
-      // reliably compress .glb. Fetch manually so the loading pill can
-      // show real progress and a stalled download aborts into a
-      // cache-busting retry instead of hanging forever. If the server
-      // already decoded the gzip, the bytes start with the glTF magic.
-      async function fetchGlbBytes(
-        url: string,
-        onProgress?: (loaded: number, total: number) => void,
-      ): Promise<ArrayBuffer> {
-        const ctrl = new AbortController();
-        let stall = window.setTimeout(() => ctrl.abort(), 15_000);
-        const bump = () => {
-          window.clearTimeout(stall);
-          stall = window.setTimeout(() => ctrl.abort(), 15_000);
-        };
-        try {
-          const res = await fetch(url, { signal: ctrl.signal });
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          const total = Number(res.headers.get("content-length") ?? 0) || 0;
-          let bytes: Uint8Array;
-          if (res.body && typeof res.body.getReader === "function") {
-            const reader = res.body.getReader();
-            const chunks: Uint8Array[] = [];
-            let loaded = 0;
-            for (;;) {
-              const { done, value } = await reader.read();
-              if (done) break;
-              if (value) {
-                chunks.push(value);
-                loaded += value.byteLength;
-                bump();
-                onProgress?.(loaded, total);
-              }
-            }
-            bytes = new Uint8Array(loaded);
-            let off = 0;
-            for (const chunk of chunks) {
-              bytes.set(chunk, off);
-              off += chunk.byteLength;
-            }
-          } else {
-            bytes = new Uint8Array(await res.arrayBuffer());
-            onProgress?.(bytes.byteLength, total || bytes.byteLength);
-          }
-          if (bytes[0] === 0x1f && bytes[1] === 0x8b) {
-            const stream = new Blob([bytes as BlobPart])
-              .stream()
-              .pipeThrough(new DecompressionStream("gzip"));
-            return await new Response(stream).arrayBuffer();
-          }
-          return bytes.buffer as ArrayBuffer;
-        } finally {
-          window.clearTimeout(stall);
-        }
       }
 
       type TemplateGltf = Awaited<ReturnType<GLTFLoader["loadAsync"]>>;
       let templateGltf: TemplateGltf | null = null;
-      let templateFailed = false;
-      const templateWaiters: ((gltf: TemplateGltf) => void)[] = [];
-      function withTemplate(cb: (gltf: TemplateGltf) => void) {
-        if (templateGltf) {
-          cb(templateGltf);
+      const assetErrors: string[] = [];
+      let lastAssetUi = 0;
+      let rolesDone = 0;
+      let rolesTotal = 0;
+      const assetSession = new AssetSession(lightProfile ? 2 : 3, (state: AssetStatus) => {
+        if (disposed || state.id !== mapPlugin.modelAsset.id) return;
+        const now = performance.now();
+        if (state.phase === "fetching" && (state.loaded===0 || now-lastAssetUi>160 || (state.total>0 && state.loaded>=state.total))) {
+          lastAssetUi=now;
+          uiRef.current.setLoadStatus({stage:"building",loaded:state.loaded,total:state.total,attempt:state.attempt});
+        }
+      });
+      const parseGltf = (bytes:ArrayBuffer) => new GLTFLoader().parseAsync(bytes,"");
+      const dropGltf = (gltf:TemplateGltf) => disposeObjectTrees([gltf.scene]);
+      async function parseDiffuse(bytes:ArrayBuffer) {
+        const url=URL.createObjectURL(new Blob([bytes],{type:"image/jpeg"}));
+        try {
+          const tex=await new THREE.TextureLoader().loadAsync(url);
+          tex.flipY=false; tex.colorSpace=THREE.SRGBColorSpace;
+          tex.wrapS=THREE.RepeatWrapping; tex.wrapT=THREE.RepeatWrapping;
+          tex.anisotropy=lightProfile?1:Math.min(4,renderer.capabilities.getMaxAnisotropy());
+          return tex;
+        } finally { URL.revokeObjectURL(url); }
+      }
+      async function loadRoleModel(actor:Actor,spec:RolePlugin,gltf:TemplateGltf) {
+        const ownerId = `p:${actor.person.id}`;
+        // A role is only swapped in when its own texture and accessories
+        // are ready. A partial failed role retains the identifiable
+        // procedural character rather than everyone's same white model.
+        const [texResult,accResult]=await Promise.allSettled([
+          assetSession.acquire(spec.diffuse,parseDiffuse,{dispose:t=>t.dispose(),priority:20}),
+          spec.accessory ? assetSession.acquire(spec.accessory,parseGltf,{dispose:dropGltf,priority:10}) : Promise.resolve(null),
+        ]);
+        if (disposed || texResult.status==="rejected" || accResult.status==="rejected") {
+          if(texResult.status==="fulfilled"){texResult.value.value.dispose();texResult.value.release();}
+          if(accResult.status==="fulfilled" && accResult.value){dropGltf(accResult.value.value);accResult.value.release();}
+          if (!disposed) {
+            const reason=texResult.status==="rejected"?texResult.reason:accResult.status==="rejected"?accResult.reason:"scene closed";
+            throw new Error(spec.label+": "+String(reason));
+          }
           return;
         }
-        if (templateFailed) return;
-        templateWaiters.push(cb);
-        if (templateWaiters.length > 1) return;
-        let attempts = 0;
-        const loadTemplate = async () => {
-          attempts += 1;
-          const attempt = attempts;
-          const url =
-            attempt === 1 ? mintTemplateUrl : `${mintTemplateUrl}?retry=${attempt}-${Date.now()}`;
-          try {
-            const buf = await fetchGlbBytes(url);
-            const gltf = await new GLTFLoader().parseAsync(buf, "");
-            if (disposed) return;
-            templateGltf = gltf;
-            for (const waiter of templateWaiters.splice(0)) waiter(gltf);
-            maybeReady();
-          } catch {
-            if (disposed) return;
-            if (attempts < 3) window.setTimeout(() => void loadTemplate(), attempts * 900);
-            else {
-              templateFailed = true;
-              templateWaiters.length = 0;
-              maybeReady();
-            }
-          }
-        };
-        void loadTemplate();
-      }
-
-      function loadRoleModel(actor: Actor, spec: RoleModelSpec) {
-        const ownerId = `p:${actor.person.id}`;
-        const diffuseReady: Promise<THREE.Texture | null> = spec.diffuseUrl
-          ? new THREE.TextureLoader()
-              .loadAsync(spec.diffuseUrl)
-              .catch(() =>
-                new THREE.TextureLoader().loadAsync(`${spec.diffuseUrl}?retry=${Date.now()}`),
-              )
-              .then(
-                (tex) => {
-                  tex.flipY = false;
-                  tex.colorSpace = THREE.SRGBColorSpace;
-                  tex.wrapS = THREE.RepeatWrapping;
-                  tex.wrapT = THREE.RepeatWrapping;
-                  tex.anisotropy = 4;
-                  return tex;
-                },
-                () => null,
-              )
-          : Promise.resolve(null);
-        withTemplate((gltf) => {
-          {
-            if (disposed) return;
+        const diffuse=texResult.value.value;
+        const accessory=accResult.value?.value??null;
+        if (accessory && (!accessory.scene.children.length ||
+            accessory.scene.children.some(n=>!n.userData.attached_to || !gltf.scene.getObjectByName(n.userData.attached_to as string)))) {
+          diffuse.dispose(); dropGltf(accessory);texResult.value.release();accResult.value?.release();
+          throw new Error(spec.label+": accessory bone mapping invalid");
+        }
             const inner = cloneSkeleton(gltf.scene) as THREE.Group;
+            assetSession.retain(mintTemplate); // one shared template lease per actor
             const scale = 0.78;
             inner.scale.setScalar(scale);
             inner.position.set(-0.1 * scale, 0.954955 * scale, -0.2 * scale);
@@ -1676,12 +1631,8 @@ export function OfficeScene(props: Props) {
                   m.envMapIntensity = 0.35;
                   if (envTex) m.envMap = envTex;
                   o.material = m;
-                  void diffuseReady.then((diffuse) => {
-                    if (diffuse && !disposed) {
-                      m.map = diffuse;
-                      m.needsUpdate = true;
-                    }
-                  });
+                  m.map = diffuse;
+                  m.needsUpdate = true;
                 }
                 targets.push(o);
               }
@@ -1707,7 +1658,7 @@ export function OfficeScene(props: Props) {
               chest.add(card);
               targets.push(card);
             }
-            if (actor.person.isBoss) {
+            if (spec.bossCrown) {
               const head = inner.getObjectByName("Head");
               if (head) {
                 const gold = new THREE.MeshStandardMaterial({
@@ -1757,37 +1708,56 @@ export function OfficeScene(props: Props) {
                 head.add(crown);
               }
             }
+            if (accessory) {
+              for (const node of [...accessory.scene.children]) {
+                const bone = inner.getObjectByName(node.userData.attached_to as string)!;
+                node.traverse(o => {
+                  if (o instanceof THREE.Mesh) {
+                    o.userData.ownerId = ownerId;
+                    o.frustumCulled = false;
+                    targets.push(o);
+                  }
+                });
+                bone.add(node);
+              }
+            }
             actor.rig.visible = false;
             actor.clipName = undefined;
             if (actor.person.isBoss) actor.greetUntil = performance.now() + 4200;
-            if (spec.accessoryUrl) {
-              const loadAccessory = async (url: string, isRetry: boolean) => {
-                try {
-                  const buf = await fetchGlbBytes(url);
-                  const acc = await new GLTFLoader().parseAsync(buf, "");
-                  if (disposed) return;
-                  for (const node of [...acc.scene.children]) {
-                    const boneName = node.userData.attached_to as string | undefined;
-                    const bone = boneName ? inner.getObjectByName(boneName) : undefined;
-                    if (!bone) continue;
-                    node.traverse((o) => {
-                      if (o instanceof THREE.Mesh) {
-                        o.userData.ownerId = ownerId;
-                        o.frustumCulled = false;
-                        targets.push(o);
-                      }
-                    });
-                    bone.add(node);
-                  }
-                } catch {
-                  if (!isRetry && !disposed && spec.accessoryUrl)
-                    void loadAccessory(`${spec.accessoryUrl}?retry=${Date.now()}`, true);
-                }
-              };
-              void loadAccessory(spec.accessoryUrl, false);
+
+      }
+
+      async function activateRoles() {
+        const known = actors.map(actor=>({actor,spec:getRolePlugin(actor.person)})).filter(x=>x.spec!==undefined);
+        rolesTotal=known.length;
+        uiRef.current.setLoadStatus({stage:"people",loaded:0,total:rolesTotal,attempt:1});
+        try {
+          if (!pluginRegistry.get("mint-template")) throw new Error("共享骨骼插件未注册");
+          templateGltf=(await assetSession.acquire(mintTemplate,parseGltf,{priority:100,attempts:3,dispose:dropGltf})).value;
+          if (disposed) return;
+          const gltf=templateGltf;
+          await Promise.all(known.map(async ({actor,spec})=>{
+            try {
+              if(!spec || !pluginRegistry.get(spec.id)) throw new Error("角色插件未注册");
+              await loadRoleModel(actor,spec,gltf);
+            } catch(err) { if (!disposed) assetErrors.push(err instanceof Error?err.message:String(err)); }
+            finally {
+              if(!disposed) {
+                rolesDone++;
+                canvas.dataset.roleModels=String(actors.filter(a=>a.model).length);
+                uiRef.current.setLoadStatus({stage:"people",loaded:rolesDone,total:rolesTotal,attempt:1});
+              }
             }
-          }
-        });
+          }));
+        } catch(err) { if(!disposed) assetErrors.push(err instanceof Error?err.message:String(err)); }
+        if(!disposed) {
+          canvas.dataset.roleModels=String(actors.filter(a=>a.model).length);
+          canvas.dataset.assetFailures=String(assetErrors.length);
+          uiRef.current.setLoadStatus({
+            stage:assetErrors.length?"degraded":"ready",loaded:actors.filter(a=>a.model).length,total:rolesTotal,attempt:1,
+            detail:assetErrors.join("；"),
+          });
+        }
       }
 
       function setClip(
@@ -1970,15 +1940,8 @@ export function OfficeScene(props: Props) {
 
       // ---------------------------------------------------------- building
       let building: THREE.Group | null = null;
-      let buildingReady = false;
-      function maybeReady() {
-        if (buildingReady && (templateGltf || templateFailed)) {
-          uiRef.current.setLoadStatus({ stage: "ready", loaded: 0, total: 0, attempt: 1 });
-        } else if (buildingReady) {
-          uiRef.current.setLoadStatus({ stage: "people", loaded: 0, total: 0, attempt: 1 });
-        }
-      }
       const godHidden: THREE.Object3D[] = [];
+      let mapPack:MapPackIndex|null=null;
       const floorGroups: (THREE.Object3D | null)[] = mapPlugin.floorGroupPatterns.map(() => null);
       function applyVisibility() {
         const god = viewModeRef.current === "god";
@@ -1989,10 +1952,17 @@ export function OfficeScene(props: Props) {
         });
         ringGroup.visible = god;
         skyGroup.visible = !god;
-        renderer.clippingPlanes =
-          god && mapPlugin.godClipZ !== undefined
-            ? [new THREE.Plane(new THREE.Vector3(0, 0, -1), mapPlugin.godClipZ)]
-            : [];
+        // No global clip plane: it used to clip actors and the portal,
+        // bookshelf, lobby prints and elevator when near the front wall.
+        // Map plugin explicitly hides shell/backdrop nodes only.
+        if(mapPack) {
+          const isVisible=(o:THREE.Object3D)=>{let n:THREE.Object3D|null=o;while(n){if(!n.visible)return false;n=n.parent;}return true;};
+          canvas.dataset.bundleVisibleGroups=JSON.stringify(mapPlugin.nodeGroups.map(g=>{
+            let visible=0;
+            for(const node of mapPack!.group(g.id))node.traverse(o=>{if(o instanceof THREE.Mesh&&isVisible(o))visible++;});
+            return {id:g.id,visible};
+          }));
+        }
         renderer.shadowMap.needsUpdate = true;
       }
 
@@ -2031,126 +2001,38 @@ export function OfficeScene(props: Props) {
         targets.push(box);
       }
 
-      // Procedural record player on the coffee island (music hotspot):
-      // vinyl spins and a note floats while music plays.
-      let vinyl: THREE.Group | null = null;
-      let musicNote: THREE.Sprite | null = null;
-      if (mapPlugin.recordPlayer) {
-        const rp = mapPlugin.recordPlayer;
-        const player = new THREE.Group();
-        player.position.set(rp.x, rp.floor * FH + rp.y, rp.z);
-        player.rotation.y = rp.yaw;
-        const base = new THREE.Mesh(
-          BOX,
-          new THREE.MeshStandardMaterial({ color: 0x6b4a33, roughness: 0.6 }),
-        );
-        base.scale.set(0.52, 0.09, 0.42);
-        base.position.y = 0.045;
-        base.userData.ownerId = "music";
-        targets.push(base);
-        player.add(base);
-        vinyl = new THREE.Group();
-        vinyl.position.set(-0.06, 0.1, 0);
-        const disc = new THREE.Mesh(
-          CYL,
-          new THREE.MeshStandardMaterial({ color: 0x1c1c20, roughness: 0.35 }),
-        );
-        disc.scale.set(0.17, 0.012, 0.17);
-        disc.userData.ownerId = "music";
-        targets.push(disc);
-        vinyl.add(disc);
-        const label = new THREE.Mesh(
-          CYL,
-          new THREE.MeshStandardMaterial({ color: 0xc2502e, roughness: 0.6 }),
-        );
-        label.scale.set(0.06, 0.014, 0.06);
-        vinyl.add(label);
-        player.add(vinyl);
-        const arm = new THREE.Mesh(
-          CYL,
-          new THREE.MeshStandardMaterial({ color: 0xd9a441, metalness: 0.6, roughness: 0.35 }),
-        );
-        arm.scale.set(0.012, 0.3, 0.012);
-        arm.position.set(0.19, 0.13, -0.1);
-        arm.rotation.z = 0.9;
-        arm.rotation.x = 0.5;
-        player.add(arm);
-        scene.add(player);
-        const noteTex = art(128, 128, (g) => {
-          g.clearRect(0, 0, 128, 128);
-          g.fillStyle = "#c2502e";
-          g.font = "900 92px sans-serif";
-          g.textAlign = "center";
-          g.fillText("♪", 64, 96);
-        });
-        musicNote = new THREE.Sprite(
-          new THREE.SpriteMaterial({ map: noteTex, transparent: true, depthWrite: false }),
-        );
-        musicNote.scale.setScalar(0.34);
-        musicNote.position.set(rp.x, rp.floor * FH + rp.y + 0.55, rp.z);
-        musicNote.visible = false;
-        scene.add(musicNote);
-      }
-
-      // Task-count badge floating over the task board.
-      let badgeSprite: THREE.Sprite | null = null;
-      let badgeCount = -1;
-      function drawBadge(count: number) {
-        if (!mapPlugin.taskBadge || count === badgeCount) return;
-        badgeCount = count;
-        if (badgeSprite) {
-          scene.remove(badgeSprite);
-          (badgeSprite.material as THREE.SpriteMaterial).map?.dispose();
-          (badgeSprite.material as THREE.SpriteMaterial).dispose();
-          badgeSprite = null;
-        }
-        if (count <= 0) return;
-        const tex = art(160, 160, (g) => {
-          g.clearRect(0, 0, 160, 160);
-          g.fillStyle = "#c2502e";
-          g.beginPath();
-          g.arc(80, 80, 62, 0, 2 * PI);
-          g.fill();
-          g.strokeStyle = "#fff5df";
-          g.lineWidth = 8;
-          g.stroke();
-          g.fillStyle = "#fff5df";
-          g.font = "900 72px sans-serif";
-          g.textAlign = "center";
-          g.textBaseline = "middle";
-          g.fillText(String(Math.min(99, count)), 80, 84);
-        });
-        badgeSprite = new THREE.Sprite(
-          new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false }),
-        );
-        const tb = mapPlugin.taskBadge;
-        badgeSprite.scale.setScalar(0.42);
-        badgeSprite.position.set(tb.x, tb.floor * FH + tb.y, tb.z);
-        scene.add(badgeSprite);
-      }
-
-      {
-        let attempts = 0;
-        const loadBuilding = async () => {
-          attempts += 1;
-          const attempt = attempts;
-          const url =
-            attempt === 1
-              ? mapPlugin.modelUrl
-              : `${mapPlugin.modelUrl}?retry=${attempt}-${Date.now()}`;
-          let lastShown = 0;
+      const mountedObjects:MountedSceneObject[]=[];
+      async function mountObjects() {
+        // Required map props are mounted before opening character assets;
+        // optional independent packs join the same bounded queue.
+        await Promise.all(mapPlugin.sceneObjects.map(async def=>{
           try {
-            const buf = await fetchGlbBytes(url, (loaded, total) => {
-              const now = performance.now();
-              if (now - lastShown > 200 || (total > 0 && loaded >= total)) {
-                lastShown = now;
-                if (!disposed)
-                  uiRef.current.setLoadStatus({ stage: "building", loaded, total, attempt });
-              }
-            });
-            const gltf = await new GLTFLoader().parseAsync(buf, "");
-            if (disposed) return;
+            const id=mapPlugin.id+"/"+(def.kind==="model"?def.id:def.kind);
+            if(!pluginRegistry.get(id))throw new Error("场景物件插件未注册 "+id);
+            const instance=await mountSceneObject(def,{scene,floorHeight:FH,targets,art,assets:assetSession,box:BOX,cylinder:CYL});
+            if(!disposed)mountedObjects.push(instance);
+            else instance.unmount();
+          }catch(err){
+            if(!disposed)assetErrors.push(err instanceof Error?err.message:String(err));
+          }
+        }));
+      }
+
+      async function loadBuilding() {
+        try {
+          const buildingRes=manifest!.assets.find(r=>r.id===mapPlugin.modelAsset.id);
+          if (!buildingRes) throw new Error("地图模型未声明");
+          const bundleLease=await assetSession.acquire(buildingRes,parseGltf,{priority:100,attempts:3,dispose:dropGltf});
+          const gltf=bundleLease.value;
+          if(disposed) {dropGltf(gltf);return;}
             building = gltf.scene;
+            building.updateMatrixWorld(true);
+            // Resolve internal furniture/interaction addresses in the active bundle.
+            let nodeIndex:MapPackIndex;
+            try{nodeIndex=new MapPackIndex(mapPlugin.id,building,mapPlugin.nodeGroups);mapPack=nodeIndex;}
+            catch(err){dropGltf(gltf);bundleLease.release();building=null;throw err;}
+            canvas.dataset.bundleAddresses=String(nodeIndex.summary().addresses);
+            canvas.dataset.bundleGroups=JSON.stringify(nodeIndex.summary().groups);
             // The GLB carries 11 spot lights (KHR_lights_punctual);
             // per-fragment cost with PBR kills phone GPUs and the
             // audit's software renderer (main thread froze >30s).
@@ -2176,15 +2058,7 @@ export function OfficeScene(props: Props) {
                 const keepMat =
                   mapPlugin.godKeepMaterialIncludes &&
                   mats0.some((m) => m.name.includes(mapPlugin.godKeepMaterialIncludes as string));
-                let attached = false;
-                if (!hide && mapPlugin.godHideAttachedBeyondZ !== undefined) {
-                  const bb = new THREE.Box3().setFromObject(o);
-                  attached =
-                    bb.min.z > mapPlugin.godHideAttachedBeyondZ ||
-                    ((o.name.includes("Elevator") || o.name.includes("Lift")) &&
-                      bb.min.z > mapPlugin.godHideAttachedBeyondZ - 0.14);
-                }
-                if ((hide && !keep && !keepMat) || attached) godHidden.push(o);
+                if (hide && !keep && !keepMat) godHidden.push(o);
               }
               mapPlugin.floorGroupPatterns.forEach((pattern, floor) => {
                 if (o.name.startsWith(pattern)) floorGroups[floor] = o;
@@ -2210,21 +2084,26 @@ export function OfficeScene(props: Props) {
             });
             if (mapPlugin.modelYOffset) building.position.y = mapPlugin.modelYOffset;
             scene.add(building);
-            buildingReady = true;
-            applyVisibility();
-            renderer.shadowMap.needsUpdate = true;
-            maybeReady();
-          } catch {
-            if (disposed) return;
-            if (attempts < 3) {
-              window.setTimeout(() => void loadBuilding(), attempts * 900);
-            } else {
-              uiRef.current.setLoadStatus({ stage: "failed", loaded: 0, total: 0, attempt });
-            }
-          }
-        };
-        void loadBuilding();
+          let meshCount=0;
+          building.traverse(o=>{ if(o instanceof THREE.Mesh)meshCount++; });
+          canvas.dataset.mapPlugin=mapPlugin.id;
+          canvas.dataset.mapMeshes=String(meshCount);
+          canvas.dataset.cutawayHidden=String(godHidden.length);
+          canvas.dataset.mapLoaded="true";
+          applyVisibility();
+          renderer.shadowMap.needsUpdate = true;
+          // Active map first: role texture/prop downloads do not compete
+          // with the first useful building frame.
+          await mountObjects();
+          if(!disposed)void activateRoles();
+        } catch(err) {
+          if(disposed)return;
+          canvas.dataset.assetFailures="1";
+          uiRef.current.setLoadStatus({stage:"failed",loaded:0,total:0,attempt:3,
+            detail:err instanceof Error?err.message:String(err)});
+        }
       }
+      void loadBuilding();
 
       // ---------------------------------------------------------- behaviour
       const S = mapPlugin.stations;
@@ -3144,6 +3023,7 @@ export function OfficeScene(props: Props) {
           ? clamp(camState.fpsPitch, -0.95, 0.95)
           : clamp(camState.camEl, 0.1, 1.2);
       let camDist = clamp(camState.camDist, 2.3, 7.5);
+      let fpsZoom=1;
       let camYawT = camYaw;
       let camElT = camEl;
       let camDistT = camDist;
@@ -3197,12 +3077,12 @@ export function OfficeScene(props: Props) {
         // old endpoint-only check let the camera clip through walls
         // between the person and a free endpoint). Samples above
         // furniture height or outside the map don't block.
-        const floor = p.y > FH * 0.55 ? 1 : 0;
+        const floor = clamp(Math.round(p.y/FH),0,mapPlugin.floors-1);
         const dirX = -Math.sin(camYaw) * Math.cos(camEl);
         const dirZ = -Math.cos(camYaw) * Math.cos(camEl);
         const dirY = Math.sin(camEl);
         let want = camDistT;
-        for (let d = 0.55; d <= camDistT; d += 0.14) {
+        for (let d = 0.28; d <= camDistT; d += 0.14) {
           const x = p.x + dirX * d;
           const z = p.z + dirZ * d;
           const y = p.y + 1.05 + dirY * d;
@@ -3211,19 +3091,18 @@ export function OfficeScene(props: Props) {
           if (!inside) {
             // Outdoor maps: camera may leave the bounds over the sea.
             if (!mapPlugin.walkArea) {
-              want = Math.max(1.15, d - 0.14);
+              want = Math.max(0.14, d - 0.14);
               break;
             }
             continue;
           }
           if (y > p.y + 1.9) continue;
           if (!free(floor, x, z, 0.14, [[p.x, p.z]])) {
-            want = Math.max(1.15, d - 0.14);
+            want = Math.max(0.14, d - 0.14);
             break;
           }
         }
-        const rate = want < camDist ? 20 : 3.5;
-        camDist += (want - camDist) * (1 - Math.exp(-rate * dt));
+        camDist = collisionDistance(camDist,want,dt);
         const dist = camDist;
         const pos = new THREE.Vector3(
           p.x + dirX * dist,
@@ -3295,9 +3174,12 @@ export function OfficeScene(props: Props) {
           curLook.copy(pose.look);
         }
         cam.lookAt(curLook);
+        const fov=viewFov(cam.aspect,viewModeRef.current,fpsZoom);
+        if(cam.fov!==fov){cam.fov=fov;cam.updateProjectionMatrix();}
         cam.updateMatrixWorld();
       }
       function setMode(mode: ViewMode) {
+        held.clear(); resetJoystick();
         blend = {
           t0: performance.now(),
           fromPos: cam.position.clone(),
@@ -3323,12 +3205,14 @@ export function OfficeScene(props: Props) {
       function switchPerson(personId: number) {
         const a = actors.find((q) => q.person.id === personId);
         if (!a) return;
+        held.clear(); resetJoystick();
         if (control.active && control.actorId !== personId) releaseControl();
         blend = {
           t0: performance.now(),
           fromPos: cam.position.clone(),
           fromLook: curLook.clone(),
         };
+        if(cam.position.distanceTo(a.root.position)>4||Math.abs(cam.position.y-a.root.position.y)>3)blend=null;
         camYaw = camYawT = a.heading;
         if (viewModeRef.current === "fps") {
           fpsPitch = camElT = 0;
@@ -3396,7 +3280,9 @@ export function OfficeScene(props: Props) {
       }
       function zoomBy(factor: number) {
         if (flagsRef.current.paused || !(factor > 0)) return;
-        if (viewModeRef.current !== "god") {
+        if(viewModeRef.current==="fps"){
+          fpsZoom=clamp(fpsZoom*factor,.82,1.75);
+        } else if (viewModeRef.current !== "god") {
           camDistT = clamp(camDistT / factor, 2.3, 7.5);
         } else {
           godAnim = null;
@@ -3484,7 +3370,7 @@ export function OfficeScene(props: Props) {
       }
 
       const pointers = new Map<number, { x: number; y: number }>();
-      let tap: { i: number; x: number; y: number; t: number; moved: boolean } | null = null;
+      let tap: { i: number; x: number; y: number; t: number; moved: boolean; button: number; modified: boolean } | null = null;
       let gesture: { dist: number; cx: number; cy: number } | null = null;
       let lookDrag = false;
       const onPointerDown = (e: PointerEvent) => {
@@ -3495,7 +3381,7 @@ export function OfficeScene(props: Props) {
         canvas.style.cursor = "grabbing";
         canvas.focus({ preventScroll: true });
         if (pointers.size === 1) {
-          tap = { i: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now(), moved: false };
+          tap = { i: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now(), moved: false, button:e.button, modified:e.shiftKey||e.ctrlKey||e.metaKey||e.altKey };
           lookDrag = e.button === 2 || e.shiftKey;
         } else if (pointers.size === 2) {
           tap = null;
@@ -3581,8 +3467,7 @@ export function OfficeScene(props: Props) {
           pick &&
           tap !== null &&
           tap.i === e.pointerId &&
-          !tap.moved &&
-          performance.now() - tap.t < 600;
+          isTap(tap.button,tap.modified,tap.moved,Math.hypot(e.clientX-tap.x,e.clientY-tap.y),performance.now()-tap.t);
         pointers.delete(e.pointerId);
         if (pointers.size < 2) gesture = null;
         if (pointers.size === 0) {
@@ -3705,6 +3590,8 @@ export function OfficeScene(props: Props) {
         pointers.clear();
         tap = null;
         gesture = null;
+        lookDrag=false;
+        resetJoystick();
       };
       window.addEventListener("keydown", onKeyDown);
       window.addEventListener("keyup", onKeyUp);
@@ -3763,12 +3650,7 @@ export function OfficeScene(props: Props) {
         const run = held.has("ShiftLeft") || held.has("ShiftRight") || mag > 0.92;
         control.running = run;
         const speed = (run ? 3.3 : 2.05) * Math.min(1, mag);
-        const fx = Math.sin(camYawT);
-        const fz = Math.cos(camYawT);
-        const rx = -Math.cos(camYawT);
-        const rz = Math.sin(camYawT);
-        let mx = (fx * iz + rx * ix) / Math.max(1, mag);
-        let mz = (fz * iz + rz * ix) / Math.max(1, mag);
+        const {x:mx,z:mz}=relativeMotion(camYaw,ix,iz);
         const me = controlledActor();
         const pos = me.root.position;
         const stepX = mx * speed * dt;
@@ -3799,11 +3681,9 @@ export function OfficeScene(props: Props) {
         me.heading = swingTo(me.heading, Math.atan2(mx, mz), Math.min(1, dt * 10));
         // Camera eases behind them while running, unless the owner
         // is actively dragging it around.
-        if (pointers.size === 0 && run) {
+        if (shouldFollowRun(viewModeRef.current,run,ix,iz,pointers.size>0)) {
           camYawT = swingTo(camYawT, me.heading, Math.min(1, dt * 1.6));
         }
-        void mx;
-        void mz;
       }
 
       // Encounter prompt + greeting when you walk up to someone.
@@ -3876,8 +3756,12 @@ export function OfficeScene(props: Props) {
         const h = wrap?.clientHeight ?? 0;
         if (!w || !h) return;
         cam.aspect = w / h;
-        cam.fov = w / h < 0.7 ? 72 : w / h < 1 ? 66 : 60;
+        cam.fov = viewFov(w/h,viewModeRef.current,fpsZoom);
         cam.updateProjectionMatrix();
+        profile=qualityProfile(w,h,window.devicePixelRatio,softwareRenderer,mapPlugin.environment.pixelRatioCap??1.4);
+        basePixelRatio=profile.ratio;
+        pixelRatio=Math.min(pixelRatio,basePixelRatio);
+        renderer.setPixelRatio(pixelRatio);
         renderer.setSize(w, h, false);
       }
       const ro = new ResizeObserver(resize);
@@ -3995,30 +3879,24 @@ export function OfficeScene(props: Props) {
       // Frame-time based auto quality: web GPUs / software renderers
       // that cannot hold ~26fps step pixel ratio down, then drop
       // shadows, instead of freezing on a heavy first frame.
-      let qualityEma = 16;
+      let qualityEma = profile.targetMs;
       let qualityFrames = 0;
-      let pixelRatio = basePixelRatio;
       let shadowsDropped = false;
       function adaptQuality(frameMs: number) {
-        if (frameMs > 300) return; // tab switch / load jank
+        frameMs=Math.min(frameMs,300); // sustained slow software frames must still adapt
         qualityEma = qualityEma * 0.92 + frameMs * 0.08;
         qualityFrames += 1;
         if (qualityFrames < 12) return;
         qualityFrames = 0;
-        if (qualityEma > 38 && pixelRatio > 0.4) {
-          pixelRatio = Math.max(0.4, pixelRatio - 0.2);
+        if (qualityEma > profile.targetMs*1.28 && !shadowsDropped && renderer.shadowMap.enabled) {
+          // Shadows are optional; keep geometry and visual resolution first.
+          shadowsDropped = true; sun.castShadow = false; renderer.shadowMap.enabled = false;
+          scene.traverse(o=>{const m=(o as THREE.Mesh).material; for(const mat of Array.isArray(m)?m:m?[m]:[])mat.needsUpdate=true;});
+        } else if (qualityEma > profile.targetMs*1.28 && pixelRatio > profile.minRatio) {
+          pixelRatio = Math.max(profile.minRatio, pixelRatio - 0.12);
           renderer.setPixelRatio(pixelRatio);
           resize();
-        } else if (qualityEma > 38 && !shadowsDropped && renderer.shadowMap.enabled) {
-          shadowsDropped = true;
-          sun.castShadow = false;
-          renderer.shadowMap.enabled = false;
-          scene.traverse((o) => {
-            const m = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
-            if (Array.isArray(m)) m.forEach((x) => (x.needsUpdate = true));
-            else if (m) m.needsUpdate = true;
-          });
-        } else if (qualityEma < 17 && pixelRatio < basePixelRatio) {
+        } else if (qualityEma < profile.targetMs*1.02 && pixelRatio < basePixelRatio) {
           pixelRatio = Math.min(basePixelRatio, pixelRatio + 0.1);
           renderer.setPixelRatio(pixelRatio);
           resize();
@@ -4032,9 +3910,11 @@ export function OfficeScene(props: Props) {
       document.addEventListener("visibilitychange", onHideSave);
       window.addEventListener("pagehide", savePositions);
       window.addEventListener("beforeunload", savePositions);
-      const minFrameMs = softwareRenderer ? 50 : smallScreen ? 33 : 0;
+      let telemetryAt=0;
       const animate = (ms: number) => {
         raf = requestAnimationFrame(animate);
+        if(document.visibilityState==="hidden") {last=ms;return;}
+        const minFrameMs=softwareRenderer?50:profile.phone?33:0;
         if (minFrameMs && ms - last < minFrameMs) return;
         const frameMs = ms - last;
         const dt = Math.min(0.16, Math.max(0, frameMs / 1000));
@@ -4053,19 +3933,8 @@ export function OfficeScene(props: Props) {
         }
         stepSparks();
         moveGodCam(dt);
-        drawBadge(propsRef.current.attentionCount ?? 0);
-        if (vinyl && musicNote) {
-          const playing = !!flagsRef.current.musicPlaying;
-          if (playing) vinyl.rotation.y -= dt * 3.4;
-          musicNote.visible = playing;
-          if (playing && mapPlugin.recordPlayer) {
-            musicNote.position.y =
-              mapPlugin.recordPlayer.floor * FH +
-              mapPlugin.recordPlayer.y +
-              0.55 +
-              (reduced ? 0 : Math.sin(globalT * 2.2) * 0.05);
-          }
-        }
+        for(const object of mountedObjects)object.update({attentionCount:propsRef.current.attentionCount??0,
+          musicPlaying:flagsRef.current.musicPlaying,time:globalT,dt,reduced});
         // Zone rings breathe in god view.
         if (ringGroup.visible && !reduced) {
           const pulse = 1 + 0.08 * Math.sin(globalT * 2.6);
@@ -4082,6 +3951,14 @@ export function OfficeScene(props: Props) {
         applyCamera(dt);
         renderer.render(scene, cam);
         adaptQuality(frameMs);
+        if(ms-telemetryAt>1000) {
+          telemetryAt=ms;
+          canvas.dataset.renderCalls=String(renderer.info.render.calls);
+          canvas.dataset.renderTriangles=String(renderer.info.render.triangles);
+          canvas.dataset.frameMs=qualityEma.toFixed(1);canvas.dataset.actualFrameMs=frameMs.toFixed(1);
+          const cacheStats=assetCacheStats();canvas.dataset.cacheBytes=String(cacheStats.bytes);canvas.dataset.cacheLeases=String(cacheStats.leases);
+          canvas.dataset.pixelRatio=renderer.getPixelRatio().toFixed(2);
+        }
         projectOverlays();
         if (firstFrame) {
           firstFrame = false;
@@ -4098,6 +3975,8 @@ export function OfficeScene(props: Props) {
 
       return () => {
         disposed = true;
+        resetJoystick();
+        assetSession.close();
         savePositions();
         document.removeEventListener("visibilitychange", onHideSave);
         window.removeEventListener("pagehide", savePositions);
@@ -4117,14 +3996,13 @@ export function OfficeScene(props: Props) {
         window.removeEventListener("keyup", onKeyUp);
         window.removeEventListener("blur", onBlur);
         sceneApiRef.current = null;
-        scene.traverse((o) => {
-          if (o instanceof THREE.Mesh || o instanceof THREE.Sprite) {
-            o.geometry?.dispose?.();
-            const m = o.material as THREE.Material | THREE.Material[];
-            if (Array.isArray(m)) m.forEach((mm) => mm.dispose());
-            else m?.dispose?.();
-          }
-        });
+        for(const actor of actors) {
+          actor.mixer?.stopAllAction();
+          if(actor.mixer) actor.mixer.uncacheRoot(actor.mixer.getRoot());
+        }
+        for(const object of mountedObjects.splice(0))object.unmount();
+        disposeObjectTrees(templateGltf?[scene,templateGltf.scene]:[scene]);
+        envTarget?.dispose();
         renderer.dispose();
         try {
           renderer.forceContextLoss();
@@ -4146,15 +4024,18 @@ export function OfficeScene(props: Props) {
 
   const joystickHandlers = {
     onPointerDown: (e: React.PointerEvent<HTMLDivElement>) => {
+      if(joyPointerRef.current!==null)return;
+      joyPointerRef.current=e.pointerId;
       e.currentTarget.setPointerCapture(e.pointerId);
       joyRef.current.active = true;
       moveJoystick(e);
     },
     onPointerMove: (e: React.PointerEvent<HTMLDivElement>) => {
-      if (joyRef.current.active) moveJoystick(e);
+      if (joyRef.current.active&&joyPointerRef.current===e.pointerId) moveJoystick(e);
     },
-    onPointerUp: () => resetJoystick(),
-    onPointerCancel: () => resetJoystick(),
+    onPointerUp: (e:React.PointerEvent<HTMLDivElement>) => {if(joyPointerRef.current===e.pointerId)resetJoystick();},
+    onPointerCancel: (e:React.PointerEvent<HTMLDivElement>) => {if(joyPointerRef.current===e.pointerId)resetJoystick();},
+    onLostPointerCapture: (e:React.PointerEvent<HTMLDivElement>)=>{if(joyPointerRef.current===e.pointerId)resetJoystick();},
   };
   function moveJoystick(e: React.PointerEvent<HTMLDivElement>) {
     const base = joyBaseRef.current;
@@ -4176,6 +4057,7 @@ export function OfficeScene(props: Props) {
       joyKnobRef.current.style.transform = `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px))`;
   }
   function resetJoystick() {
+    joyPointerRef.current=null;
     joyRef.current = { x: 0, y: 0, active: false };
     if (joyKnobRef.current)
       joyKnobRef.current.style.transform = "translate(-50%, -50%)";
@@ -4232,6 +4114,7 @@ export function OfficeScene(props: Props) {
       <div className="absolute left-3 top-14 z-10 flex flex-col items-start gap-1.5">
         <span className="rounded-full bg-[#16382e]/85 px-3 py-1.5 text-xs font-bold text-[#ffefd5] shadow-lg backdrop-blur-md">
           {map.name}
+          {getMapFallbackReason() && <span className="block text-[10px]">地图不兼容，已返回默认地图</span>}
           {viewMode === "god" && zoneName ? ` · ${zoneName}` : ""}
         </span>
         {viewMode !== "god" && canControlBoss && (
@@ -4333,6 +4216,9 @@ export function OfficeScene(props: Props) {
             地图
           </button>
         </div>
+        {mapSwitchNotice&&(
+          <div role={mapSwitchNotice.failed?"alert":"status"} className="max-w-64 rounded-xl bg-[#fffaf0]/95 px-3 py-2 text-[11px] font-medium text-[#213c34] shadow-lg">{mapSwitchNotice.text}</div>
+        )}
         {mapMenuOpen && (
           <div className="pop-in w-64 rounded-2xl bg-[#fffaf0]/97 p-3 shadow-2xl ring-1 ring-black/10 backdrop-blur-md">
             <p className="text-xs font-black text-[#213c34]">地图插件</p>
@@ -4549,24 +4435,26 @@ export function OfficeScene(props: Props) {
           className="absolute left-3 z-10"
           style={{ bottom: `calc(${safeBottom} + 196px)` }}
         >
-          {loadStatus.stage === "failed" ? (
+          {loadStatus.stage === "failed" || loadStatus.stage === "degraded" ? (
             <button
               type="button"
-              aria-label="场景没加载出来，点击重试"
+              aria-label="资产加载异常，点击重试"
+              title={loadStatus.detail}
               className="rounded-full bg-[#a8432a]/95 px-3.5 py-2 text-xs font-bold text-white shadow-lg ring-1 ring-white/40 backdrop-blur-md transition-transform active:scale-95"
               onClick={() => {
                 setSceneReady(false);
                 setSceneEpoch((e) => e + 1);
               }}
             >
-              场景没加载出来，点这里重试
+              {loadStatus.stage==="degraded"?`部分角色资源失败（${loadStatus.loaded}/${loadStatus.total}），点这里重试`:"场景加载失败，点这里重试"}
+              {loadStatus.detail&&<span className="block max-w-56 truncate text-[10px]" title={loadStatus.detail}>{loadStatus.detail}</span>}
             </button>
           ) : (
             <div
               role="status"
               className="rounded-2xl bg-[#16382e]/85 px-3.5 py-2 text-xs font-bold text-[#ffefd5] shadow-lg ring-1 ring-[#fff4cc]/25 backdrop-blur-md"
             >
-              {loadStatus.stage === "building" ? `${map.name}场景加载中…` : "人物模型加载中…"}
+              {loadStatus.stage === "building" ? `${map.name}场景加载中…` : `人物模型加载中 ${loadStatus.loaded}/${loadStatus.total}`}
               {loadStatus.stage === "building" && loadStatus.total > 0
                 ? ` ${Math.min(99, Math.floor((loadStatus.loaded / loadStatus.total) * 100))}%`
                 : loadStatus.stage === "building" && loadStatus.loaded > 0

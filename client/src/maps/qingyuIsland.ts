@@ -18,6 +18,7 @@
 // panorama + skyGroup.
 import type { OfficeMapPlugin } from "./types";
 import islandUrl from "../assets/qingyu-island.glb.gz";
+import { glbResource, MiB } from "../plugins/types";
 
 export const qingyuIslandMap: OfficeMapPlugin = {
   id: "qingyu-island",
@@ -34,7 +35,19 @@ export const qingyuIslandMap: OfficeMapPlugin = {
     { label: "Mint CC0 models", url: "https://mint.gg/free-3d-models/" },
     { label: "CC BY 4.0 licence", url: "https://creativecommons.org/licenses/by/4.0/" },
   ],
-  modelUrl: islandUrl,
+  modelAsset: glbResource("map/qingyu-island/building", islandUrl, 8*MiB, 20*MiB),
+  schemaVersion:1,engineVersion:1,coordinates:"metre-y-up-forward-z",
+  requiredCapabilities:["building","physics","navigation","hotspots"],
+  nodeGroups:[
+    {id:"beach",pathPrefix:"01 / base surface",label:"海滩",required:true},
+    {id:"cafe",pathPrefix:"Mellow cafe",label:"茶屋",required:true},
+    {id:"sunny",pathPrefix:"Sunny lounge",label:"日光沙滩",required:true},
+    {id:"hammock",pathPrefix:"Hammock terrace",label:"吊床",required:true},
+    {id:"pier",pathPrefix:"Pier & canoe",label:"码头",required:true},
+    {id:"lighthouse",pathPrefix:"Lighthouse islet",label:"灯塔",required:true},
+    {id:"sand",pathPrefix:"Sand games",label:"游戏区",required:true},
+  ],
+  sceneObjects: [],
   modelYOffset: -0.17,
   walkArea: { radius: 7.0, dock: [-1.3, 3.5, 0.85, 9.1] },
   floors: 1,

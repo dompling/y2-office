@@ -11,6 +11,7 @@
 // from Poly Haven / ambientCG (CC0).
 import type { MapStation, OfficeMapPlugin } from "./types";
 import modelUrl from "../assets/y2-office.glb.gz";
+import { glbResource, MiB } from "../plugins/types";
 
 const PI = Math.PI;
 
@@ -42,7 +43,26 @@ export const y2OfficeMap: OfficeMapPlugin = {
     { label: "材质与全景 Poly Haven / ambientCG (CC0)" },
     { label: "人物 Mint 猫耳 Chibi (CC0)，大宝绑骨" },
   ],
-  modelUrl,
+  modelAsset: glbResource("map/y2-office/building", modelUrl, 8*MiB, 20*MiB),
+  schemaVersion:1,engineVersion:1,coordinates:"metre-y-up-forward-z",
+  requiredCapabilities:["building","physics","navigation","hotspots","two-floor"],
+  nodeGroups:[
+    {id:"ground",pathPrefix:"01_GROUND",label:"一楼",required:true},
+    {id:"upper",pathPrefix:"02_UPPER",label:"二楼",required:true},
+    {id:"stairs",pathPrefix:"04_STAIR",label:"楼梯",required:true},
+    {id:"workstations",pathPrefix:"01.1 / shared bench",label:"共享工位",required:true},
+    {id:"coffee",pathPrefix:"01.2 / barista counter",label:"咖啡吧",required:true},
+    {id:"lounge",pathPrefix:"01.3 / lounge and arrivals",label:"会客",required:true},
+    {id:"library",pathPrefix:"01.4 / studio shelf",label:"一楼书架",required:true},
+    {id:"meeting",pathPrefix:"02.1 / round review room",label:"评审桌",required:true},
+    {id:"boss",pathPrefix:"02.2 / director suite",label:"老板间",required:true},
+    {id:"gallery",pathPrefix:"02.3 / gallery and workboard",label:"展墙任务板",required:true},
+    {id:"portal",pathPrefix:"02.4 / portal and library",label:"传送门书架",required:true},
+  ],
+  sceneObjects: [
+    { kind: "task-badge", floor: 1, x: 2.95, y: 2.55, z: 0.64 },
+    { kind: "record-player", floor: 0, x: 4.72, y: 1.0, z: -2.75, yaw: 0.35 },
+  ],
   floors: 2,
   floorHeight: 3.8,
   bodyRadius: 0.2,
@@ -176,12 +196,8 @@ export const y2OfficeMap: OfficeMapPlugin = {
     { id: "desk:4", floor: 0, x: -4.82, y: 0.95, z: -2.77, w: 1.3, h: 1.1, d: 0.9 },
     { id: "desk:5", floor: 0, x: -6.55, y: 0.95, z: -2.77, w: 1.3, h: 1.1, d: 0.9 },
   ],
-  taskBadge: { floor: 1, x: 2.95, y: 2.55, z: 0.64 },
-  recordPlayer: { floor: 0, x: 4.72, y: 1.0, z: -2.75, yaw: 0.35 },
   godHidePatterns: ["Envelope", "OUTSIDE"],
   godKeepMaterialIncludes: "F02",
-  godClipZ: 5.88,
-  godHideAttachedBeyondZ: 6.04,
   floorGroupPatterns: ["01_GROUND", "02_UPPER"],
   // Lighting exactly as the supplied walkthrough HTML: hemisphere
   // 0.87, sun 2.0 from (-13,8,-6), bounce 0.22, envIntensity 0.57,

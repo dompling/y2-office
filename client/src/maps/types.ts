@@ -10,7 +10,7 @@
 // To add a new map later:
 //   1. Copy y2Office.ts to a new file in this folder (e.g. loftOffice.ts).
 //   2. Drop the building model into client/src/assets/ as a pre-gzipped
-//      .glb.gz (gzip -9 model.glb) and import it as `modelUrl`.
+//      .glb.gz (gzip -9 model.glb) and declare it as `modelAsset`.
 //      Model conventions: metres, Y up, floor 0 slab top at y=0, each
 //      upper floor `floorHeight` higher; name floor groups so
 //      `floorGroupPatterns` can find them (for the god-view 1F/2F focus),
@@ -29,6 +29,10 @@
 // Yaw convention everywhere: heading θ, forward = (sin θ, cos θ) in XZ.
 // Facing +Z (south) θ=0, +X (east) θ=π/2, −Z (north) θ=π, −X θ=−π/2.
 // ---------------------------------------------------------------------------
+
+import type { AssetResource } from "../plugins/types";
+import type { SceneObjectPlugin } from "./sceneObjects";
+import type { NodeAddressGroup } from "../plugins/mapPack";
 
 /** What a person does at a station (drives the character clip). */
 export type StationAction = "type" | "meet" | "rest" | "sip" | "stand";
@@ -123,8 +127,14 @@ export interface OfficeMapPlugin {
    */
   background: string;
   credits: { label: string; url?: string }[];
-  /** Pre-gzipped building GLB (.glb.gz asset URL). */
-  modelUrl: string;
+  /** Active map pack; embedded furnishings/materials are owned by this manifest. */
+  modelAsset: AssetResource;
+  schemaVersion: 1;
+  engineVersion: 1;
+  coordinates: "metre-y-up-forward-z";
+  requiredCapabilities: readonly ("building"|"physics"|"navigation"|"two-floor"|"hotspots")[];
+  nodeGroups: readonly NodeAddressGroup[];
+  sceneObjects: SceneObjectPlugin[];
   /** Shift the model so its walking surface sits at y=0. */
   modelYOffset?: number;
   /**
@@ -167,10 +177,6 @@ export interface OfficeMapPlugin {
   stair?: MapStair;
   zones: MapZone[];
   hotspots: MapHotspot[];
-  /** Floating task-count badge above the task board. */
-  taskBadge?: { floor: number; x: number; y: number; z: number };
-  /** Procedural record player the engine builds (music hotspot). */
-  recordPlayer?: { floor: number; x: number; y: number; z: number; yaw: number };
   /**
    * Node-name substrings hidden in god view (roof / exterior shell /
    * outside panorama) so the dollhouse section reads. Ancestors whose
@@ -181,10 +187,6 @@ export interface OfficeMapPlugin {
    *  in god view (the Y2 floor slabs use material "F02" — hiding them
    *  made the whole building see-through). */
   godKeepMaterialIncludes?: string;
-  /** God-view clipping plane keeping z <= this (dollhouse section). */
-  godClipZ?: number;
-  /** Non-envelope meshes entirely beyond this z hide in god view. */
-  godHideAttachedBeyondZ?: number;
   /**
    * Node-name prefixes per floor group, for the god-view floor focus
    * (1F hides the upper groups, 2F shows everything dollhouse-style).

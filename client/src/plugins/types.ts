@@ -1,0 +1,82 @@
+/**
+ * Trusted, compiled plugin manifests. Runtime data is declarative; registering
+ * a plugin never evaluates downloaded code or inserts arbitrary HTML.
+ */
+export type ResourceKind = "glb" | "texture";
+export interface AssetResource {
+  id: string;
+  version: number;
+  kind: ResourceKind;
+  /** Bundler-owned, same-origin asset URL. */
+  url: string;
+  /** Per-resource transfer and expanded-data budgets. */
+  maxTransferBytes: number;
+  maxDecodedBytes: number;
+  required: boolean;
+}
+export type PluginKind = "map" | "character" | "scene-object" | "portrait";
+export interface AssetPlugin {
+  id: string;
+  version: number;
+  kind: PluginKind;
+  label: string;
+  capabilities: readonly string[];
+  dependencies?: readonly string[];
+  assets: readonly AssetResource[];
+  credits: readonly string[];
+}
+export const MiB = 1024 * 1024;
+export function glbResource(id: string, url: string, maxTransferBytes: number,
+  maxDecodedBytes: number, required = true): AssetResource {
+  return { id, version: 1, kind: "glb", url, maxTransferBytes, maxDecodedBytes, required };
+}
+export function textureResource(id: string, url: string): AssetResource {
+  return { id, version: 1, kind: "texture", url, maxTransferBytes: MiB, maxDecodedBytes: MiB, required: true };
+}
+export class PluginRegistry {
+  private readonly plugins = new Map<string, AssetPlugin>();
+  private readonly assets = new Map<string, AssetResource>();
+  register(plugin: AssetPlugin) {
+    if (!plugin.id || !Number.isInteger(plugin.version) || plugin.version < 1 ||
+        this.plugins.has(plugin.id)) throw new Error("Invalid/duplicate plugin: " + plugin.id);
+    const local = new Set<string>();
+    for (const asset of plugin.assets) {
+      if (!asset.id || !asset.url || !Number.isInteger(asset.version) || asset.version < 1 ||
+          !Number.isFinite(asset.maxTransferBytes) || asset.maxTransferBytes <= 0 ||
+          !Number.isFinite(asset.maxDecodedBytes) || asset.maxDecodedBytes <= 0 ||
+          local.has(asset.id) || this.assets.has(asset.id)) {
+        throw new Error("Invalid/duplicate resource: " + asset.id);
+      }
+      local.add(asset.id);
+    }
+    this.plugins.set(plugin.id, plugin);
+    for (const asset of plugin.assets) this.assets.set(asset.id, asset);
+  }
+  validateDependencies() {
+    const visiting=new Set<string>(),done=new Set<string>();
+    const visit=(id:string)=>{
+      if(done.has(id))return;
+      if(visiting.has(id))throw new Error("Cyclic plugin dependency: "+id);
+      const plugin=this.plugins.get(id);
+      if(!plugin)throw new Error("Missing plugin dependency: "+id);
+      visiting.add(id);
+      for(const dep of plugin.dependencies??[])visit(dep);
+      visiting.delete(id);done.add(id);
+    };
+    for(const id of this.plugins.keys())visit(id);
+  }
+  get(id: string): AssetPlugin | undefined { return this.plugins.get(id); }
+  resource(id: string): AssetResource | undefined { return this.assets.get(id); }
+  list(kind?: PluginKind): readonly AssetPlugin[] {
+    return Array.from(this.plugins.values()).filter(p => !kind || p.kind === kind);
+  }
+  /** Only the owner of an unloaded plugin should unregister it; active scenes
+   * close their AssetSession first so in-flight requests cannot attach later. */
+  unregister(id: string) {
+    const plugin = this.plugins.get(id);
+    if (!plugin) return;
+    if([...this.plugins.values()].some(p=>p.dependencies?.includes(id)))throw new Error("Plugin still required: "+id);
+    for (const a of plugin.assets) this.assets.delete(a.id);
+    this.plugins.delete(id);
+  }
+}
