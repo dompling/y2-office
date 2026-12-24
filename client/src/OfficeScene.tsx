@@ -53,6 +53,7 @@ import { StaticMapBatches,STATIC_PICK_LAYER,staticBatchEnabled } from "./engine/
 import { PreparedAssets } from "./engine/preparedAssets";
 import { FloorBoundsIndex,NearestNavIndex } from "./engine/navigationIndex";
 import { RuntimeClock } from "./engine/runtimeClock";
+import { WorldManager } from "./engine/worldManager";
 import { disposeObjectTrees } from "./plugins/disposal";
 import { qualityProfile, QUALITY_LABEL, readRenderQuality, saveRenderQuality, slowManualFrames, textureAnisotropy, readNativeAA, alphaCoverageAllowed, aaDisplaySampling, hasNativeMsaa, knownNoMsaa, type RenderQuality } from "./plugins/quality";
 import { MapPackIndex } from "./plugins/mapPack";
@@ -427,7 +428,9 @@ interface RuntimeProps extends Props {
  * world is allowed, and its identity cannot reach persistent storage early. */
 export function OfficeScene(props: Props) {
   const [active,setActive]=useState<WorldSlot>(()=>({id:loadSavedMapId(),key:0}));
-  const activeRef=useRef(active);
+  const worldRef=useRef<WorldManager<WorldSlot>|null>(null);
+  if(!worldRef.current)worldRef.current=new WorldManager(active);
+  const world=worldRef.current;
   const [staging,setStaging]=useState<WorldSlot|null>(null);
   const [notice,setNotice]=useState<{text:string;failed:boolean}|null>(null);
   const [qualityMode,setQualityMode]=useState<RenderQuality>(readRenderQuality);
@@ -435,30 +438,23 @@ export function OfficeScene(props: Props) {
   function chooseQuality(mode:RenderQuality,reason?:string){
     setQualityMode(mode);saveRenderQuality(mode);setQualityNotice(reason??null);
   }
-  const seq=useRef(0),activeView=useRef<ViewMode|undefined>(undefined);
-  type Transition={slot:WorldSlot;session:AssetSession;timer?:number};
-  const transitionRef=useRef<Transition|null>(null);
+  const activeView=useRef<ViewMode|undefined>(undefined);
   function discard(reason?:string) {
-    const t=transitionRef.current;
-    transitionRef.current=null;
-    if(t){t.slot.prepared?.close();t.session.close();if(t.timer!==undefined)window.clearTimeout(t.timer);}
+    world.discard();
     setStaging(null);
     setNotice(reason?{text:"切换失败，保留当前地图："+reason,failed:true}:null);
   }
-  useEffect(()=>()=>{
-    const t=transitionRef.current;transitionRef.current=null;
-    t?.slot.prepared?.close();t?.session.close();if(t?.timer!==undefined)window.clearTimeout(t.timer);
-  },[]);
+  useEffect(()=>()=>world.discard(),[world]);
   async function requestMap(id:string) {
     discard();
-    if(id===activeRef.current.id)return;
+    if(id===world.active.id)return;
     const next=MAP_PLUGINS.find(m=>m.id===id);
     if(!next||!pluginRegistry.get(id)){discard("地图版本或依赖不兼容");return;}
     const session=new AssetSession(2);
     const preflightStart=performance.now();
     const prepared=new PreparedAssets<GLTF>();
-    const t:Transition={slot:{id,key:++seq.current,initialView:activeView.current,prepared,preflightBuildingParses:0,preflightObjectParses:0},session};
-    transitionRef.current=t;
+    const t=world.begin(key=>({slot:{id,key,initialView:activeView.current,prepared,preflightBuildingParses:0,preflightObjectParses:0},
+      release:()=>{try{prepared.close();}finally{session.close();}}}));
     setNotice({text:"正在检查 "+next.name+" · 当前地图保持可用",failed:false});
     const parse=(b:ArrayBuffer)=>new GLTFLoader().parseAsync(b,"");
     const dispose=(g:Awaited<ReturnType<typeof parse>>)=>disposeObjectTrees([g.scene]);
@@ -471,37 +467,33 @@ export function OfficeScene(props: Props) {
         const object=await session.acquire(item.asset,b=>{t.slot.preflightObjectParses=(t.slot.preflightObjectParses??0)+1;return parse(b);},{priority:50,dispose});
         prepared.add("object:"+item.id,object,dispose);
       }
-      if(transitionRef.current!==t||session.signal.aborted){prepared.close();session.close();return;}
+      if(!world.owns(t)||session.signal.aborted){prepared.close();session.close();return;}
       // Keep the canonical byte leases alive until the staging world
       // claims the exact already-validated parsed objects or cancels.
       t.slot.initialView=activeView.current;
       t.slot.preflightMs=performance.now()-preflightStart;
       setNotice({text:"正在打开 "+next.name+" · 当前地图保持可用",failed:false});
       setStaging(t.slot);
-      t.timer=window.setTimeout(()=>{if(transitionRef.current===t)discard("新场景首帧验证超时");},45_000);
+      world.armTimeout(t,45_000,()=>discard("新场景首帧验证超时"));
     }catch(err){
-      if(transitionRef.current===t)discard(err instanceof Error?err.message:String(err));
+      if(world.owns(t))discard(err instanceof Error?err.message:String(err));
       else {prepared.close();session.close();}
     }
   }
   function publish(slot:WorldSlot) {
-    const t=transitionRef.current;
-    if(!t||t.slot.key!==slot.key)return;
-    transitionRef.current=null;
-    if(t.timer!==undefined)window.clearTimeout(t.timer);
-    t.slot.prepared?.close();t.session.close();
-    activeRef.current=slot;
+    if(!world.commit(slot.key))return;
     // The next runtime is already mounted and rendered. React retains its
     // keyed instance when moving it into the active slot.
     saveMapId(slot.id);
     setActive(slot);setStaging(null);setNotice(null);
   }
   function fail(slot:WorldSlot,reason:string) {
-    if(transitionRef.current?.slot.key===slot.key){discard(reason);return;}
+    const kind=world.failureKind(slot.key);
+    if(kind==="staged"){discard(reason);return;}
     // A two-context GPU can lose the original context under pressure. Stop
     // staging immediately and let the active runtime's established retry
     // recover it; never persist the uncommitted map.
-    if(activeRef.current.key===slot.key&&transitionRef.current)discard("设备无法同时准备新场景；"+reason);
+    if(kind==="active-with-stage")discard("设备无法同时准备新场景；"+reason);
   }
   const slots=staging?[active,staging]:[active];
   return <div className="absolute inset-0 overflow-hidden">{slots.map(slot=>{
@@ -512,9 +504,9 @@ export function OfficeScene(props: Props) {
         worldId={slot.id} worldActive={isActive} worldHold={isActive&&!!staging} initialView={slot.initialView} preflightMs={slot.preflightMs} prepared={slot.prepared} preflightBuildingParses={slot.preflightBuildingParses} preflightObjectParses={slot.preflightObjectParses}
         mapNotice={isActive?notice:null} onMapRequest={requestMap}
         qualityMode={isActive?qualityMode:"auto"} qualityNotice={isActive?qualityNotice:null}
-        onQualityMode={mode=>{if(activeRef.current.key===slot.key)chooseQuality(mode);}}
-        onQualityGuard={reason=>{if(activeRef.current.key===slot.key)chooseQuality("auto",reason);}}
-        onViewChange={mode=>{if(activeRef.current.key===slot.key)activeView.current=mode;}}
+        onQualityMode={mode=>{if(world.active.key===slot.key)chooseQuality(mode);}}
+        onQualityGuard={reason=>{if(world.active.key===slot.key)chooseQuality("auto",reason);}}
+        onViewChange={mode=>{if(world.active.key===slot.key)activeView.current=mode;}}
         onWorldReady={()=>publish(slot)} onWorldFailure={reason=>fail(slot,reason)}/>
     </div>;
   })}</div>;
