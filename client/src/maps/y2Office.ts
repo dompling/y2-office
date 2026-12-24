@@ -218,8 +218,7 @@ export const y2OfficeMap: OfficeMapPlugin = {
     shadowExtent: 12,
     shadowFar: 48,
   },
-  // God view = the walkthrough's 双层剖面 camera: position
-  // (15.2, 10.4, 18.8) looking at (-0.2, 3.48, 0) — a low dollhouse
-  // angle that stacks both floors, not a steep top-down plan.
-  godView: { target: [-0.2, 0], targetY: 3.1, yaw: 0.687, elevation: 0.3, dist: 25 },
+  // Oblique dollhouse view, rather than the former near-horizontal
+  // section camera. The runtime fits the room's world bounds.
+  godView: { target: [-0.2, 0], targetY: 3.8, yaw: 0.687, elevation: 0.56, dist: 25 },
 };

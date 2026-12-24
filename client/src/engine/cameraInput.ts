@@ -1,13 +1,36 @@
-/** Camera-relative motion using the *displayed* heading, not a future target. */
+/** Camera-relative motion using the displayed heading, not a future target. */
 export function relativeMotion(yaw:number,right:number,forward:number) {
   const d=Math.max(1,Math.hypot(right,forward));
   return {x:(Math.sin(yaw)*forward-Math.cos(yaw)*right)/d,z:(Math.cos(yaw)*forward+Math.sin(yaw)*right)/d};
 }
-/** Follow behind only on straight forward third-person runs. Rotating toward
- * side/backward motion feeds back into the next frame and makes a held key
- * steer the camera in a circle. FPS should never turn itself while moving. */
-export function shouldFollowRun(mode:string,running:boolean,right:number,forward:number,dragging:boolean) {
-  return mode==="boss"&&running&&!dragging&&forward>0&&Math.abs(right)<.05;
+/** Third-person shoulder rig: only explicit horizontal input rotates the
+ * camera. Neither movement direction nor pitch/zoom gestures steer it. */
+export const THIRD_PERSON={pitch:.34,distance:4.15,shoulder:.38,lookHeight:1.05,fov:65} as const;
+export function thirdPersonBasis(yaw:number) {
+  const ce=Math.cos(THIRD_PERSON.pitch);
+  return {back:[-Math.sin(yaw)*ce,Math.sin(THIRD_PERSON.pitch),-Math.cos(yaw)*ce] as const,
+    right:[-Math.cos(yaw),0,Math.sin(yaw)] as const};
+}
+export const GOD_ELEVATION={min:.48,max:1.17} as const;
+export function godElevation(value:number) {
+  return Math.min(GOD_ELEVATION.max,Math.max(GOD_ELEVATION.min,value));
+}
+/** Fit a world-space box, including height, to both perspective axes.
+ * Coordinates are in metres; positive back values shorten corner depth. */
+export function godFitDistance(
+  bounds:{x0:number;x1:number;y0:number;y1:number;z0:number;z1:number},
+  target:readonly [number,number,number],yaw:number,elevation:number,fov:number,aspect:number,margin=1.10
+) {
+  const ce=Math.cos(elevation),se=Math.sin(elevation),sy=Math.sin(yaw),cy=Math.cos(yaw);
+  const tanY=Math.tan(fov*Math.PI/360),tanX=tanY*Math.max(.1,aspect);
+  let distance=0;
+  for(const x of [bounds.x0,bounds.x1])for(const y of [bounds.y0,bounds.y1])for(const z of [bounds.z0,bounds.z1]){
+    const dx=x-target[0],dy=y-target[1],dz=z-target[2];
+    const back=dx*sy*ce+dy*se+dz*cy*ce;
+    const right=dx*cy-dz*sy,up=-dx*sy*se+dy*ce-dz*cy*se;
+    distance=Math.max(distance,back+margin*Math.max(Math.abs(right)/tanX,Math.abs(up)/tanY));
+  }
+  return Math.max(6,distance);
 }
 /** Contract a blocked orbit immediately; smooth expansion only. */
 export function collisionDistance(current:number,safe:number,dt:number) {
@@ -20,5 +43,5 @@ export function isTap(button:number,modified:boolean,moved:boolean,distance:numb
 }
 export function viewFov(aspect:number,mode:string,zoom:number) {
   const base=aspect<.7?72:aspect<1?66:60;
-  return mode==="fps"?Math.min(85,Math.max(35,base/zoom)):base;
+  return mode==="fps"?Math.min(85,Math.max(35,base/zoom)):mode==="boss"?THIRD_PERSON.fov:base;
 }

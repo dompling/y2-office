@@ -28,7 +28,7 @@
 // never replayed on open. Tapping a person greets first (turn, wave,
 // a line); tapping again opens their drawer. Everyone's spot is
 // saved in this browser, so reopening finds people where they were.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { clone as cloneSkeleton } from "three/addons/utils/SkeletonUtils.js";
@@ -51,7 +51,7 @@ import { AssetSession, assetCacheStats, type AssetStatus, type AssetLease } from
 import { disposeObjectTrees } from "./plugins/disposal";
 import { qualityProfile, QUALITY_LABEL, readRenderQuality, saveRenderQuality, slowManualFrames, textureAnisotropy, type RenderQuality } from "./plugins/quality";
 import { MapPackIndex } from "./plugins/mapPack";
-import { relativeMotion, shouldFollowRun, collisionDistance, isTap, viewFov } from "./engine/cameraInput";
+import { relativeMotion, THIRD_PERSON, thirdPersonBasis, godElevation, godFitDistance, collisionDistance, isTap, viewFov } from "./engine/cameraInput";
 import { mountSceneObject, type MountedSceneObject } from "./plugins/sceneObjectsRuntime";
 
 const FIELDS = actionFields<typeof Actions>();
@@ -346,7 +346,7 @@ export interface SavedSceneState {
   viewVersion?: number;
   controlledId?: number;
   cam?: { yaw: number; el: number; dist: number; pitch?: number };
-  god?: { x: number; y: number; z: number; yaw: number; el: number; dist: number };
+  god?: { x: number; y: number; z: number; yaw: number; el: number; dist: number; autoFit?: boolean; focus?: FloorFocus };
 }
 export function sceneStateKey(mapId: string) {
   return `y2-office-positions-v3-${mapId}`;
@@ -534,6 +534,17 @@ function OfficeSceneRuntime(props: RuntimeProps) {
   const [mapMenuOpen,setMapMenuOpen]=useState(false);
   const [qualityMenuOpen,setQualityMenuOpen]=useState(false);
   const [qualityInfo,setQualityInfo]=useState("");
+  const [hudPanel,setHudPanel]=useState<"info"|"help"|null>(null);
+  const hudId=useId();
+  const infoButton=useRef<HTMLButtonElement>(null),helpButton=useRef<HTMLButtonElement>(null);
+  function toggleHud(panel:"info"|"help") {
+    setMapMenuOpen(false);setQualityMenuOpen(false);
+    setHudPanel(open=>open===panel?null:panel);
+  }
+  function closeHud(refocus=false){
+    if(refocus){const button=hudPanel==="info"?infoButton.current:hudPanel==="help"?helpButton.current:null;button?.focus({preventScroll:true});}
+    setHudPanel(null);setMapMenuOpen(false);setQualityMenuOpen(false);
+  }
   const mapSwitchNotice=props.mapNotice;
 
   // Camera mode: resume last time's view for this map; third-person
@@ -550,7 +561,10 @@ function OfficeSceneRuntime(props: RuntimeProps) {
   const viewModeRef = useRef(viewMode);
   viewModeRef.current = viewMode;
   useEffect(()=>{if(props.worldActive)propsRef.current.onViewChange(viewMode);},[viewMode,props.worldActive]);
-  const [floorFocus, setFloorFocus] = useState<FloorFocus>("all");
+  const [floorFocus,setFloorFocus]=useState<FloorFocus>(()=>{
+    const saved=loadSavedSceneState(mapId);
+    return map.floors>1&&(saved.viewVersion??0)>=3&&(saved.god?.focus==="0"||saved.god?.focus==="1")?saved.god.focus:"all";
+  });
   const floorFocusRef = useRef(floorFocus);
   floorFocusRef.current = floorFocus;
   // Controlled person free-roaming (nobody driving) vs under the hand.
@@ -2071,9 +2085,11 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         for (const o of godHidden) o.visible = !god;
         floorGroups.forEach((group, floor) => {
           if (!group) return;
-          group.visible = !(god && floorFocusRef.current === "0" && floor > 0);
+          group.visible = !god||floorFocusRef.current==="all"||Number(floorFocusRef.current)===floor;
         });
         ringGroup.visible = god;
+        for(const o of floorSpecific) o.visible=!god||floorFocusRef.current==="all"||Number(floorFocusRef.current)===o.userData.mapFloor;
+        for(const object of mountedObjects)object.root.visible=!god||floorFocusRef.current==="all"||Number(floorFocusRef.current)===object.root.userData.mapFloor;
         skyGroup.visible = !god;
         // No global clip plane: it used to clip actors and the portal,
         // bookshelf, lobby prints and elevator when near the front wall.
@@ -2089,6 +2105,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         renderer.shadowMap.needsUpdate = true;
       }
 
+      const floorSpecific:THREE.Object3D[]=[];
       const ringGroup = new THREE.Group();
       scene.add(ringGroup);
       for (const zone of mapPlugin.zones) {
@@ -2106,6 +2123,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         ring.rotation.x = -PI / 2;
         ring.position.set(zone.point[0], zone.floor * FH + 0.03, zone.point[1]);
         ring.userData.ownerId = `spot:${zone.id}`;
+        ring.userData.mapFloor=zone.floor;floorSpecific.push(ring);
         ringGroup.add(ring);
         targets.push(ring);
       }
@@ -2120,6 +2138,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         box.scale.set(spot.w, spot.h, spot.d);
         box.position.set(spot.x, spot.floor * FH + spot.y, spot.z);
         box.userData.ownerId = spot.id;
+        box.userData.mapFloor=spot.floor;floorSpecific.push(box);
         scene.add(box);
         targets.push(box);
       }
@@ -2133,7 +2152,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             const id=mapPlugin.id+"/"+(def.kind==="model"?def.id:def.kind);
             if(!pluginRegistry.get(id))throw new Error("场景物件插件未注册 "+id);
             const instance=await mountSceneObject(def,{scene,floorHeight:FH,targets,art,assets:assetSession,box:BOX,cylinder:CYL});
-            if(!disposed)mountedObjects.push(instance);
+            if(!disposed){instance.root.userData.mapFloor=def.floor;mountedObjects.push(instance);applyVisibility();}
             else instance.unmount();
           }catch(err){
             if(!disposed)assetErrors.push(err instanceof Error?err.message:String(err));
@@ -2370,17 +2389,18 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       // saving merges instead of replacing (a rebuild with a partial
       // roster used to erase everyone else's saved spot).
       const savedScene = loadSavedSceneState(mapPlugin.id);
+      const savedGod = (savedScene.viewVersion ?? 0) >= 3 ? savedScene.god : undefined;
       const camState = {
         camYaw: savedScene.cam?.yaw ?? 0,
         camEl: savedScene.cam?.el ?? 0.42,
         camDist: savedScene.cam?.dist ?? 4.4,
         fpsPitch: savedScene.cam?.pitch ?? 0,
-        godX: savedScene.god?.x ?? mapPlugin.godView.target[0],
-        godY: savedScene.god?.y ?? (mapPlugin.godView.targetY ?? 0),
-        godZ: savedScene.god?.z ?? mapPlugin.godView.target[1],
-        godYaw: savedScene.god?.yaw ?? mapPlugin.godView.yaw,
-        godEl: savedScene.god?.el ?? mapPlugin.godView.elevation,
-        godDist: savedScene.god?.dist ?? 0,
+        godX: savedGod?.x ?? mapPlugin.godView.target[0],
+        godY: savedGod?.y ?? (mapPlugin.godView.targetY ?? 0),
+        godZ: savedGod?.z ?? mapPlugin.godView.target[1],
+        godYaw: savedGod?.yaw ?? mapPlugin.godView.yaw,
+        godEl: savedGod?.el ?? mapPlugin.godView.elevation,
+        godDist: savedGod?.dist ?? 0,
       };
       function savePositions() {
         if(!propsRef.current.worldActive)return;
@@ -2405,7 +2425,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             at: Date.now(),
             people,
             viewMode: viewModeRef.current,
-            viewVersion: 2,
+            viewVersion: 3,
             controlledId: controlledIdRef.current,
             cam: {
               yaw: camState.camYaw,
@@ -2420,6 +2440,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
               yaw: camState.godYaw,
               el: camState.godEl,
               dist: camState.godDist,
+              autoFit: godAutoFit,
+              focus: floorFocusRef.current,
             },
           };
           window.localStorage.setItem(sceneStateKey(mapPlugin.id), JSON.stringify(state));
@@ -3139,25 +3161,24 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       }
 
       // ---------------------------------------------------------- camera + input
-      // Third-person view: orbit camera behind the selected person;
-      // drag rotates, wheel/pinch zooms, WASD/joystick move them
-      // camera-relative. Camera state resumes from last time.
+      // Fixed-angle third-person shoulder rig. Horizontal look and
+      // movement are independent; only collision can shorten the rig.
       let camYaw = savedScene.cam ? camState.camYaw : controlledActor().heading;
       let camEl =
         viewModeRef.current === "fps"
           ? clamp(camState.fpsPitch, -0.95, 0.95)
-          : clamp(camState.camEl, 0.1, 1.2);
-      let camDist = clamp(camState.camDist, 2.3, 7.5);
+          : THIRD_PERSON.pitch;
+      let camDist: number = THIRD_PERSON.distance;
       let fpsZoom=1;
       let camYawT = camYaw;
       let camElT = camEl;
-      let camDistT = camDist;
-      const camLookSmooth = new THREE.Vector3();
+      const camDistT = THIRD_PERSON.distance;
       // God view: dollhouse orbit around a floor target.
       const godTarget = new THREE.Vector3(camState.godX, camState.godY, camState.godZ);
       let godYaw = camState.godYaw;
-      let godEl = clamp(camState.godEl, 0.2, 1.52);
-      let godDist = camState.godDist > 0 ? clamp(camState.godDist, 6, 48) : 21;
+      let godEl = godElevation(camState.godEl);
+      let godDist = camState.godDist > 0 ? clamp(camState.godDist, 6, 110) : 21;
+      let godAutoFit = savedGod?.autoFit ?? true;
       let godAnim: {
         t: number;
         sec: number;
@@ -3175,70 +3196,59 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       const curLook = new THREE.Vector3();
       const held = new Set<string>();
 
-      function fitGodDist() {
-        const w = Math.max(1, wrap?.clientWidth ?? 1);
-        const h = Math.max(1, wrap?.clientHeight ?? 1);
-        const aspect = w / h;
-        // Per-map landscape framing distance (Y2 section 25m, island
-        // overview 21.5m); portrait pulls back so the width still
-        // fits — the island used to crop badly on phones.
-        const base = mapPlugin.godView.dist ?? 21;
-        return base * clamp(1.55 / Math.max(0.4, aspect), 1, 1.85);
+      function godBounds() {
+        const focus=floorFocusRef.current;
+        const single=focus!=="all"&&mapPlugin.floors>1;
+        return {...bnd,y0:single?Number(focus)*FH:0,
+          y1:single?(Number(focus)+1)*FH:mapPlugin.floors*FH};
       }
-      function bossCamPose(dt: number): { pos: THREE.Vector3; look: THREE.Vector3 } {
-        const me = controlledActor();
-        const p = me.root.position;
-        // Damp yaw/elevation toward the input targets so drag
-        // rotation is smooth instead of snapping per pointer event.
-        const kYaw = 1 - Math.exp(-16 * dt);
-        camYaw = swingTo(camYaw, camYawT, kYaw);
-        camEl += (camElT - camEl) * (1 - Math.exp(-14 * dt));
-        const lookTarget = new THREE.Vector3(p.x, p.y + 1.05, p.z);
-        if (camLookSmooth.lengthSq() === 0) camLookSmooth.copy(lookTarget);
-        camLookSmooth.lerp(lookTarget, 1 - Math.exp(-18 * dt));
-        const look = camLookSmooth.clone();
-        // Camera collision: sample the whole segment from the person
-        // outward and stop before the first wall/furniture hit (the
-        // old endpoint-only check let the camera clip through walls
-        // between the person and a free endpoint). Samples above
-        // furniture height or outside the map don't block.
-        const floor = clamp(Math.round(p.y/FH),0,mapPlugin.floors-1);
-        const dirX = -Math.sin(camYaw) * Math.cos(camEl);
-        const dirZ = -Math.cos(camYaw) * Math.cos(camEl);
-        const dirY = Math.sin(camEl);
-        let want = camDistT;
-        for (let d = 0.28; d <= camDistT; d += 0.14) {
-          const x = p.x + dirX * d;
-          const z = p.z + dirZ * d;
-          const y = p.y + 1.05 + dirY * d;
-          const inside =
-            x > bnd.x0 + 0.12 && x < bnd.x1 - 0.12 && z > bnd.z0 + 0.12 && z < bnd.z1 - 0.12;
-          if (!inside) {
-            // Outdoor maps: camera may leave the bounds over the sea.
-            if (!mapPlugin.walkArea) {
-              want = Math.max(0.14, d - 0.14);
-              break;
-            }
-            continue;
+      function godOverviewTarget() {
+        const bounds=godBounds();
+        return new THREE.Vector3((bounds.x0+bounds.x1)/2,(bounds.y0+bounds.y1)/2,(bounds.z0+bounds.z1)/2);
+      }
+      function fitGodDist(target=godTarget,yaw=godYaw,elevation=godEl) {
+        const aspect=Math.max(1,wrap?.clientWidth??1)/Math.max(1,wrap?.clientHeight??1);
+        return godFitDistance(godBounds(),[target.x,target.y,target.z],yaw,elevation,viewFov(aspect,"god",1),aspect);
+      }
+      function bossCamPose(dt: number): {pos:THREE.Vector3;look:THREE.Vector3} {
+        const me=controlledActor(),p=me.root.position;
+        const kYaw=1-Math.exp(-16*dt);
+        camYaw=swingTo(camYaw,camYawT,kYaw);
+        if(control.active&&!dialogueMemberId&&(control.moving||pointers.size>0))me.heading=swingTo(me.heading,camYaw,kYaw);
+        camEl=THIRD_PERSON.pitch;
+        const basis=thirdPersonBasis(camYaw);
+        const dir=new THREE.Vector3(...basis.back);
+        const right=new THREE.Vector3(...basis.right);
+        const floor=clamp(Math.round(p.y/FH),0,mapPlugin.floors-1);
+        const look=new THREE.Vector3(p.x,p.y+THIRD_PERSON.lookHeight,p.z);
+        // Offset the whole rig, not just the eye. This keeps its pitch
+        // invariant even along a wall; retract the shoulder if blocked.
+        let shoulder:number=THIRD_PERSON.shoulder;
+        if(!free(floor,p.x+right.x*shoulder,p.z+right.z*shoulder,.14,[[p.x,p.z]]))shoulder=0;
+        look.addScaledVector(right,shoulder);
+        let want:number=camDistT;
+        for(let d=.28;d<=camDistT+.001;d+=.14){
+          const x=look.x+dir.x*d,z=look.z+dir.z*d,y=look.y+dir.y*d;
+          const inside=x>bnd.x0+.12&&x<bnd.x1-.12&&z>bnd.z0+.12&&z<bnd.z1-.12;
+          if(!inside){
+            if(mapPlugin.walkArea)continue;
+            want=Math.max(.14,d-.14);break;
           }
-          if (y > p.y + 1.9) continue;
-          if (!free(floor, x, z, 0.14, [[p.x, p.z]])) {
-            want = Math.max(0.14, d - 0.14);
-            break;
-          }
+          if(y>p.y+1.9)continue;
+          if(!free(floor,x,z,.14,[[p.x,p.z]])){want=Math.max(.14,d-.14);break;}
         }
-        camDist = collisionDistance(camDist,want,dt);
-        const dist = camDist;
-        const pos = new THREE.Vector3(
-          p.x + dirX * dist,
-          p.y + 1.05 + dirY * dist,
-          p.z + dirZ * dist,
-        );
-        pos.y = clamp(pos.y, p.y + 0.45, p.y + 3.35);
-        camState.camYaw = camYawT;
-        camState.camEl = camElT;
-        camState.camDist = camDistT;
-        return { pos, look };
+        camDist=collisionDistance(camDist,want,dt);
+        const pos=look.clone().addScaledVector(dir,camDist);
+        camState.camYaw=camYawT;
+        camState.camEl=THIRD_PERSON.pitch;
+        camState.camDist=camDistT;
+        canvas.dataset.thirdPersonPitch=String(THIRD_PERSON.pitch);
+        canvas.dataset.thirdPersonDistance=camDist.toFixed(4);
+        canvas.dataset.thirdPersonAvailableDistance=want.toFixed(4);
+        canvas.dataset.thirdPersonDesiredDistance=String(camDistT);
+        canvas.dataset.thirdPersonShoulder=String(shoulder);
+        canvas.dataset.cameraYaw=camYaw.toFixed(4);
+        return {pos,look};
       }
       // FPS: camera at the controlled person's eyes, their model
       // hidden (不要安静正面）; drag looks around, heading follows.
@@ -3262,17 +3272,20 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         );
         camState.camYaw = camYawT;
         camState.fpsPitch = fpsPitch;
-        camLookSmooth.copy(look);
         return { pos: eye, look };
       }
       function godCamPose(): { pos: THREE.Vector3; look: THREE.Vector3 } {
         const ce = Math.cos(godEl);
-        const pos = new THREE.Vector3(
-          godTarget.x + Math.sin(godYaw) * ce * godDist,
-          godTarget.y + Math.sin(godEl) * godDist,
-          godTarget.z + Math.cos(godYaw) * ce * godDist,
+        const look=godTarget.clone();
+        const pos=new THREE.Vector3(
+          look.x+Math.sin(godYaw)*ce*godDist,
+          look.y+Math.sin(godEl)*godDist,
+          look.z+Math.cos(godYaw)*ce*godDist,
         );
-        const look = new THREE.Vector3(godTarget.x, godTarget.y + 0.35, godTarget.z);
+        canvas.dataset.godElevation=godEl.toFixed(4);
+        canvas.dataset.godDistance=godDist.toFixed(4);
+        canvas.dataset.cameraYaw=godYaw.toFixed(4);
+        canvas.dataset.godFocus=floorFocusRef.current;
         camState.godX = godTarget.x;
         camState.godY = godTarget.y;
         camState.godZ = godTarget.z;
@@ -3288,13 +3301,14 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             : viewModeRef.current === "boss"
               ? bossCamPose(dt)
               : godCamPose();
-        if (blend) {
+        if (blend && viewModeRef.current!=="boss") {
           const t = clamp((performance.now() - blend.t0) / 850, 0, 1);
           const k = t * t * (3 - 2 * t);
           cam.position.lerpVectors(blend.fromPos, pose.pos, k);
           curLook.lerpVectors(blend.fromLook, pose.look, k);
           if (t >= 1) blend = null;
         } else {
+          blend=null;
           cam.position.copy(pose.pos);
           curLook.copy(pose.look);
         }
@@ -3315,12 +3329,12 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           if (mode === "fps") {
             fpsPitch = camElT = clamp(camState.fpsPitch, -0.95, 0.95);
           } else {
-            camEl = camElT = clamp(Math.max(camElT, 0.38), 0.1, 1.2);
+            camEl = camElT = THIRD_PERSON.pitch;
           }
           camDist = camDistT;
-          camLookSmooth.set(0, 0, 0);
         } else {
           releaseControl();
+          if(godAutoFit)overview(true);
         }
         applyVisibility();
         savePositions();
@@ -3342,22 +3356,19 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         if (viewModeRef.current === "fps") {
           fpsPitch = camElT = 0;
         } else {
-          camEl = camElT = clamp(Math.max(camElT, 0.38), 0.1, 1.2);
+          camEl = camElT = THIRD_PERSON.pitch;
         }
         camDist = camDistT;
-        camLookSmooth.set(0, 0, 0);
         a.graceUntil = 0;
         triggerReaction(a);
         savePositions();
       }
-      function overview(instant = false) {
-        const toT = new THREE.Vector3(
-          mapPlugin.godView.target[0],
-          mapPlugin.godView.targetY ?? 0,
-          mapPlugin.godView.target[1],
-        );
-        animateGod(toT, mapPlugin.godView.yaw, mapPlugin.godView.elevation, fitGodDist(), instant);
-        uiRef.current.setZoneName(mapPlugin.floors > 1 ? "全屋" : "全岛");
+      function overview(instant=false) {
+        const toT=godOverviewTarget(),yaw=mapPlugin.godView.yaw;
+        const elevation=godElevation(mapPlugin.floors>1&&floorFocusRef.current!=="all"?.72:mapPlugin.godView.elevation);
+        godAutoFit=true;
+        animateGod(toT,yaw,elevation,fitGodDist(toT,yaw,elevation),instant);
+        uiRef.current.setZoneName(mapPlugin.floors>1?(floorFocusRef.current==="all"?"全屋":floorFocusRef.current==="0"?"一楼":"二楼"):mapPlugin.name);
       }
       function animateGod(
         toT: THREE.Vector3,
@@ -3366,6 +3377,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         toDist: number,
         instant = false,
       ) {
+        toEl=godElevation(toEl);
+        toDist=clamp(toDist,6,110);
         if (instant || reduced) {
           godTarget.copy(toT);
           godYaw = toYaw;
@@ -3393,25 +3406,24 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const yaw = Math.atan2(-(zone.look[0] - zone.point[0]), -(zone.look[1] - zone.point[1]));
         const aspect =
           Math.max(1, wrap?.clientWidth ?? 1) / Math.max(1, wrap?.clientHeight ?? 1);
+        if(mapPlugin.floors>1)uiRef.current.setFloorFocus(zone.floor===0?"0":"1");
+        godAutoFit=false;
         animateGod(
-          new THREE.Vector3(zone.point[0], zone.floor * FH, zone.point[1]),
+          new THREE.Vector3(zone.point[0], zone.floor * FH+1.1, zone.point[1]),
           yaw,
           0.78,
           11 * clamp(1.3 / Math.max(0.4, aspect), 1, 1.7),
         );
-        if (mapPlugin.floors > 1)
-          uiRef.current.setFloorFocus(zone.floor === 0 ? "0" : "all");
         uiRef.current.setZoneName(zone.name);
       }
       function zoomBy(factor: number) {
         if (flagsRef.current.paused || !(factor > 0)) return;
         if(viewModeRef.current==="fps"){
           fpsZoom=clamp(fpsZoom*factor,.82,1.75);
-        } else if (viewModeRef.current !== "god") {
-          camDistT = clamp(camDistT / factor, 2.3, 7.5);
-        } else {
-          godAnim = null;
-          godDist = clamp(godDist / factor, 6, 48);
+        } else if(viewModeRef.current==="god") {
+          godAutoFit=false;
+          godAnim=null;
+          godDist=clamp(godDist/factor,6,110);
         }
       }
 
@@ -3553,13 +3565,11 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         if (tap && !tap.moved) return;
         if (viewModeRef.current !== "god") {
           camYawT -= dx * 0.0052;
-          camElT =
-            viewModeRef.current === "fps"
-              ? clamp(camElT - dy * 0.0038, -0.95, 0.95)
-              : clamp(camElT + dy * 0.0038, 0.1, 1.2);
+          if(viewModeRef.current==="fps")camElT=clamp(camElT-dy*.0038,-.95,.95);
         } else if (lookDrag) {
           orbitBy(dx, dy);
         } else {
+          godAutoFit=false;
           godAnim = null;
           const hPx = Math.max(1, wrap?.clientHeight ?? 1);
           const s = (2 * Math.tan((cam.fov * PI) / 360) * godDist) / hPx;
@@ -3577,15 +3587,13 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       function orbitBy(dx: number, dy: number) {
         if (viewModeRef.current !== "god") {
           camYawT -= dx * 0.0052;
-          camElT =
-            viewModeRef.current === "fps"
-              ? clamp(camElT - dy * 0.0038, -0.95, 0.95)
-              : clamp(camElT + dy * 0.0038, 0.1, 1.2);
+          if(viewModeRef.current==="fps")camElT=clamp(camElT-dy*.0038,-.95,.95);
           return;
         }
-        godAnim = null;
-        godYaw -= dx * 0.0052;
-        godEl = clamp(godEl + dy * 0.0038, 0.32, 1.52);
+        godAnim=null;
+        godYaw-=dx*.0052;
+        godEl=godElevation(godEl+dy*.0038);
+        if(godAutoFit)godDist=fitGodDist();
       }
       const endPointer = (e: PointerEvent, pick: boolean) => {
         const wasTap =
@@ -3633,6 +3641,9 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           if (e.code === "Escape") uiRef.current.closeDialogue();
           return;
         }
+        // Native keyboard activation of HUD buttons must not trigger a jump
+        // or steal the Space/Enter default from an accessible disclosure.
+        if(t?.closest("button,a,[role='button']")&&["Space","Enter","ArrowUp","ArrowDown","ArrowLeft","ArrowRight"].includes(e.code))return;
         if (flagsRef.current.paused) return;
         if (e.code === "Escape") {
           if (dialogueRef.current) uiRef.current.closeDialogue();
@@ -3691,8 +3702,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           return;
         }
         if (e.code === "KeyT" && viewModeRef.current === "god") {
-          const top = godEl > 1.38;
-          animateGod(godTarget.clone(), godYaw, top ? mapPlugin.godView.elevation : 1.52, top ? godDist : Math.max(godDist, fitGodDist()));
+          const el=godEl>1.0?godElevation(mapPlugin.godView.elevation):1.12;
+          animateGod(godTarget.clone(),godYaw,el,godAutoFit?fitGodDist(godTarget,godYaw,el):godDist);
           return;
         }
         if (e.code === "Equal" || e.code === "NumpadAdd") {
@@ -3803,12 +3814,9 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           }
         }
         me.phase += speed * dt * 7.4;
-        me.heading = swingTo(me.heading, Math.atan2(mx, mz), Math.min(1, dt * 10));
-        // Camera eases behind them while running, unless the owner
-        // is actively dragging it around.
-        if (shouldFollowRun(viewModeRef.current,run,ix,iz,pointers.size>0)) {
-          camYawT = swingTo(camYawT, me.heading, Math.min(1, dt * 1.6));
-        }
+        // Strafing/backpedalling should not turn the shoulder rig.
+        // The character faces the viewed direction in manual third person.
+        me.heading=swingTo(me.heading,viewModeRef.current==="boss"?camYaw:Math.atan2(mx,mz),Math.min(1,dt*10));
       }
 
       // Encounter prompt + greeting when you walk up to someone.
@@ -3856,8 +3864,10 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           return;
         }
         if (viewModeRef.current !== "god" || flagsRef.current.paused) return;
-        if (held.has("KeyQ")) godYaw += dt * 1.5;
-        if (held.has("KeyE")) godYaw -= dt * 1.5;
+        if(held.has("KeyQ")||held.has("KeyE")){
+          godYaw+=(held.has("KeyQ")?dt*1.5:0)-(held.has("KeyE")?dt*1.5:0);
+          if(godAutoFit)godDist=fitGodDist();
+        }
         const x =
           (held.has("KeyD") || held.has("ArrowRight") ? 1 : 0) -
           (held.has("KeyA") || held.has("ArrowLeft") ? 1 : 0);
@@ -3866,6 +3876,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           (held.has("KeyW") || held.has("ArrowUp") ? 1 : 0);
         const d = Math.hypot(x, z);
         if (d > 0.05) {
+          godAutoFit=false;
           const speed = (godDist * 0.55 * dt) / Math.max(1, d);
           const rx = Math.cos(godYaw);
           const rz = -Math.sin(godYaw);
@@ -3883,6 +3894,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         cam.aspect = w / h;
         cam.fov = viewFov(w/h,viewModeRef.current,fpsZoom);
         cam.updateProjectionMatrix();
+        if(godAutoFit)godDist=fitGodDist();
         profile=makeProfile(w,h);
         basePixelRatio=profile.ratio;
         pixelRatio=Math.max(profile.minRatio,Math.min(pixelRatio,basePixelRatio));
@@ -3892,7 +3904,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       const ro = new ResizeObserver(resize);
       ro.observe(wrap);
       resize();
-      if (!savedScene.god) godDist = fitGodDist();
+      if(godAutoFit)overview(true);
       applyVisibility();
       for (const a of actors) stepActor(a, 0);
       applyCamera();
@@ -3900,7 +3912,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       sceneApiRef.current = {
         setMode,
         switchPerson,
-        setFloorFocus: () => applyVisibility(),
+        setFloorFocus: () => {applyVisibility();if(viewModeRef.current==="god")overview(true);},
         overview: () => overview(),
         openDialogue: (memberId) => {
           dialogueMemberId = memberId;
@@ -3949,7 +3961,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             viewModeRef.current !== "god" &&
             Math.abs(pos.y - controlledActor().root.position.y) > 2;
           const visible =
-            !otherFloor &&
+            !otherFloor && a.root.visible &&
             v3.z > -1 &&
             v3.z < 1 &&
             Math.abs(v3.x) < 0.98 &&
@@ -4086,7 +4098,9 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         // never see their front; everyone else stays visible.
         for (const a of actors) {
           const hide =
-            viewModeRef.current === "fps" && a.person.id === controlledIdRef.current;
+            (viewModeRef.current==="fps"&&a.person.id===controlledIdRef.current)||
+            (viewModeRef.current==="god"&&floorFocusRef.current!=="all"&&
+              clamp(Math.round(a.root.position.y/FH),0,mapPlugin.floors-1)!==Number(floorFocusRef.current));
           a.root.visible = !hide;
           if (a.model) a.model.visible = !hide;
         }
@@ -4191,6 +4205,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
   const dialogueMember = people.find((p) => p.id === dialogue?.memberId) ?? null;
   const safeBottom =
     "max(var(--bottom-padding, 0px), var(--twsa-safe-area-inset-bottom, 0px))";
+  const safeTop="max(var(--top-padding, 0px), var(--twsa-safe-area-inset-top, env(safe-area-inset-top, 0px)))";
 
   const joystickHandlers = {
     onPointerDown: (e: React.PointerEvent<HTMLDivElement>) => {
@@ -4280,27 +4295,28 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         );
       })}
 
-      {/* Top-left: where you are + whether the boss is free-roaming. */}
-      <div className="absolute left-3 top-14 z-10 flex flex-col items-start gap-1.5">
-        <span className="rounded-full bg-[#16382e]/85 px-3 py-1.5 text-xs font-bold text-[#ffefd5] shadow-lg backdrop-blur-md">
-          {map.name}
-          {getMapFallbackReason() && <span className="block text-[10px]">地图不兼容，已返回默认地图</span>}
-          {viewMode === "god" && zoneName ? ` · ${zoneName}` : ""}
-        </span>
-        {viewMode !== "god" && canControlBoss && (
-          <span
-            role="status"
-            className="rounded-full bg-black/35 px-2.5 py-1 text-[11px] font-medium text-white/95 backdrop-blur-md"
-          >
-            {controlledAuto
-              ? `${controlledPerson?.name ?? "安静"}自由活动巡逻中 · WASD / 摇杆接管 · 空格跳`
-              : `你正在控制${controlledPerson?.name ?? "安静"} · 松手一会儿自己活动`}
-          </span>
-        )}
-      </div>
-
-      {/* Top-right: camera mode, map plugin switcher, god-view extras. */}
-      <div className="absolute right-3 top-14 z-10 flex flex-col items-end gap-1.5">
+      {/* A single responsive HUD: short native disclosure buttons by default,
+          with descriptions below the toolbar. Never overlap a long status line
+          with view/map/quality controls on narrow screens. */}
+      <div className="pointer-events-none absolute inset-x-3 z-10 flex max-h-[75dvh] flex-col gap-1.5"
+        style={{top:`calc(56px + ${safeTop})`}}
+        onPointerDown={e=>e.stopPropagation()}
+        onKeyDown={e=>{if(e.key==="Escape"&&(hudPanel||mapMenuOpen||qualityMenuOpen)){e.stopPropagation();closeHud(true);}}}>
+        <div className="flex flex-wrap items-start justify-between gap-1.5" data-testid="scene-hud-toolbar">
+          <div className="pointer-events-auto flex max-w-full flex-wrap items-center gap-1.5">
+            <button ref={infoButton} type="button" aria-label="地图信息 · 展开或收起" aria-expanded={hudPanel==="info"}
+              aria-controls={hudId+"-info"} onClick={()=>toggleHud("info")}
+              className="rounded-full border border-white/25 bg-[#16382e]/90 px-3 py-2 text-xs font-bold text-[#ffefd5] shadow-lg backdrop-blur-md focus-visible:ring-2 focus-visible:ring-[#e9c46a]">
+              {map.name}{getMapFallbackReason()?" ⚠":""} <span aria-hidden="true">{hudPanel==="info"?"▴":"▾"}</span>
+            </button>
+            <button ref={helpButton} type="button" aria-label="操作与状态 · 展开或收起" aria-expanded={hudPanel==="help"}
+              aria-controls={hudId+"-help"} onClick={()=>toggleHud("help")}
+              className="rounded-full border border-white/25 bg-[#16382e]/90 px-3 py-2 text-xs font-bold text-[#ffefd5] shadow-lg backdrop-blur-md focus-visible:ring-2 focus-visible:ring-[#e9c46a]">
+              {viewMode!=="god"&&canControlBoss?(controlledAuto?"巡逻":"控制中"):"操作"} <span aria-hidden="true">{hudPanel==="help"?"▴":"▾"}</span>
+            </button>
+          </div>
+          {/* Camera, map and quality navigation always remain available. */}
+          <div className="pointer-events-auto ml-auto flex max-w-full flex-col items-end gap-1.5">
         <div
           className="flex overflow-hidden rounded-full border border-white/25 bg-[#16382e]/90 shadow-lg backdrop-blur-md"
           role="group"
@@ -4342,7 +4358,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             上帝视角
           </button>
         </div>
-        <div className="flex gap-1.5">
+        <div className="flex max-w-full flex-wrap justify-end gap-1.5">
           {viewMode === "god" && map.floors > 1 && (
             <>
               <div
@@ -4367,7 +4383,6 @@ function OfficeSceneRuntime(props: RuntimeProps) {
                     }`}
                     onClick={() => {
                       switchFloorFocus(focus);
-                      if (focus === "all") sceneApiRef.current?.overview();
                     }}
                   >
                     {label}
@@ -4380,17 +4395,37 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             type="button"
             aria-label="切换地图插件"
             aria-expanded={mapMenuOpen}
+            aria-controls={hudId+"-maps"}
             className="rounded-full border border-white/25 bg-[#16382e]/85 px-3 py-1.5 text-xs font-bold text-[#fff5df] shadow-lg backdrop-blur-md transition-transform active:scale-95"
-            onClick={() => {setQualityMenuOpen(false);setMapMenuOpen((open) => !open);}}
+            onClick={() => {setHudPanel(null);setQualityMenuOpen(false);setMapMenuOpen((open) => !open);}}
           >
             地图
           </button>
-          <button type="button" aria-label="切换画质档位" aria-expanded={qualityMenuOpen}
+          <button type="button" aria-label="切换画质档位" aria-expanded={qualityMenuOpen} aria-controls={hudId+"-quality"}
             className="rounded-full border border-white/25 bg-[#16382e]/85 px-3 py-1.5 text-xs font-bold text-[#fff5df] shadow-lg backdrop-blur-md"
-            onClick={()=>{setMapMenuOpen(false);setQualityMenuOpen(open=>!open);}}>画质·{QUALITY_LABEL[props.qualityMode]}</button>
+            onClick={()=>{setHudPanel(null);setMapMenuOpen(false);setQualityMenuOpen(open=>!open);}}>画质·{QUALITY_LABEL[props.qualityMode]}</button>
         </div>
-        {props.qualityNotice&&<div role="status" className="max-w-64 rounded-xl bg-[#fffaf0]/95 px-3 py-2 text-[11px] text-[#213c34] shadow-lg">{props.qualityNotice}</div>}
-        {qualityMenuOpen&&<div className="pop-in w-64 rounded-2xl bg-[#fffaf0]/97 p-3 shadow-2xl ring-1 ring-black/10">
+          </div>
+        </div>
+        {hudPanel==="info"&&<section id={hudId+"-info"} role="region" aria-label="地图信息" className="pointer-events-auto max-h-[min(40dvh,320px)] w-72 max-w-full self-start overflow-y-auto rounded-2xl bg-[#fffaf0]/97 p-3 shadow-2xl ring-1 ring-black/10">
+          <div className="flex items-start justify-between gap-2"><div><h3 className="text-sm font-black text-[#213c34]">{map.name}</h3><p className="text-xs text-[#7a6f5c]">{map.subtitle}</p></div>
+            <button type="button" aria-label="收起地图信息" className="rounded-full bg-[#efe7d3] px-3 py-2 text-xs font-bold text-[#5c5546]" onClick={()=>closeHud(true)}>收起</button></div>
+          {getMapFallbackReason()&&<p className="mt-2 text-xs font-medium text-[#a8432a]">地图不兼容，已返回默认地图</p>}
+          {zoneName&&<p className="mt-2 text-xs text-[#213c34]">当前区域：{zoneName}</p>}
+          <p className="mt-2 text-xs leading-relaxed text-[#5c5546]">{map.description}</p>
+        </section>}
+        {hudPanel==="help"&&<section id={hudId+"-help"} role="region" aria-label="操作与状态" className="pointer-events-auto max-h-[min(40dvh,320px)] w-72 max-w-full self-start overflow-y-auto rounded-2xl bg-[#fffaf0]/97 p-3 shadow-2xl ring-1 ring-black/10">
+          <div className="flex items-center justify-between gap-2"><h3 className="text-sm font-black text-[#213c34]">操作与状态</h3><button type="button" aria-label="收起操作与状态" className="rounded-full bg-[#efe7d3] px-3 py-2 text-xs font-bold text-[#5c5546]" onClick={()=>closeHud(true)}>收起</button></div>
+          <p role="status" className="mt-2 rounded-lg bg-[#e9e9d9] p-2 text-xs font-bold text-[#213c34]">{viewMode==="god"?"上帝视角 · 观察地图":!canControlBoss?"观察模式":controlledAuto?`${controlledPerson?.name??"安静"}自由活动巡逻中`:`你正在控制${controlledPerson?.name??"安静"} · 松手一会儿自己活动`}</p>
+          <ul className="mt-2 space-y-1.5 text-xs leading-relaxed text-[#5c5546]">
+            <li><b>人物视角：</b>摇杆 / WASD / 方向键移动；FPS 可上下左右环视、滚轮或捏合调焦距；第三人称固定肩后俯角与距离，仅水平拖转（遇障碍自动缩短）。空格跳跃。</li>
+            <li><b>上帝视角：</b>拖动平移，右键或双指环视与缩放，点区域圆环跳转，1F/2F切换楼层。</li>
+            <li><b>互动：</b>点击人物打招呼、再点详情；点击物件打开功能；靠近人物按 E 或点提示对话。</li>
+            <li><b>画质：</b>右侧按钮切换自动、精细、高清；若设备卡顿自动保护可恢复。</li>
+          </ul>
+        </section>}
+        {props.qualityNotice&&<div role="status" className="pointer-events-auto self-end max-w-64 rounded-xl bg-[#fffaf0]/95 px-3 py-2 text-[11px] text-[#213c34] shadow-lg">{props.qualityNotice}</div>}
+        {qualityMenuOpen&&<div id={hudId+"-quality"} role="region" aria-label="画质设置" className="pointer-events-auto self-end pop-in max-h-[min(48dvh,390px)] overflow-y-auto w-64 max-w-full rounded-2xl bg-[#fffaf0]/97 p-3 shadow-2xl ring-1 ring-black/10">
           <p className="text-xs font-black text-[#213c34]">渲染画质 · {qualityInfo||"等待首帧"}</p>
           {(["auto","balanced","hd"] as const).map(mode=><button key={mode} type="button" aria-label={"画质 "+QUALITY_LABEL[mode]} aria-pressed={props.qualityMode===mode}
             className={"mt-2 w-full rounded-lg px-3 py-2 text-left text-xs font-bold "+(props.qualityMode===mode?"bg-[#17453a] text-[#f3eee3]":"bg-[#efe7d3] text-[#2b2620]")}
@@ -4398,10 +4433,10 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           <p className="mt-2 text-[11px] leading-relaxed text-[#7a6f5c]">精细/高清受屏幕DPR、显卡和像素预算限制。连续严重卡顿或显卡上下文丢失会回到自动；不会为画质隐去必需物件。</p>
         </div>}
         {mapSwitchNotice&&(
-          <div role={mapSwitchNotice.failed?"alert":"status"} className="max-w-64 rounded-xl bg-[#fffaf0]/95 px-3 py-2 text-[11px] font-medium text-[#213c34] shadow-lg">{mapSwitchNotice.text}</div>
+          <div role={mapSwitchNotice.failed?"alert":"status"} className="pointer-events-auto self-end max-w-64 rounded-xl bg-[#fffaf0]/95 px-3 py-2 text-[11px] font-medium text-[#213c34] shadow-lg">{mapSwitchNotice.text}</div>
         )}
         {mapMenuOpen && (
-          <div className="pop-in w-64 rounded-2xl bg-[#fffaf0]/97 p-3 shadow-2xl ring-1 ring-black/10 backdrop-blur-md">
+          <div id={hudId+"-maps"} role="region" aria-label="地图插件" className="pointer-events-auto self-end pop-in max-h-[min(48dvh,390px)] overflow-y-auto w-64 max-w-full rounded-2xl bg-[#fffaf0]/97 p-3 shadow-2xl ring-1 ring-black/10 backdrop-blur-md">
             <p className="text-xs font-black text-[#213c34]">地图插件</p>
             <p className="mt-0.5 text-[11px] leading-relaxed text-[#7a6f5c]">
               场景是可更换的插件模板，以后新增的地图会出现在这里。
