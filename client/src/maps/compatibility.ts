@@ -33,7 +33,7 @@ export function mapCompatibility(map:OfficeMapPlugin):string|null{
     if(new Set(map.interactions.map(i=>i.stationId)).size!==map.interactions.length)return "Duplicate interaction anchors";
     for(const i of map.interactions){
       const s=stations.find(s=>s?.id===i.stationId);
-      if(!s||!i.label||s.action==="stand"||!["sit","work","coffee","rest"].includes(i.kind))return "Unknown or unusable interaction anchor";
+      if(!s||!i.label||s.action==="stand"||!["sit","work","coffee","rest"].includes(i.kind)||(i.markerHeight!==undefined&&(!finite(i.markerHeight)||i.markerHeight<.2||i.markerHeight>1.8)))return "Unknown or unusable interaction anchor";
     }
   }
   return validateMapArtDirection(map.artDirection);

@@ -205,7 +205,7 @@ export const y2OfficeMap: OfficeMapPlugin = {
   interactions:[
     ...Array.from({length:6},(_,i)=>({stationId:`desk-seat-${i}`,label:"坐下办公",kind:"work" as const})),
     ...Array.from({length:5},(_,i)=>({stationId:`meet-${i}`,label:"坐下开会",kind:"sit" as const})),
-    ...Array.from({length:2},(_,i)=>({stationId:`sofa-${i}`,label:"坐下休息",kind:"rest" as const})),
+    ...Array.from({length:2},(_,i)=>({stationId:`sofa-${i}`,label:"坐下休息",kind:"rest" as const,markerHeight:1.02})),
     {stationId:"boss-seat",label:"坐下办公",kind:"work"},
     {stationId:"coffee-stool-0",label:"坐下喝咖啡",kind:"coffee"},
     {stationId:"coffee-stool-1",label:"坐下喝咖啡",kind:"coffee"},

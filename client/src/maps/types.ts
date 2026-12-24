@@ -144,7 +144,7 @@ export interface OfficeMapPlugin {
   /** Actual static geometry used to limit person camera segments. */
   cameraOcclusion?:{nodeNameIncludes:readonly string[];materialNameIncludes:readonly string[];clearance:number};
   /** Explicit authored seats only: not every NPC anchor is a user action. */
-  interactions?:readonly {stationId:string;label:string;kind:"sit"|"work"|"coffee"|"rest"}[];
+  interactions?:readonly {stationId:string;label:string;kind:"sit"|"work"|"coffee"|"rest";markerHeight?:number}[];
   schemaVersion: 1;
   engineVersion: 1;
   coordinates: "metre-y-up-forward-z";

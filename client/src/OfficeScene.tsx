@@ -2337,7 +2337,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         if(!station)continue;
         const root=new THREE.Group();
         root.name="action:"+station.id;
-        root.position.set(station.x,station.floor*FH+Math.max(.52,(station.seatLift??.29)+.28),station.z);
+        root.position.set(station.x,station.floor*FH+(def.markerHeight??Math.max(.52,(station.seatLift??.29)+.28)),station.z);
         root.visible=false;
         const ring=new THREE.Mesh(actionRingGeometry,actionRingMaterial);
         ring.rotation.x=-PI/2;root.add(ring);
@@ -3094,6 +3094,11 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           } else if (reacting && !sit && !typing && !sip && !offline && !walkingNow) {
             clip = a.reactClip;
             mode = a.reactClip === "Dance" ? "loop" : "once";
+          } else if (isControlled&&control.persistent&&!walkingNow&&!manualPose&&!inDialogue) {
+            // A completed owner-directed walk remains Idle instead of
+            // letting background meeting/greeting/chat flags steal its pose.
+            // Explicit gestures and click reactions were handled above.
+            clip = "Idle";
           } else if (
             (inDialogue || nowMs < a.chatUntil) &&
             !sit &&
@@ -3530,7 +3535,11 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           }
         }
         const actionHit=hits.find(h=>String(h.object.userData.ownerId??"").startsWith("act:")&&h.distance<=buildingDist+.18&&h.distance>.08&&isObjectVisible(h.object));
-        if(actionHit&&(!hits[0]||actionHit.distance<=hits[0].distance+.65))return actionHit.object.userData.ownerId as string;
+        // A legacy furniture card uses a broad invisible hotspot: it must
+        // not consume a click on the smaller explicit action marker. Only
+        // a nearer real person or actual building triangles may occlude it.
+        const frontPerson=hits.find(h=>h.distance>.08&&String(h.object.userData.ownerId??"").startsWith("p:")&&isObjectVisible(h.object));
+        if(actionHit&&(!frontPerson||actionHit.distance<=frontPerson.distance+.10))return actionHit.object.userData.ownerId as string;
         for (const h of hits) {
           if(h.distance>buildingDist+.45)continue;
           if (h.distance < 0.08) continue;
