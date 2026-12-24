@@ -1,0 +1,1 @@
+ALTER TABLE tasks ADD COLUMN meeting_token TEXT NOT NULL DEFAULT '';

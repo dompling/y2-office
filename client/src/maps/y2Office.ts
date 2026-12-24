@@ -1,0 +1,209 @@
+// Y2 事务所 — the owner's redesigned two-storey office, as a map plugin.
+// Building GLB supplied by the owner (2026-12-24): a two-level studio
+// (1F 前厅/工位/咖啡/会客， 2F 圆桌评审/老板间/展墙/任务板/传送门，
+// 20-tread stair east side). Stations/colliders/zones below are read off
+// the model's own furniture placement and the walkthrough data that
+// shipped with it; the engine (OfficeScene.tsx) does the rest.
+//
+// Model credit (in the GLB itself): "Open-Plan Office Floor" by
+// vinish.dev, CC BY 4.0 — selected meshes rearranged into two storeys,
+// architectural envelope/stair/prints added; PBR materials and panorama
+// from Poly Haven / ambientCG (CC0).
+import type { MapStation, OfficeMapPlugin } from "./types";
+import modelUrl from "../assets/y2-office.glb.gz";
+
+const PI = Math.PI;
+
+const st = (
+  id: string,
+  floor: number,
+  x: number,
+  z: number,
+  yaw: number,
+  action: MapStation["action"],
+  zone: string,
+  seatLift?: number,
+): MapStation => ({ id, floor, x, z, yaw, action, zone, seatLift });
+
+export const y2OfficeMap: OfficeMapPlugin = {
+  id: "y2-office",
+  name: "Y2 事务所",
+  subtitle: "双层办公室 · 老板视角",
+  description:
+    "一楼前厅、共享工位、松间咖啡和沙发会客；二楼圆桌评审、老板间、展墙、任务板和传送门，东侧楼梯连通两层。",
+  background:
+    "Y2 事务所，主人亲手重新设计的双层办公室。一楼是前厅、共享工位、松间咖啡吧（吧台上有唱片机）和沙发会客厅；二楼是圆桌评审区、老板间、展墙、任务板和传送门，东侧 20 级楼梯连通两层。团队在这里上班：发任务先围圆桌开会讨论、限时 10 分钟，老板安静定结论后认领开发交汇报。主人正控制老板安静在办公室里走动，走到谁面前就当面说话，聊工作、进度、装修都合场景。",
+  credits: [
+    {
+      label: "底模 Open-Plan Office Floor · vinish.dev (CC BY 4.0)",
+      url: "https://vinish.dev/free-3d-models/work-interior-scenes/open-plan-office-floor",
+    },
+    { label: "许可 CC BY 4.0", url: "https://creativecommons.org/licenses/by/4.0/" },
+    { label: "材质与全景 Poly Haven / ambientCG (CC0)" },
+    { label: "人物 Mint 猫耳 Chibi (CC0)，大宝绑骨" },
+  ],
+  modelUrl,
+  floors: 2,
+  floorHeight: 3.8,
+  bodyRadius: 0.2,
+  navRadius: 0.27,
+  bounds: { x0: -7.76, x1: 7.76, z0: -6.5, z1: 6.5 },
+  // Boss opens in the lobby facing into the room, third-person camera
+  // behind her; take control with WASD / joystick, or leave her be and
+  // she patrols on her own.
+  spawn: st("boss-entry", 0, 0.1, 4.3, PI, "stand", "lobby"),
+  stations: {
+    bossSeat: st("boss-seat", 1, -4.82, 4.34, PI, "type", "boss"),
+    bossBoard: st("boss-board", 1, 1.36, 1.75, 0.25, "stand", "board"),
+    // Six bench desks (three benches, back to back). Assignment order
+    // spreads the four desk members across both rows.
+    desks: [
+      st("desk-seat-0", 0, -3.09, -1.16, PI, "type", "work"),
+      st("desk-seat-1", 0, -4.82, -1.16, PI, "type", "work"),
+      st("desk-seat-2", 0, -6.55, -1.16, PI, "type", "work"),
+      st("desk-seat-3", 0, -3.09, -3.54, 0, "type", "work"),
+      st("desk-seat-4", 0, -4.82, -3.54, 0, "type", "work"),
+      st("desk-seat-5", 0, -6.55, -3.54, 0, "type", "work"),
+    ],
+    // Five conference chairs around the round table + one standing spot.
+    meet: [
+      st("meet-0", 1, -4.43, -1.86, -2.79, "meet", "meeting"),
+      st("meet-1", 1, -3.46, -3.29, -1.54, "meet", "meeting"),
+      st("meet-2", 1, -4.53, -4.65, -0.28, "meet", "meeting"),
+      st("meet-3", 1, -6.15, -4.06, 0.98, "meet", "meeting"),
+      st("meet-4", 1, -6.09, -2.33, 2.24, "meet", "meeting"),
+      st("meet-5", 1, -3.25, -2.05, -2.2, "stand", "meeting"),
+    ],
+    sofa: [
+      st("sofa-0", 0, -5.85, 2.05, PI / 2, "rest", "lounge", 0.24),
+      st("sofa-1", 0, -5.85, 3.35, PI / 2, "rest", "lounge", 0.24),
+      st("sofa-2", 0, -4.05, 4.15, PI, "rest", "lounge", 0.24),
+    ],
+    coffeeStools: [
+      st("coffee-stool-0", 0, 2.25, -1.82, PI, "sip", "coffee", 0.4),
+      st("coffee-stool-1", 0, 4.65, -1.82, PI, "sip", "coffee", 0.4),
+    ],
+    coffeeBack: st("coffee-back", 0, 3.4, -4.15, 0, "sip", "coffee"),
+    designSeat: st("design-seat", 1, 2.6, -3.46, -PI / 2, "type", "gallery", 0.27),
+    wander: [
+      st("lobby-stand", 0, -1.35, 2.1, -0.7, "stand", "lobby"),
+      st("centre-stand", 0, 1.85, 1.15, -2.4, "stand", "lobby"),
+      st("work-stand", 0, -1.55, -2.35, -PI / 2, "stand", "work"),
+      st("coffee-front", 0, 3.45, -1.05, PI, "stand", "coffee"),
+      st("lounge-chair", 0, -2.55, 3.55, -2.2, "stand", "lounge"),
+      st("stair-bottom", 0, 6.35, 5.35, PI, "stand", "stair"),
+      st("gallery-stand", 1, 2.3, -4.8, PI, "stand", "gallery"),
+      st("gallery-chair", 1, 0.7, -3.41, PI / 2, "rest", "gallery", 0.27),
+      st("board-stand", 1, 0.35, 1.75, PI, "stand", "board"),
+      st("portal-stand", 1, 0.66, 5.15, 0, "stand", "portal"),
+      st("boss-lounge-0", 1, -5.95, 1.92, PI / 2, "rest", "boss", 0.27),
+      st("boss-lounge-1", 1, -4.15, 1.86, PI / 2, "rest", "boss", 0.27),
+      st("boss-stand", 1, -4.9, 5.35, PI, "stand", "boss"),
+      st("meeting-stand", 1, -2.75, -0.85, -2.6, "stand", "meeting"),
+      st("stair-top", 1, 6.35, -3.95, 0.4, "stand", "stair"),
+      st("lift-stand", 0, 4.15, 5.3, 0, "stand", "lobby"),
+    ],
+  },
+  // Footprints from the walkthrough data that shipped with the model,
+  // plus cabinets/plants read off the GLB node placement.
+  colliders: [
+    // 1F work benches (seat: members sit in them)
+    { floor: 0, x0: -7.32, z0: -3.955, x1: -5.78, z1: -0.745, seat: true, label: "bench" },
+    { floor: 0, x0: -5.59, z0: -3.955, x1: -4.05, z1: -0.745, seat: true, label: "bench" },
+    { floor: 0, x0: -3.86, z0: -3.955, x1: -2.32, z1: -0.745, seat: true, label: "bench" },
+    { floor: 0, x0: -7.49, z0: -6.27, x1: -6.81, z1: -5.55, label: "planter" },
+    { floor: 0, x0: -2.72, z0: -6.27, x1: -2.04, z1: -5.55, label: "planter" },
+    { floor: 0, x0: -7.85, z0: -6.15, x1: -5.95, z1: -5.45, label: "filing cabinets" },
+    { floor: 0, x0: -6.51, z0: 1.39, x1: -3.03, z1: 4.67, seat: true, label: "lounge sofa" },
+    { floor: 0, x0: -7.75, z0: 0.14, x1: -5.05, z1: 0.34, label: "screen" },
+    { floor: 0, x0: 0.575, z0: -6.47, x1: 6.445, z1: -5.51, label: "kitchen counter" },
+    { floor: 0, x0: 1.57, z0: -3.21, x1: 5.27, z1: -2.29, label: "cafe island" },
+    { floor: 0, x0: 1.99, z0: -2.08, x1: 2.51, z1: -1.56, seat: true, label: "stool" },
+    { floor: 0, x0: 4.39, z0: -2.08, x1: 4.91, z1: -1.56, seat: true, label: "stool" },
+    { floor: 0, x0: -3.445, z0: 5.955, x1: -1.595, z1: 6.445, label: "library shelf" },
+    // 2F glass partitions (door gaps left open between segments)
+    { floor: 1, x0: -7.81, z0: 0.17, x1: -3.39, z1: 0.27, label: "glass wall" },
+    { floor: 1, x0: -2.15, z0: -6.3, x1: -2.05, z1: -3.46, label: "glass wall" },
+    { floor: 1, x0: -2.15, z0: -1.82, x1: -2.05, z1: -0.26, label: "glass wall" },
+    { floor: 1, x0: -2.21, z0: 3.16, x1: -2.11, z1: 6.54, label: "glass wall" },
+    { floor: 1, x0: -2.21, z0: 0.545, x1: -2.11, z1: 1.695, label: "glass wall" },
+    { floor: 1, x0: -6.645, z0: -4.955, x1: -3.215, z1: -1.525, seat: true, label: "meeting table+chairs" },
+    { floor: 1, x0: -7.705, z0: 6.23, x1: -4.915, z1: 6.43, label: "screen" },
+    { floor: 1, x0: -6.445, z0: 1.55, x1: -3.455, z1: 4.53, seat: true, label: "director seating" },
+    { floor: 1, x0: -4.6, z0: 5.55, x1: -3.15, z1: 6.45, label: "credenza" },
+    { floor: 1, x0: -0.45, z0: -6.325, x1: 5.05, z1: -5.575, label: "gallery ledge" },
+    { floor: 1, x0: -0.12, z0: 0.34, x1: 2.84, z1: 0.94, label: "task board" },
+    { floor: 1, x0: -0.98, z0: 6.09, x1: 2.3, z1: 6.53, label: "portal frame" },
+    { floor: 1, x0: -1.58, z0: 5.9, x1: -0.38, z1: 6.5, label: "library shelf" },
+    { floor: 1, x0: 0.26, z0: -4.13, x1: 3.04, z1: -2.97, seat: true, label: "gallery chairs" },
+    { floor: 1, x0: -6.6, z0: -6.05, x1: -5.2, z1: -5.5, label: "video display" },
+  ],
+  circles: [
+    { floor: 0, x: -6.91, z: 4.89, r: 0.38, label: "plant" },
+    { floor: 0, x: -2.4, z: 4.64, r: 0.34, label: "plant" },
+    { floor: 1, x: 4.86, z: -5.7, r: 0.36, label: "plant" },
+    { floor: 1, x: 3.14, z: 0.67, r: 0.3, label: "snake plant" },
+    { floor: 1, x: -6.96, z: -5.79, r: 0.36, label: "plant" },
+    { floor: 1, x: -6.78, z: 5.37, r: 0.38, label: "plant" },
+  ],
+  stair: { x0: 5.74, x1: 7.64, centerX: 6.69, zBottom: 4.55, zTop: -3.06 },
+  zones: [
+    { id: "lobby", name: "前厅", floor: 0, point: [0.1, 4.3], look: [-2.84, -2.56], ring: true },
+    { id: "work", name: "工位", floor: 0, point: [-1.55, -2.35], look: [-5.35, -3.64], ring: true },
+    { id: "coffee", name: "咖啡吧 · 唱片机", floor: 0, point: [3.45, -1.05], look: [3.7, -3.7], ring: true },
+    { id: "lounge", name: "会客厅", floor: 0, point: [-1.9, 3.1], look: [-5.38, 3.44], ring: true },
+    { id: "stair", name: "楼梯", floor: 0, point: [5.2, 5.2], look: [6.68, -0.65], ring: true },
+    { id: "meeting", name: "圆桌评审", floor: 1, point: [-2.75, -0.85], look: [-5.13, -3.76], ring: true },
+    { id: "boss", name: "老板间", floor: 1, point: [-1.35, 2.4], look: [-5.32, 3.91], ring: true },
+    { id: "gallery", name: "展墙", floor: 1, point: [3.6, -2.2], look: [1.93, -6.29], ring: true },
+    { id: "board", name: "任务板", floor: 1, point: [1.36, 2.6], look: [1.28, 0.64], ring: true },
+    { id: "portal", name: "传送门", floor: 1, point: [0.66, 4.6], look: [0.54, 6.3], ring: true },
+  ],
+  hotspots: [
+    { id: "tasks", floor: 1, x: 1.36, y: 1.35, z: 0.64, w: 3.1, h: 2.0, d: 0.8 },
+    { id: "announcements", floor: 1, x: 2.3, y: 1.6, z: -6.05, w: 5.4, h: 2.4, d: 0.7 },
+    { id: "meeting", floor: 1, x: -4.93, y: 0.75, z: -3.24, w: 2.3, h: 1.1, d: 2.3 },
+    { id: "boss", floor: 1, x: -4.91, y: 0.8, z: 3.31, w: 2.7, h: 1.2, d: 1.3 },
+    { id: "coffee", floor: 0, x: 2.9, y: 0.95, z: -2.75, w: 2.6, h: 1.3, d: 1.1 },
+    { id: "music", floor: 0, x: 4.72, y: 1.12, z: -2.75, w: 0.95, h: 0.85, d: 1.0 },
+    { id: "sofa", floor: 0, x: -4.77, y: 0.55, z: 3.03, w: 3.6, h: 1.1, d: 3.7 },
+    { id: "portal", floor: 1, x: 0.66, y: 1.35, z: 6.3, w: 3.3, h: 2.7, d: 0.7 },
+    // Desk monitors open that member's drawer (desk:<index>).
+    { id: "desk:0", floor: 0, x: -3.09, y: 0.95, z: -1.93, w: 1.3, h: 1.1, d: 0.9 },
+    { id: "desk:1", floor: 0, x: -4.82, y: 0.95, z: -1.93, w: 1.3, h: 1.1, d: 0.9 },
+    { id: "desk:2", floor: 0, x: -6.55, y: 0.95, z: -1.93, w: 1.3, h: 1.1, d: 0.9 },
+    { id: "desk:3", floor: 0, x: -3.09, y: 0.95, z: -2.77, w: 1.3, h: 1.1, d: 0.9 },
+    { id: "desk:4", floor: 0, x: -4.82, y: 0.95, z: -2.77, w: 1.3, h: 1.1, d: 0.9 },
+    { id: "desk:5", floor: 0, x: -6.55, y: 0.95, z: -2.77, w: 1.3, h: 1.1, d: 0.9 },
+  ],
+  taskBadge: { floor: 1, x: 2.95, y: 2.55, z: 0.64 },
+  recordPlayer: { floor: 0, x: 4.72, y: 1.0, z: -2.75, yaw: 0.35 },
+  godHidePatterns: ["Envelope", "OUTSIDE"],
+  godKeepMaterialIncludes: "F02",
+  godClipZ: 5.88,
+  godHideAttachedBeyondZ: 6.04,
+  floorGroupPatterns: ["01_GROUND", "02_UPPER"],
+  // Lighting exactly as the supplied walkthrough HTML: hemisphere
+  // 0.87, sun 2.0 from (-13,8,-6), bounce 0.22, envIntensity 0.57,
+  // exposure 1.02, no fog. (Hemisphere 1.35 + fog washed the whole
+  // office white in the owner's web screenshot.)
+  environment: {
+    background: 0xc9dbd4,
+    fog: 0xc9dbd4,
+    fogDensity: 0,
+    hemisphere: { sky: 0xf3f4ff, ground: 0xafa084, intensity: 0.87 },
+    sun: { color: 0xfff0dc, intensity: 2.0, position: [-13, 8, -6] },
+    sunTarget: [-0.4, 0, -1.0],
+    fill: { color: 0xd3e2eb, intensity: 0.22, position: [6, 4, 7] },
+    exposure: 1.02,
+    envIntensity: 0.57,
+    pixelRatioCap: 1.4,
+    shadowType: "pcf",
+    shadowExtent: 12,
+    shadowFar: 48,
+  },
+  // God view = the walkthrough's 双层剖面 camera: position
+  // (15.2, 10.4, 18.8) looking at (-0.2, 3.48, 0) — a low dollhouse
+  // angle that stacks both floors, not a steep top-down plan.
+  godView: { target: [-0.2, 0], targetY: 3.1, yaw: 0.687, elevation: 0.3, dist: 25 },
+};

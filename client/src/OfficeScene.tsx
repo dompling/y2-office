@@ -1,0 +1,4651 @@
+// Y2 事务所 scene engine — game-style, map-plugin driven.
+//
+// The building itself is a replaceable map plugin (see ./maps/): this
+// file is the engine that renders whichever plugin is selected and
+// simulates the people in it. Adding a map later = one plugin file +
+// one registry line; nothing here changes.
+//
+// Two cameras, like a game:
+//  - FPS视角 (default): first person through the selected person's
+//    eyes, their own model hidden （不要安静正面）; 第三人称 is one tap
+//    away. Bottom avatar menu switches who you view and operate. WASD / arrows / joystick walk them around
+//    (Shift runs), drag orbits, pinch/wheel zooms. Leave them alone
+//    for a few seconds and they free-roam on their own again.
+//  - 上帝视角： the dollhouse god view — drag pans, two-finger drag
+//    orbits, pinch zooms, floor rings jump between zones, 1F/2F focus
+//    peels the building, T tips to a top-down plan.
+// Walking up to anyone pops an encounter prompt: press E
+// (or tap it) and they talk face to face — the member answers in
+// character at once, and connected members also get the owner's words
+// synced to their own Muse, whose real reply bubbles back.
+//
+// Behaviour is driven by real data: discussing members gather at the
+// meeting table (boss presents at the task board), busy members type
+// at their own station, slackers take the sofa, the boss developing
+// is locked at her desk, idle people mostly work at their station
+// with occasional wanders, ambient workday chat bubbles every few
+// seconds (local play, never recorded). Real speeches bubble once,
+// never replayed on open. Tapping a person greets first (turn, wave,
+// a line); tapping again opens their drawer. Everyone's spot is
+// saved in this browser, so reopening finds people where they were.
+import { useEffect, useMemo, useRef, useState } from "react";
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { clone as cloneSkeleton } from "three/addons/utils/SkeletonUtils.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
+import type { Actions } from "../../server/src/actions";
+import {
+  MAP_PLUGINS,
+  getMapPlugin,
+  loadSavedMapId,
+  saveMapId,
+  type MapStation,
+  type OfficeMapPlugin,
+  type StationAction,
+} from "./maps";
+import mintTemplateUrl from "./assets/mint-template.glb.gz";
+import bossDiffuseUrl from "./assets/role-boss.jpg";
+import duolaaDiffuseUrl from "./assets/role-duolaa.jpg";
+import duolaaAccUrl from "./assets/role-duolaa-acc.glb.gz";
+import hanaDiffuseUrl from "./assets/role-hana.jpg";
+import hanaAccUrl from "./assets/role-hana-acc.glb.gz";
+import ziggyDiffuseUrl from "./assets/role-ziggy.jpg";
+import ziggyAccUrl from "./assets/role-ziggy-acc.glb.gz";
+import henghengDiffuseUrl from "./assets/role-hengheng.jpg";
+import henghengAccUrl from "./assets/role-hengheng-acc.glb.gz";
+import geminiDiffuseUrl from "./assets/role-gemini.jpg";
+import geminiAccUrl from "./assets/role-gemini-acc.glb.gz";
+import dabaoDiffuseUrl from "./assets/role-dabao.jpg";
+import dabaoAccUrl from "./assets/role-dabao-acc.glb.gz";
+
+const FIELDS = actionFields<typeof Actions>();
+
+// 大宝's per-role Mint derivatives, split for the shared template: the
+// role diffuse (hair/garment colours) and the accessory meshes bound
+// to Head/Chest. The boss wears a deep-emerald diffuse plus a little
+// gold crown built in code. An unknown member keeps the procedural
+// figure.
+interface RoleModelSpec {
+  diffuseUrl?: string;
+  accessoryUrl?: string;
+}
+function roleModelSpec(person: { name: string; isBoss: boolean }): RoleModelSpec | null {
+  if (person.isBoss) return { diffuseUrl: bossDiffuseUrl };
+  if (/多啦/.test(person.name)) return { diffuseUrl: duolaaDiffuseUrl, accessoryUrl: duolaaAccUrl };
+  if (/hana/i.test(person.name)) return { diffuseUrl: hanaDiffuseUrl, accessoryUrl: hanaAccUrl };
+  if (/ziggy/i.test(person.name)) return { diffuseUrl: ziggyDiffuseUrl, accessoryUrl: ziggyAccUrl };
+  if (/恒恒/.test(person.name)) return { diffuseUrl: henghengDiffuseUrl, accessoryUrl: henghengAccUrl };
+  if (/gemini/i.test(person.name)) return { diffuseUrl: geminiDiffuseUrl, accessoryUrl: geminiAccUrl };
+  if (/大宝|gpt|chatgpt|openai|dots/i.test(person.name))
+    return { diffuseUrl: dabaoDiffuseUrl, accessoryUrl: dabaoAccUrl };
+  return null;
+}
+
+export type SceneStatus = "idle" | "busy" | "meeting" | "slacking" | "offline";
+
+export interface SceneMember {
+  id: number;
+  name: string;
+  role?: string;
+  color: string;
+  status: SceneStatus;
+}
+
+export type HotspotId =
+  | "announcements"
+  | "tasks"
+  | "team"
+  | "meeting"
+  | "coffee"
+  | "sofa"
+  | "music"
+  | "portal";
+
+export interface SceneSpeech {
+  id: string;
+  text: string;
+  kindLabel: string;
+  taskId?: number;
+  at: number;
+}
+
+export interface EncounterHistoryItem {
+  from: "boss" | "member";
+  text: string;
+}
+
+interface Props {
+  members: SceneMember[];
+  doingTitles: Record<number, string>;
+  musicPlaying?: boolean;
+  attentionCount?: number;
+  concludedCount?: number;
+  speeches?: Record<number, SceneSpeech | undefined>;
+  /** True while a drawer/dialog is open: keys and dragging rest. */
+  paused?: boolean;
+  /** The owner controls a person in third person; shared employees
+   *  get the god view (and can still tap people/hotspots). */
+  canControlBoss?: boolean;
+  /** Who the third-person camera follows / WASD drives (0 = boss).
+   *  Picked from the bottom avatar menu; remembered by the parent. */
+  controlledId?: number;
+  onControlledChange?: (personId: number) => void;
+  onSelectMember: (member: SceneMember) => void;
+  onBossClick?: () => void;
+  onHotspot?: (id: HotspotId) => void;
+  onSpeechClick?: (memberId: number, speech: SceneSpeech) => void;
+  /** Face-to-face dialogue with a member the boss walked up to. */
+  onEncounterChat?: (
+    memberId: number,
+    message: string,
+    history: EncounterHistoryItem[],
+    scene: { name: string; background: string; controlledName: string },
+  ) => Promise<{ reply: string; relayed: boolean; memberName: string }>;
+}
+
+export type OfficeSceneProps = Props;
+
+const STATUS_DOT: Record<SceneStatus, string> = {
+  idle: "#35c26e",
+  busy: "#f2b33d",
+  meeting: "#9b6dd6",
+  slacking: "#4aa3d8",
+  offline: "#9a958c",
+};
+const STATUS_LABEL: Record<SceneStatus, string> = {
+  idle: "空闲",
+  busy: "忙碌",
+  meeting: "开会讨论中",
+  slacking: "摸鱼休息",
+  offline: "离线",
+};
+
+type StationKind = "boss" | "desk" | "design" | "coffee";
+function stationKind(name: string): StationKind {
+  if (/gemini/i.test(name)) return "design";
+  if (/大宝|gpt|chatgpt|openai|dots/i.test(name)) return "coffee";
+  return "desk";
+}
+
+interface Person {
+  id: number;
+  name: string;
+  role: string;
+  color: string;
+  status: SceneStatus;
+  isBoss: boolean;
+  kind: StationKind;
+  deskIndex: number;
+}
+
+type ViewMode = "fps" | "boss" | "god";
+type FloorFocus = "all" | "0" | "1";
+
+const PI = Math.PI;
+// Greeting + ambient lines, written in Hana's copywriter voice
+// （创意与文案岗）: short, playful, office-flavoured — the owner
+// asked for her 文案 across daily chat, tap reactions and the
+// white cat （安静， now emerald with a crown). Scene play only,
+// never written to the speech record.
+function greetingLines(
+  person: { name: string; isBoss: boolean; status: SceneStatus },
+  doingTitle?: string,
+): string[] {
+  if (person.status === "offline")
+    return [
+      `Zzz…${person.name} 在梦里加班呢。`,
+      "呼呼…梦里也在开会，别吵醒啦。",
+      "电量告警，睡醒满血归来。",
+    ];
+  let base: string[];
+  if (person.isBoss) {
+    base = [
+      ...(doingTitle ? [`主人，我在开发「${doingTitle}」，干完马上汇报。`] : []),
+      "主人来啦！皇冠都亮了一度。",
+      "白猫换新装，祖母绿配金冠，好看吗？",
+      "耳朵竖起来了，专听主人说话。",
+      "巡逻完毕，全办公室岁月静好。",
+      "想派活？任务板一敲，我全员喊齐。",
+      "尾巴摇成小旗子：欢迎主人视察！",
+      "今天的安静，也在认真当老板。",
+    ];
+  } else if (/多啦/.test(person.name)) {
+    base = [
+      "叮咚！联络官多啦A，秒回在线。",
+      "传话找我，消息比风跑得快。",
+      "谁还没发言？我这就去敲门催。",
+      "四次元口袋里，全是待送的消息。",
+      "收到请回答——好，都收到了！",
+      "开会铃我来摇，一个都别想溜。",
+    ];
+  } else if (/hana/i.test(person.name)) {
+    base = [
+      "灵感叮咚上线，文案交给我。",
+      "这句我润一润，立刻发光。",
+      "脑洞已开，标题在路上了。",
+      "好看又好读，是我的招牌菜。",
+      "字里行间，全是小心思哦。",
+      "要俏皮还是要走心？你挑。",
+    ];
+  } else if (/ziggy/i.test(person.name)) {
+    base = [
+      "调研岗报到，出处我都标好了。",
+      "先核实，再开口——我的规矩。",
+      "资讯雷达转转转，新消息来了。",
+      "对比表新鲜出炉，来看一眼？",
+      "这条我查了三遍，放心用。",
+      "资料堆里，我是挖宝的人。",
+    ];
+  } else if (/恒恒/.test(person.name)) {
+    base = [
+      "执行岗在岗，清单一项不落。",
+      "说干就干，干完回来交差。",
+      "进度条我盯着，你尽管放心。",
+      "跟进到底，是我的超能力。",
+      "划掉一项，又划掉一项，爽！",
+      "收尾检查中，马上完美交付。",
+    ];
+  } else if (/gemini/i.test(person.name)) {
+    base = [
+      "设计岗在此，配色听我的。",
+      "星星一亮，灵感就到账了。",
+      "这间办公室，还能再美一点。",
+      "留白是呼吸，布局要透气。",
+      "新作品上墙啦，快来夸我。",
+      "好看，是第一生产力。",
+    ];
+  } else if (/大宝|gpt|chatgpt|openai|dots/i.test(person.name)) {
+    base = [
+      "大宝在线，骨骼都是我绑的哦。",
+      "想要新动作？说一声就安排。",
+      "智囊角待命，难题尽管砸来。",
+      "Dots 出品，必属精品。",
+      "模型跑得飞快，尾巴都跟不上。",
+      "老板的皇冠，我投赞成票。",
+    ];
+  } else {
+    base = [
+      `${person.name} 在呢，被你点到啦。`,
+      "今天也元气满满地干活！",
+      "有事尽管吩咐，随叫随到。",
+    ];
+  }
+  const statusLine =
+    person.status === "busy"
+      ? "正忙着呢，但你点我，我必回头。"
+      : person.status === "meeting"
+        ? "开会中，我的意见在任务卡上啦。"
+        : person.status === "slacking"
+          ? "充电五分钟，回来满格干活。"
+          : null;
+  return statusLine ? [statusLine, ...base] : base;
+}
+function pokeLine(person: { name: string; isBoss: boolean }): string {
+  return person.isBoss
+    ? "主人别戳啦，皇冠都要歪啦！"
+    : "别戳啦别戳啦，干活给你看嘛。";
+}
+
+// Ambient workday chat: the usual things each person murmurs
+// while working, plus replies. Scene play only.
+function ambientLines(person: { name: string; isBoss: boolean; status: SceneStatus }): string[] {
+  if (person.status === "busy")
+    return ["就差最后一笔了。", "专注模式，勿扰一小会儿。", "键盘敲出火星子了。"];
+  if (person.status === "meeting")
+    return ["我的意见记在任务卡上了。", "这个方案，我投一票。", "先记下来，会后对齐。"];
+  if (person.status === "slacking")
+    return ["沙发好软，充会儿电。", "休息五分钟，效率翻倍。", "摸鱼一时爽，一直摸…不行。"];
+  if (person.isBoss)
+    return [
+      "大家按自己的节奏来，有事喊我。",
+      "任务板理顺了，心情也顺了。",
+      "咖啡续上，灵感续上。",
+      "今天也要顺顺利利的。",
+      "各就各位，开工啦各位！",
+      "皇冠戴稳，气场全开。",
+      "谁累了就去沙发，别硬撑。",
+    ];
+  if (/多啦/.test(person.name))
+    return ["消息都盯着呢，放心。", "谁要传话？举手报名！", "刚巡了一圈，都在线。", "开会提醒，我来发。", "叮咚，又一条送达。"];
+  if (/hana/i.test(person.name))
+    return ["这句再润一下就完美了。", "灵感说来就来，先记下。", "标题想好了，超顺口。", "这一版读起来真顺。", "给这段话加点小俏皮。"];
+  if (/ziggy/i.test(person.name))
+    return ["这条资料再核实一遍。", "出处找到了，可靠。", "资讯更新了，整理中。", "对比表马上就好。", "数据不会说谎，我盯着。"];
+  if (/恒恒/.test(person.name))
+    return ["清单又划掉一项。", "进度我盯着呢。", "这事交给我跟进。", "快收尾了，再检查一遍。", "一步一步，稳稳落地。"];
+  if (/gemini/i.test(person.name))
+    return ["这面墙的留白刚刚好。", "新配色试好了，来看。", "布局再透气一点。", "展示墙又添新作品啦。", "光影落在地板上，真好看。"];
+  if (/大宝|gpt|chatgpt|openai|dots/i.test(person.name))
+    return ["骨骼绑得稳稳的。", "这个动作再优化一下。", "智囊角随时待命。", "模型跑得飞快。", "尾巴的弧度，我调好了。"];
+  return ["今天状态不错。", "把手头的事做好。", "有事随时喊我。"];
+}
+const AMBIENT_REPLIES = [
+  "收到！",
+  "好嘞，交给我。",
+  "哈哈，同意。",
+  "嗯嗯，我也是这么想的。",
+  "辛苦啦，喝口水。",
+  "那我继续忙我的啦。",
+  "说得对，就这么办。",
+  "给你点个赞。",
+];
+
+const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
+const swingTo = (a: number, b: number, f: number) =>
+  a + Math.atan2(Math.sin(b - a), Math.cos(b - a)) * f;
+
+interface Bubble {
+  personId: number;
+  speech: SceneSpeech;
+  /** Tap greeting (local play), not a recorded speech. */
+  react?: boolean;
+}
+
+interface DialogueState {
+  memberId: number;
+  messages: EncounterHistoryItem[];
+  sending: boolean;
+  error: string;
+  relayedNote: boolean;
+}
+
+const QUICK_LINES = ["最近忙什么？", "汇报一下进度", "有什么需要我拍板的？", "辛苦了，休息一下"];
+
+// Last-time scene state per map plugin, in this browser: everyone's
+// spot + action + status, the camera, and which view was open.
+// Reopening (or switching back to a map) resumes exactly there.
+export interface SavedSpot {
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  dest: string | null;
+  action?: string;
+  status?: string;
+  walking?: boolean;
+}
+export interface SavedSceneState {
+  at?: number;
+  people?: Record<string, SavedSpot>;
+  viewMode?: ViewMode;
+  viewVersion?: number;
+  controlledId?: number;
+  cam?: { yaw: number; el: number; dist: number; pitch?: number };
+  god?: { x: number; y: number; z: number; yaw: number; el: number; dist: number };
+}
+export function sceneStateKey(mapId: string) {
+  return `y2-office-positions-v3-${mapId}`;
+}
+export function loadSavedSceneState(mapId: string): SavedSceneState {
+  for (const key of [sceneStateKey(mapId), `y2-office-positions-v2-${mapId}`]) {
+    try {
+      const raw = window.localStorage.getItem(key);
+      if (raw) return JSON.parse(raw) as SavedSceneState;
+    } catch {
+      // Storage unavailable or corrupt: open fresh.
+    }
+  }
+  return {};
+}
+
+export function OfficeScene(props: Props) {
+  const {
+    members,
+    doingTitles,
+    musicPlaying,
+    attentionCount = 0,
+    concludedCount = 0,
+    speeches,
+    paused,
+    canControlBoss = true,
+    controlledId = 0,
+  } = props;
+  const bossDeveloping = Boolean(doingTitles[0]);
+  const discussing = attentionCount - concludedCount > 0;
+
+  const people = useMemo<Person[]>(() => {
+    let deskCount = 0;
+    const list: Person[] = [
+      {
+        id: 0,
+        name: "安静",
+        role: "老板 · 总负责人",
+        color: "#24584a",
+        status: bossDeveloping ? "busy" : discussing ? "meeting" : "idle",
+        isBoss: true,
+        kind: "boss",
+        deskIndex: -1,
+      },
+    ];
+    for (const m of members) {
+      const kind = stationKind(m.name);
+      list.push({
+        id: m.id,
+        name: m.name,
+        role: m.role ?? "员工",
+        color: m.color,
+        status: m.status,
+        isBoss: false,
+        kind,
+        deskIndex: kind === "desk" ? deskCount++ : -1,
+      });
+    }
+    return list;
+  }, [members, bossDeveloping, discussing]);
+
+  const propsRef = useRef(props);
+  propsRef.current = props;
+  const peopleRef = useRef(people);
+  peopleRef.current = people;
+  const flagsRef = useRef({ bossDeveloping, discussing, musicPlaying: !!musicPlaying, paused: !!paused });
+  flagsRef.current = { bossDeveloping, discussing, musicPlaying: !!musicPlaying, paused: !!paused };
+  const controlledIdRef = useRef(controlledId);
+  controlledIdRef.current = controlledId;
+  const controlledPerson = people.find((p) => p.id === controlledId) ?? people[0];
+
+  // Map plugin selection (persisted in this browser).
+  const [mapId, setMapId] = useState<string>(() => loadSavedMapId());
+  const map = getMapPlugin(mapId);
+  const [mapMenuOpen, setMapMenuOpen] = useState(false);
+
+  // Camera mode: resume last time's view for this map; third-person
+  // by default for the owner.
+  const [viewMode, setViewMode] = useState<ViewMode>(() => {
+    if (!canControlBoss) return "god";
+    const saved = loadSavedSceneState(loadSavedMapId());
+    // FPS is the person view now (owner: 要FPS视角，不要安静正面）;
+    // pre-FPS saves that said third-person migrate to FPS once.
+    if ((saved.viewVersion ?? 0) >= 2 && saved.viewMode) return saved.viewMode;
+    return saved.viewMode === "god" ? "god" : "fps";
+  });
+  const viewModeRef = useRef(viewMode);
+  viewModeRef.current = viewMode;
+  const [floorFocus, setFloorFocus] = useState<FloorFocus>("all");
+  const floorFocusRef = useRef(floorFocus);
+  floorFocusRef.current = floorFocus;
+  // Controlled person free-roaming (nobody driving) vs under the hand.
+  const [controlledAuto, setControlledAuto] = useState(true);
+  // Member the boss is standing next to (encounter prompt).
+  const [nearMemberId, setNearMemberId] = useState<number | null>(null);
+  const [dialogue, setDialogue] = useState<DialogueState | null>(null);
+  const dialogueRef = useRef<DialogueState | null>(null);
+  dialogueRef.current = dialogue;
+  const [dialogueText, setDialogueText] = useState("");
+
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const bubbleRefs = useRef(new Map<string, HTMLButtonElement>());
+  const [webglError, setWebglError] = useState(false);
+  const [webglErrorDetail, setWebglErrorDetail] = useState("");
+  const contextRetryRef = useRef({ count: 0, windowStart: 0 });
+  const [sceneReady, setSceneReady] = useState(false);
+  const [sceneEpoch, setSceneEpoch] = useState(0);
+  // Building + character model loading, with real progress: a bare
+  // "加载中…" once left the owner staring at a pill with no end.
+  const [loadStatus, setLoadStatus] = useState<{
+    stage: "building" | "people" | "ready" | "failed";
+    loaded: number;
+    total: number;
+    attempt: number;
+  }>({ stage: "building", loaded: 0, total: 0, attempt: 1 });
+  const [zoneName, setZoneName] = useState("");
+
+  // Joystick vector, written by the DOM joystick, read by the scene.
+  const joyRef = useRef({ x: 0, y: 0, active: false });
+  const joyKnobRef = useRef<HTMLDivElement>(null);
+  const joyBaseRef = useRef<HTMLDivElement>(null);
+
+  // Scene API the React layer calls (mode switches, dialogue, jumps).
+  const sceneApiRef = useRef<{
+    setMode: (mode: ViewMode) => void;
+    switchPerson: (personId: number) => void;
+    setFloorFocus: (focus: FloorFocus) => void;
+    overview: () => void;
+    openDialogue: (memberId: number) => void;
+    closeDialogue: () => void;
+    showBubble: (personId: number, text: string) => void;
+  } | null>(null);
+
+  // Speech bubbles: pop once when a new speech arrives, never replay.
+  const seenSpeech = useRef<Set<string> | null>(null);
+  const [bubbles, setBubbles] = useState<Bubble[]>([]);
+  const bubblesRef = useRef<Bubble[]>([]);
+  bubblesRef.current = bubbles;
+  useEffect(() => {
+    if (!speeches) return;
+    if (seenSpeech.current === null) {
+      seenSpeech.current = new Set(
+        Object.values(speeches)
+          .filter(Boolean)
+          .map((s) => (s as SceneSpeech).id),
+      );
+      return;
+    }
+    for (const [idStr, speech] of Object.entries(speeches)) {
+      if (!speech || seenSpeech.current.has(speech.id)) continue;
+      seenSpeech.current.add(speech.id);
+      const personId = Number(idStr);
+      setBubbles((prev) => [
+        ...prev.filter((b) => b.personId !== personId),
+        { personId, speech },
+      ]);
+      window.setTimeout(() => {
+        setBubbles((prev) => prev.filter((b) => b.speech.id !== speech.id));
+      }, 8000);
+    }
+  }, [speeches]);
+
+  useEffect(() => {
+    if (sceneReady) return;
+    const timer = window.setTimeout(() => setSceneReady(true), 3_000);
+    return () => window.clearTimeout(timer);
+  }, [sceneReady, sceneEpoch]);
+
+  const openPersonDetail = (personId: number) => {
+    setBubbles((prev) => prev.filter((b) => !(b.personId === personId && b.react)));
+    const p = propsRef.current;
+    if (personId === 0) p.onBossClick?.();
+    else {
+      const member = p.members.find((m) => m.id === personId);
+      if (member) p.onSelectMember(member);
+    }
+  };
+
+  const showLocalBubble = (personId: number, text: string, ms = 5200) => {
+    const id = `local-${personId}-${Date.now()}`;
+    setBubbles((prev) => [
+      ...prev.filter((b) => b.personId !== personId),
+      { personId, react: true, speech: { id, text, kindLabel: "对话", at: Date.now() } },
+    ]);
+    window.setTimeout(() => {
+      setBubbles((prev) => prev.filter((b) => b.speech.id !== id));
+    }, ms);
+  };
+
+  const openDialogue = (memberId: number) => {
+    setDialogue((prev) =>
+      prev?.memberId === memberId
+        ? prev
+        : { memberId, messages: [], sending: false, error: "", relayedNote: false },
+    );
+    setDialogueText("");
+    sceneApiRef.current?.openDialogue(memberId);
+  };
+  const closeDialogue = () => {
+    setDialogue(null);
+    setDialogueText("");
+    sceneApiRef.current?.closeDialogue();
+  };
+
+  const sendDialogue = async (raw: string) => {
+    const text = raw.trim();
+    const current = dialogueRef.current;
+    if (!text || !current || current.sending) return;
+    const memberId = current.memberId;
+    const history = current.messages.slice(-12);
+    setDialogue({
+      ...current,
+      messages: [...current.messages, { from: "boss", text }],
+      sending: true,
+      error: "",
+    });
+    setDialogueText("");
+    try {
+      const handler = propsRef.current.onEncounterChat;
+      if (!handler) throw new Error("对话还没接通，稍后再试。");
+      const result = await handler(memberId, text, history, {
+        name: map.name,
+        background: map.background,
+        controlledName:
+          peopleRef.current.find((p) => p.id === controlledIdRef.current)?.name ?? "安静",
+      });
+      setDialogue((prev) =>
+        prev && prev.memberId === memberId
+          ? {
+              ...prev,
+              messages: [...prev.messages, { from: "member", text: result.reply }],
+              sending: false,
+              relayedNote: prev.relayedNote || result.relayed,
+            }
+          : prev,
+      );
+      showLocalBubble(memberId, result.reply, 6500);
+    } catch (err) {
+      setDialogue((prev) =>
+        prev && prev.memberId === memberId
+          ? {
+              ...prev,
+              sending: false,
+              error: err instanceof Error && err.message ? err.message : "没发出去，再试一次。",
+            }
+          : prev,
+      );
+    }
+  };
+
+  const switchMode = (mode: ViewMode) => {
+    if (mode === viewModeRef.current) return;
+    setViewMode(mode);
+    viewModeRef.current = mode;
+    if (mode === "god") closeDialogue();
+    sceneApiRef.current?.setMode(mode);
+  };
+  const switchFloorFocus = (focus: FloorFocus) => {
+    setFloorFocus(focus);
+    floorFocusRef.current = focus;
+    sceneApiRef.current?.setFloorFocus(focus);
+  };
+  const switchMap = (id: string) => {
+    setMapMenuOpen(false);
+    if (id === mapId) return;
+    saveMapId(id);
+    setMapId(id);
+    closeDialogue();
+    setSceneReady(false);
+  };
+
+  // UI callbacks the scene closure calls; kept in a ref so the scene
+  // never captures stale setState wrappers.
+  const uiRef = useRef({
+    setControlledAuto,
+    setNearMemberId,
+    setZoneName,
+    setLoadStatus,
+    openDialogue,
+    closeDialogue,
+    showLocalBubble,
+    openPersonDetail,
+    setFloorFocus: switchFloorFocus,
+  });
+  uiRef.current = {
+    setControlledAuto,
+    setNearMemberId,
+    setZoneName,
+    setLoadStatus,
+    openDialogue,
+    closeDialogue,
+    showLocalBubble,
+    openPersonDetail,
+    setFloorFocus: switchFloorFocus,
+  };
+
+  const rosterKey = people.map((p) => `${p.id}:${p.name}:${p.color}`).join("|");
+
+  // Bottom avatar menu picked a person: jump the camera behind them
+  // and hand over control (from god view too). First mount is handled
+  // by the engine reading controlledIdRef directly.
+  const controlledMountedRef = useRef(false);
+  useEffect(() => {
+    if (!controlledMountedRef.current) {
+      controlledMountedRef.current = true;
+      return;
+    }
+    if (!canControlBoss) return;
+    if (dialogueRef.current?.memberId === controlledId) closeDialogue();
+    if (viewModeRef.current === "god") switchMode("fps");
+    sceneApiRef.current?.switchPerson(controlledId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [controlledId]);
+
+  useEffect(() => {
+    const live: {
+      renderer: THREE.WebGLRenderer | null;
+      canvas: HTMLCanvasElement | null;
+    } = { renderer: null, canvas: null };
+    try {
+      return buildOfficeScene();
+    } catch (err) {
+      try {
+        live.renderer?.forceContextLoss();
+      } catch {
+        // Context already gone; nothing to free.
+      }
+      live.canvas?.remove();
+      setWebglErrorDetail(err instanceof Error ? err.message : String(err));
+      setWebglError(true);
+      setSceneReady(true);
+      return undefined;
+    }
+
+    function buildOfficeScene() {
+      const wrap = wrapRef.current;
+      if (!wrap) return undefined;
+      let disposed = false;
+      const mapPlugin: OfficeMapPlugin = getMapPlugin(mapId);
+      const FH = mapPlugin.floorHeight;
+      const roster = peopleRef.current;
+      const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      uiRef.current.setLoadStatus({ stage: "building", loaded: 0, total: 0, attempt: 1 });
+      uiRef.current.setNearMemberId(null);
+      uiRef.current.setControlledAuto(true);
+
+      let seed = 824472;
+      const rng = () => {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        return seed / 4294967296;
+      };
+
+      const makeCanvas = () => {
+        const c = document.createElement("canvas");
+        c.setAttribute("tabindex", "0");
+        c.setAttribute(
+          "aria-label",
+          `${mapPlugin.name}：FPS第一人称视角（可切第三人称），WASD或摇杆走动，拖动转镜头，走到任何人面前按E对话；上帝视角拖动平移、双指旋转缩放。底部头像展开后点谁切到谁的视角并操作谁，空格跳跃，F键做动作。点击人物打招呼，再点看详情。`,
+        );
+        c.className = "absolute inset-0 h-full w-full touch-none outline-none";
+        c.style.cursor = "grab";
+        return c;
+      };
+
+      // Fresh canvas per attempt: a failed getContext locks that
+      // canvas to the failed mode, so weaker retries on it always
+      // return null (that once made capable Macs look no-WebGL).
+      const rendererAttempts: Omit<THREE.WebGLRendererParameters, "canvas">[] = [
+        { antialias: true, alpha: false, stencil: false },
+        { antialias: true, alpha: false, stencil: false, powerPreference: "high-performance" },
+        { antialias: false, alpha: false, powerPreference: "low-power" },
+        { antialias: false, alpha: true, powerPreference: "low-power" },
+      ];
+      let created: THREE.WebGLRenderer | null = null;
+      let canvas = makeCanvas();
+      let lastCreateError: unknown = null;
+      for (const params of rendererAttempts) {
+        const attemptCanvas = makeCanvas();
+        try {
+          created = new THREE.WebGLRenderer({ canvas: attemptCanvas, ...params });
+          canvas = attemptCanvas;
+          break;
+        } catch (err) {
+          lastCreateError = err;
+          attemptCanvas.remove();
+          created = null;
+        }
+      }
+      if (!created) {
+        setWebglErrorDetail(
+          lastCreateError instanceof Error ? lastCreateError.message : "WebGL 上下文创建失败",
+        );
+        setWebglError(true);
+        setSceneReady(true);
+        return undefined;
+      }
+      const renderer: THREE.WebGLRenderer = created;
+      live.renderer = renderer;
+      live.canvas = canvas;
+      wrap.prepend(canvas);
+      setWebglError(false);
+      setWebglErrorDetail("");
+
+      let contextRetryTimer = 0;
+      const onContextLost = (e: Event) => {
+        e.preventDefault();
+        if (disposed) return;
+        const now = Date.now();
+        const retry = contextRetryRef.current;
+        if (now - retry.windowStart > 60_000) {
+          retry.windowStart = now;
+          retry.count = 0;
+        }
+        if (retry.count < 3) {
+          retry.count += 1;
+          setSceneReady(false);
+          contextRetryTimer = window.setTimeout(() => {
+            if (!disposed) setSceneEpoch((n) => n + 1);
+          }, 700);
+          return;
+        }
+        setWebglErrorDetail("WebGL 上下文反复丢失（显卡切换或驱动重置）");
+        setWebglError(true);
+        setSceneReady(true);
+      };
+      canvas.addEventListener("webglcontextlost", onContextLost);
+
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color(mapPlugin.environment.background);
+      // Both source maps ship fog-free; fog washed the office white.
+      const fogDensity = mapPlugin.environment.fogDensity ?? 0;
+      scene.fog =
+        fogDensity > 0 ? new THREE.FogExp2(mapPlugin.environment.fog, fogDensity) : null;
+      const cam = new THREE.PerspectiveCamera(60, 1, 0.05, 160);
+      cam.rotation.order = "YXZ";
+      renderer.outputColorSpace = THREE.SRGBColorSpace;
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = mapPlugin.environment.exposure;
+      const smallScreen = window.innerWidth < 820;
+      // Web consistency: a desktop-size canvas on a software
+      // renderer (SwiftShader/llvmpipe, some webviews) saturates the
+      // main thread at full pixel ratio + shadows + unlimited fps,
+      // so web showed nothing while the phone (shadows off, 30fps)
+      // rendered. Detect it and use the phone quality profile.
+      let softwareRenderer = false;
+      try {
+        const gl = renderer.getContext();
+        const ext = gl.getExtension("WEBGL_debug_renderer_info");
+        const name = ext
+          ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) ?? "")
+          : "";
+        softwareRenderer = /swiftshader|llvmpipe|software|basic render/i.test(name);
+      } catch {
+        // Keep the normal profile.
+      }
+      const lightProfile = smallScreen || softwareRenderer;
+      const basePixelRatio = Math.min(
+        window.devicePixelRatio || 1,
+        softwareRenderer ? 0.6 : smallScreen ? 1.25 : (mapPlugin.environment.pixelRatioCap ?? 1.4),
+      );
+      renderer.setPixelRatio(basePixelRatio);
+      renderer.shadowMap.enabled = !lightProfile;
+      renderer.shadowMap.type =
+        mapPlugin.environment.shadowType === "soft"
+          ? THREE.PCFSoftShadowMap
+          : THREE.PCFShadowMap;
+      renderer.shadowMap.autoUpdate = false;
+
+      // Soft studio reflections, assigned only to people and metal
+      // building materials: scene.environment would make every PBR
+      // fragment sample the env map (the frame-cost killer on phone
+      // GPUs and software renderers).
+      let envTex: THREE.Texture | null = null;
+      try {
+        const pmrem = new THREE.PMREMGenerator(renderer);
+        envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+        pmrem.dispose();
+      } catch {
+        // No env map: hemisphere + sun still light the room.
+      }
+      const env = mapPlugin.environment;
+      scene.add(
+        new THREE.HemisphereLight(env.hemisphere.sky, env.hemisphere.ground, env.hemisphere.intensity),
+      );
+      const sun = new THREE.DirectionalLight(env.sun.color, env.sun.intensity);
+      sun.position.set(...env.sun.position);
+      sun.castShadow = !lightProfile;
+      const shadowSize = 1024;
+      sun.shadow.mapSize.set(shadowSize, shadowSize);
+      const shadowExtent = env.shadowExtent ?? 12;
+      Object.assign(sun.shadow.camera, {
+        left: -shadowExtent,
+        right: shadowExtent,
+        top: shadowExtent,
+        bottom: -shadowExtent,
+        near: 0.4,
+        far: env.shadowFar ?? 48,
+      });
+      sun.shadow.normalBias = 0.03;
+      sun.shadow.bias = -0.0004;
+      sun.shadow.radius = 4;
+      sun.target.position.set(...(env.sunTarget ?? [0, 0, 0]));
+      scene.add(sun, sun.target);
+      const fill = new THREE.DirectionalLight(env.fill.color, env.fill.intensity);
+      fill.position.set(...env.fill.position);
+      scene.add(fill);
+
+      // Outdoor sky dome + ocean disc (island), rebuilt from the
+      // source HTML's skyGroup: visible in third-person, hidden in
+      // god view. Without it the island floated on a flat colour.
+      const skyGroup = new THREE.Group();
+      if (env.sky) {
+        const skyCanvas = document.createElement("canvas");
+        skyCanvas.width = 1024;
+        skyCanvas.height = 512;
+        const sg = skyCanvas.getContext("2d");
+        if (sg) {
+          const grad = sg.createLinearGradient(0, 0, 0, 512);
+          grad.addColorStop(0, env.sky.stops[0]);
+          grad.addColorStop(0.42, env.sky.stops[1]);
+          grad.addColorStop(0.55, env.sky.stops[2]);
+          grad.addColorStop(1, env.sky.stops[3]);
+          sg.fillStyle = grad;
+          sg.fillRect(0, 0, 1024, 512);
+        }
+        const skyTex = new THREE.CanvasTexture(skyCanvas);
+        skyTex.colorSpace = THREE.SRGBColorSpace;
+        const dome = new THREE.Mesh(
+          new THREE.SphereGeometry(68, 48, 24),
+          new THREE.MeshBasicMaterial({
+            map: skyTex,
+            side: THREE.BackSide,
+            depthWrite: false,
+            toneMapped: false,
+            fog: false,
+          }),
+        );
+        skyGroup.add(dome);
+        if (env.sky.ocean) {
+          const oceanCanvas = document.createElement("canvas");
+          oceanCanvas.width = oceanCanvas.height = 512;
+          const og = oceanCanvas.getContext("2d");
+          if (og) {
+            const grad = og.createRadialGradient(256, 256, 28, 256, 256, 256);
+            grad.addColorStop(0, "#58B4C6");
+            grad.addColorStop(0.7, "#87C9D1");
+            grad.addColorStop(1, "#C1E0DD");
+            og.fillStyle = grad;
+            og.fillRect(0, 0, 512, 512);
+          }
+          const oceanTex = new THREE.CanvasTexture(oceanCanvas);
+          oceanTex.colorSpace = THREE.SRGBColorSpace;
+          const ocean = new THREE.Mesh(
+            new THREE.PlaneGeometry(120, 120),
+            new THREE.MeshBasicMaterial({ map: oceanTex, toneMapped: false, fog: false }),
+          );
+          ocean.rotation.x = -PI / 2;
+          ocean.position.y = env.sky.oceanY ?? -0.34;
+          skyGroup.add(ocean);
+        }
+      }
+      skyGroup.visible = viewModeRef.current !== "god";
+      scene.add(skyGroup);
+
+      // ---------------------------------------------------------- collision
+      type Pt = [number, number];
+      const inStairRect = (x: number, z: number, pad = 0) => {
+        const s = mapPlugin.stair;
+        if (!s) return false;
+        return x > s.x0 - pad && x < s.x1 + pad && z > s.zTop + pad && z < s.zBottom - pad;
+      };
+      const BODY_R = mapPlugin.bodyRadius ?? 0.2;
+      const NAV_R = mapPlugin.navRadius ?? 0.27;
+      const free = (floor: number, x: number, z: number, r = BODY_R, ignore: Pt[] = []) => {
+        const b = mapPlugin.bounds;
+        const inset = Math.max(0.18, r * 0.75);
+        if (x < b.x0 + inset || x > b.x1 - inset || z < b.z0 + inset || z > b.z1 - inset)
+          return false;
+        const wa = mapPlugin.walkArea;
+        if (wa && floor === 0) {
+          const q = 0.18;
+          const inDisc = Math.hypot(x, z) < wa.radius - 0.1;
+          const d = wa.dock;
+          const inDock = d ? x > d[0] + q && x < d[2] - q && z > d[1] && z < d[3] - q : false;
+          if (!inDisc && !inDock) return false;
+        }
+        // The stair ramp is traversed on its centreline (nav) or via
+        // groundFor (manual control), never as flat floor.
+        if (inStairRect(x, z, -0.02)) return false;
+        for (const o of mapPlugin.colliders) {
+          if (o.floor !== floor) continue;
+          if (!(x > o.x0 - r && x < o.x1 + r && z > o.z0 - r && z < o.z1 + r)) continue;
+          if (o.seat) {
+            // Only endpoints actually near this seat count: a start
+            // station on another floor can share the same XZ footprint
+            // and must not shrink the sit-down exemption.
+            const pts = ignore.filter(
+              (p) =>
+                p[0] > o.x0 - 0.12 &&
+                p[0] < o.x1 + 0.12 &&
+                p[1] > o.z0 - 0.12 &&
+                p[1] < o.z1 + 0.12 &&
+                Math.hypot(x - p[0], z - p[1]) < 1.8,
+            );
+            const radius = 0.95;
+            if (pts.some((p) => Math.hypot(x - p[0], z - p[1]) < radius)) continue;
+          }
+          return false;
+        }
+        for (const c of mapPlugin.circles) {
+          if (c.floor !== floor) continue;
+          if (Math.hypot(x - c.x, z - c.z) < c.r + r) return false;
+        }
+        return true;
+      };
+      // Manual-control ground: returns the floor height at (x, z) given
+      // where you are now, or null when blocked. Stairs only enter at
+      // a landing or from the ramp itself; side edges are guarded.
+      const groundFor = (x: number, z: number, lastY: number): number | null => {
+        const s = mapPlugin.stair;
+        const r = BODY_R;
+        if (s && x > s.x0 - r * 0.2 && x < s.x1 + r * 0.2 && z < s.zBottom + 0.09 && z > s.zTop - 0.09) {
+          const h = clamp((s.zBottom - z) / (s.zBottom - s.zTop), 0, 1) * FH;
+          if (Math.abs(h - lastY) > 0.3) return null;
+          return h;
+        }
+        if (lastY > 0.28 && lastY < FH - 0.29) return null;
+        const floor = lastY >= FH - 0.29 ? 1 : 0;
+        if (s) {
+          if (floor === 1 && x > s.x0 - r && z > s.zTop + 0.01 && z < s.zBottom + 0.1 + r) return null;
+          if (floor === 0 && x > s.x0 - r && z < s.zBottom - 0.01 && z > s.zTop + 0.01) return null;
+        }
+        return free(floor, x, z, r) ? floor * FH : null;
+      };
+
+      // ---------------------------------------------------------- nav graph
+      // Grid per floor + a ramp chain up the stair centreline. Route
+      // endpoints must land in the main connected component, so nobody
+      // gets trapped in a furniture pocket and teleports out.
+      const STEP = 0.26;
+      const bnd = mapPlugin.bounds;
+      const NX = Math.max(2, Math.floor((bnd.x1 - bnd.x0 - 0.4) / STEP) + 1);
+      const NZ = Math.max(2, Math.floor((bnd.z1 - bnd.z0 - 0.4) / STEP) + 1);
+      const gridX = (i: number) => bnd.x0 + 0.2 + i * STEP;
+      const gridZ = (j: number) => bnd.z0 + 0.2 + j * STEP;
+      interface NavNode {
+        x: number;
+        y: number;
+        z: number;
+        floor: number;
+        ramp: boolean;
+      }
+      const nodes: NavNode[] = [];
+      const nodeIndex = (floor: number, i: number, j: number) => floor * NX * NZ + j * NX + i;
+      for (let floor = 0; floor < mapPlugin.floors; floor++)
+        for (let j = 0; j < NZ; j++)
+          for (let i = 0; i < NX; i++)
+            nodes.push({ x: gridX(i), y: floor * FH, z: gridZ(j), floor, ramp: false });
+      const rampStart = nodes.length;
+      if (mapPlugin.stair) {
+        const s = mapPlugin.stair;
+        const count = Math.max(2, Math.ceil((s.zBottom - s.zTop) / 0.38));
+        for (let k = 0; k <= count; k++) {
+          const z = s.zBottom + 0.32 + ((s.zTop - 0.32 - (s.zBottom + 0.32)) * k) / count;
+          const y = clamp((s.zBottom - z) / (s.zBottom - s.zTop), 0, 1) * FH;
+          nodes.push({ x: s.centerX, y, z, floor: y > FH / 2 ? 1 : 0, ramp: true });
+        }
+      }
+      const legal = nodes.map((n) => n.ramp || free(n.floor, n.x, n.z, NAV_R));
+      const neighbours = (idx: number): number[] => {
+        const n = nodes[idx];
+        if (!n) return [];
+        const out: number[] = [];
+        if (n.ramp) {
+          if (idx > rampStart) out.push(idx - 1);
+          if (idx < nodes.length - 1) out.push(idx + 1);
+          // Ramp ends connect to nearby legal grid nodes on their floor.
+          const atEnd = idx === rampStart || idx === nodes.length - 1;
+          if (atEnd) {
+            for (let k = 0; k < rampStart; k++) {
+              const g = nodes[k];
+              if (!g || !legal[k] || g.floor !== n.floor) continue;
+              if (Math.hypot(g.x - n.x, g.z - n.z) < 0.8) out.push(k);
+            }
+          }
+          return out;
+        }
+        const i = Math.round((n.x - bnd.x0 - 0.2) / STEP);
+        const j = Math.round((n.z - bnd.z0 - 0.2) / STEP);
+        for (const [h, v] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]] as [number, number][]) {
+          const ti = i + h;
+          const tj = j + v;
+          if (ti < 0 || tj < 0 || ti >= NX || tj >= NZ) continue;
+          const k = nodeIndex(n.floor, ti, tj);
+          if (!legal[k]) continue;
+          if (h && v && (!legal[nodeIndex(n.floor, i + h, j)] || !legal[nodeIndex(n.floor, i, j + v)]))
+            continue;
+          out.push(k);
+        }
+        // Landing grid nodes connect onto the ramp ends.
+        if (mapPlugin.stair && nodes.length > rampStart) {
+          for (const end of [rampStart, nodes.length - 1]) {
+            const g = nodes[end];
+            if (g && g.floor === n.floor && Math.hypot(g.x - n.x, g.z - n.z) < 0.8) out.push(end);
+          }
+        }
+        return out;
+      };
+      const comp = new Int32Array(nodes.length).fill(-1);
+      let mainComp = -1;
+      {
+        let compCount = 0;
+        let mainSize = 0;
+        for (let sIdx = 0; sIdx < nodes.length; sIdx++) {
+          if (!legal[sIdx] || (comp[sIdx] ?? -1) >= 0) continue;
+          const cid = compCount++;
+          const stack = [sIdx];
+          comp[sIdx] = cid;
+          let size = 0;
+          while (stack.length) {
+            const cur = stack.pop() as number;
+            size++;
+            for (const k of neighbours(cur)) {
+              if (!legal[k] || (comp[k] ?? -1) >= 0) continue;
+              comp[k] = cid;
+              stack.push(k);
+            }
+          }
+          if (size > mainSize) {
+            mainSize = size;
+            mainComp = cid;
+          }
+        }
+      }
+      function clearLine(
+        floor: number,
+        x: number,
+        z: number,
+        xx: number,
+        zz: number,
+        ignore: Pt[] = [],
+        r = NAV_R,
+      ) {
+        const len = Math.hypot(xx - x, zz - z);
+        const n = Math.max(1, Math.ceil(len / 0.09));
+        for (let j = 1; j <= n; j++)
+          if (!free(floor, x + ((xx - x) * j) / n, z + ((zz - z) * j) / n, r, ignore)) return false;
+        return true;
+      }
+      function nearNode(x: number, y: number, z: number, floor: number, ignore: Pt[]): number {
+        const cand: [number, number][] = [];
+        for (let k = 0; k < nodes.length; k++) {
+          const n = nodes[k];
+          if (!n || !legal[k] || comp[k] !== mainComp || n.floor !== floor) continue;
+          cand.push([(n.x - x) ** 2 + (n.z - z) ** 2 + (n.y - y) ** 2 * 4, k]);
+        }
+        cand.sort((p, q) => p[0] - q[0]);
+        for (const [, k] of cand.slice(0, 70)) {
+          const n = nodes[k];
+          if (!n) continue;
+          if (n.ramp) {
+            if (Math.hypot(n.x - x, n.z - z) < 0.85 && Math.abs(n.y - y) < 0.6) return k;
+            continue;
+          }
+          if (clearLine(floor, x, z, n.x, n.z, ignore)) return k;
+        }
+        return cand[0]?.[1] ?? -1;
+      }
+      type PathPt = [number, number, number];
+      function route(
+        from: { x: number; y: number; z: number },
+        to: MapStation,
+      ): PathPt[] {
+        const toY = to.floor * FH;
+        const fromFloor = from.y > FH * 0.55 ? 1 : 0;
+        const ignore: Pt[] = [
+          [from.x, from.z],
+          [to.x, to.z],
+        ];
+        if (fromFloor === to.floor && Math.abs(from.y - toY) < 0.3) {
+          if (clearLine(to.floor, from.x, from.z, to.x, to.z, ignore)) return [[to.x, toY, to.z]];
+        }
+        const a = nearNode(from.x, from.y, from.z, fromFloor, ignore);
+        const bIdx = nearNode(to.x, toY, to.z, to.floor, ignore);
+        if (a < 0 || bIdx < 0) return [];
+        const goal = nodes[bIdx];
+        if (!goal) return [];
+        const dist = (k: number) => {
+          const n = nodes[k];
+          return n ? Math.hypot(n.x - goal.x, n.y - goal.y, n.z - goal.z) : Infinity;
+        };
+        const gScore = new Map<number, number>([[a, 0]]);
+        const prev = new Map<number, number>();
+        const closed = new Set<number>();
+        const heap: [number, number][] = [[dist(a), a]];
+        const heapPush = (item: [number, number]) => {
+          heap.push(item);
+          let i = heap.length - 1;
+          while (i > 0) {
+            const parent = (i - 1) >> 1;
+            if ((heap[parent]?.[0] ?? Infinity) <= item[0]) break;
+            heap[i] = heap[parent] as [number, number];
+            i = parent;
+          }
+          heap[i] = item;
+        };
+        const heapPop = (): number | undefined => {
+          const top = heap[0]?.[1];
+          const last = heap.pop();
+          if (heap.length && last) {
+            let i = 0;
+            for (;;) {
+              const l = i * 2 + 1;
+              const rgt = l + 1;
+              let child = -1;
+              if (l < heap.length && (heap[l]?.[0] ?? Infinity) < last[0]) child = l;
+              if (
+                rgt < heap.length &&
+                (heap[rgt]?.[0] ?? Infinity) < (child >= 0 ? (heap[child]?.[0] ?? Infinity) : last[0])
+              )
+                child = rgt;
+              if (child < 0) break;
+              heap[i] = heap[child] as [number, number];
+              i = child;
+            }
+            heap[i] = last;
+          }
+          return top;
+        };
+        while (heap.length) {
+          const q = heapPop();
+          if (q === undefined) break;
+          if (q === bIdx) {
+            const raw: PathPt[] = [[to.x, toY, to.z]];
+            for (let n: number | undefined = q; n !== undefined; n = prev.get(n)) {
+              const node = nodes[n];
+              if (node) raw.push([node.x, node.y, node.z]);
+            }
+            raw.reverse();
+            // Greedy shortcutting within one floor; ramp points stay.
+            const simple: PathPt[] = [];
+            let cur: PathPt = [from.x, from.y, from.z];
+            let i = 0;
+            while (i < raw.length) {
+              let k = raw.length - 1;
+              const rk = () => raw[k] ?? cur;
+              while (
+                k > i &&
+                (Math.abs(rk()[1] - cur[1]) > 0.05 ||
+                  !clearLine(
+                    cur[1] > FH * 0.55 ? 1 : 0,
+                    cur[0],
+                    cur[2],
+                    rk()[0],
+                    rk()[2],
+                    ignore,
+                  ))
+              )
+                k--;
+              simple.push(rk());
+              cur = rk();
+              i = k + 1;
+            }
+            return simple;
+          }
+          if (closed.has(q)) continue;
+          closed.add(q);
+          const qNode = nodes[q];
+          if (!qNode) continue;
+          for (const k of neighbours(q)) {
+            if (!legal[k] || closed.has(k)) continue;
+            const n = nodes[k];
+            if (!n) continue;
+            const gg =
+              (gScore.get(q) ?? 0) + Math.hypot(n.x - qNode.x, n.y - qNode.y, n.z - qNode.z);
+            if (gg < (gScore.get(k) ?? Infinity)) {
+              gScore.set(k, gg);
+              prev.set(k, q);
+              heapPush([gg + dist(k), k]);
+            }
+          }
+        }
+        return [];
+      }
+
+      // ---------------------------------------------------------- characters
+      const targets: THREE.Object3D[] = [];
+      function art(w: number, h: number, fn: (g: CanvasRenderingContext2D) => void) {
+        const c = document.createElement("canvas");
+        c.width = w;
+        c.height = h;
+        const g = c.getContext("2d");
+        if (g) fn(g);
+        const tx = new THREE.CanvasTexture(c);
+        tx.colorSpace = THREE.SRGBColorSpace;
+        tx.anisotropy = 4;
+        return tx;
+      }
+      const parseColor = (hex: string, fallback: number) => {
+        const n = parseInt(hex.replace("#", ""), 16);
+        return Number.isFinite(n) ? n : fallback;
+      };
+      const hairPal = [0x4c352c, 0x423331, 0x332f2e, 0x9a543d, 0x634334, 0x59392b, 0x8e563d];
+      const skinPal = [0xf1c19a, 0xf5c5a2, 0xe6b18c, 0xf2c4a3, 0xeab38d, 0xeac09b, 0xe9b393];
+      const pantsPal = [0x443e37, 0x775b4b, 0x3b4d57, 0x775b47, 0x3f5050, 0x5a5043, 0x454554];
+      const SPH = new THREE.SphereGeometry(1, 18, 14);
+      const BOX = new THREE.BoxGeometry(1, 1, 1);
+      const CYL = new THREE.CylinderGeometry(1, 1, 1, 18);
+
+      interface Actor {
+        person: Person;
+        root: THREE.Group;
+        rig: THREE.Group;
+        hips: THREE.Group;
+        body: THREE.Group;
+        neck: THREE.Group;
+        arms: [THREE.Group, THREE.Group][];
+        legs: [THREE.Group, THREE.Group][];
+        cup: THREE.Group;
+        drawBadgeCard: (status: SceneStatus) => void;
+        badgeTex: THREE.CanvasTexture;
+        model?: THREE.Group;
+        mixer?: THREE.AnimationMixer;
+        clips?: Map<string, THREE.AnimationAction>;
+        clipName?: string;
+        modelLift: number;
+        seatFwd: number;
+        greetUntil?: number;
+        reactStart: number;
+        reactUntil: number;
+        pokes: number;
+        lastPokeAt: number;
+        lineIndex: number;
+        ring: THREE.Mesh;
+        ringMat: THREE.MeshBasicMaterial;
+        badgeStatus: SceneStatus;
+        path: PathPt[];
+        walking: boolean;
+        dest: MapStation | null;
+        action: StationAction;
+        hold: number;
+        heading: number;
+        phase: number;
+        speed: number;
+        seq: number;
+        forcedKey: string;
+        retryIn: number;
+        anchorX: number;
+        anchorZ: number;
+        stuckT: number;
+        yieldUntil: number;
+        arrivalRetries: number;
+        vacateAt: number;
+        chatUntil: number;
+        encounterCooldownUntil: number;
+        /** Restored spot is honoured until this time (no forced move). */
+        graceUntil: number;
+        graceStatus: string;
+        /** V4 game-action clip for tap reactions / idle / jump. */
+        reactClip: string;
+        actionClip: string;
+        actionUntil: number;
+        nextIdleAt: number;
+      }
+      const actors: Actor[] = [];
+
+      function part(
+        parent: THREE.Object3D,
+        geo: THREE.BufferGeometry,
+        color: number,
+        x: number,
+        y: number,
+        z: number,
+        sx: number,
+        sy: number,
+        sz: number,
+        ownerId?: string,
+      ) {
+        const mesh = new THREE.Mesh(
+          geo,
+          new THREE.MeshStandardMaterial({ color, roughness: 0.82 }),
+        );
+        mesh.position.set(x, y, z);
+        mesh.scale.set(sx, sy, sz);
+        if (ownerId) {
+          mesh.userData.ownerId = ownerId;
+          targets.push(mesh);
+        }
+        parent.add(mesh);
+        return mesh;
+      }
+      const grp = (parent: THREE.Object3D, x = 0, y = 0, z = 0) => {
+        const g = new THREE.Group();
+        g.position.set(x, y, z);
+        parent.add(g);
+        return g;
+      };
+
+      // Procedural chibi stand-in until the Mint model lands (and the
+      // fallback if it never does): coloured sweater, hair shell, eyes,
+      // chest 工牌， swinging arms/legs.
+      function character(person: Person, i: number): Actor {
+        const ownerId = `p:${person.id}`;
+        const jacket = parseColor(person.color, 0x336150);
+        const hair = hairPal[i % hairPal.length] ?? 0x4c352c;
+        const skin = skinPal[i % skinPal.length] ?? 0xf1c19a;
+        const pants = pantsPal[i % pantsPal.length] ?? 0x443e37;
+        const root = grp(scene);
+        root.userData.ownerId = ownerId;
+        const rig = grp(root);
+        const hips = grp(rig, 0, 0.54, 0);
+        const body = grp(hips);
+        part(body, SPH, jacket, 0, 0.24, 0, 0.216, 0.276, 0.154, ownerId);
+        part(body, SPH, 0xf3deba, 0, 0.42, 0.018, 0.157, 0.075, 0.14);
+        // 工牌 pinned flat on the chest — part of the outfit, redrawn
+        // when the status changes. Same texture rides the Mint model.
+        const badgeCanvas = document.createElement("canvas");
+        badgeCanvas.width = 256;
+        badgeCanvas.height = 320;
+        const badgeTex = new THREE.CanvasTexture(badgeCanvas);
+        badgeTex.colorSpace = THREE.SRGBColorSpace;
+        const drawBadgeCard = (status: SceneStatus) => {
+          const g = badgeCanvas.getContext("2d");
+          if (!g) return;
+          g.clearRect(0, 0, 256, 320);
+          const rr = (x: number, y: number, w: number, h: number, r: number) => {
+            g.beginPath();
+            if (typeof g.roundRect === "function") g.roundRect(x, y, w, h, r);
+            else g.rect(x, y, w, h);
+          };
+          g.fillStyle = "#fffdf2";
+          rr(6, 6, 244, 308, 26);
+          g.fill();
+          g.strokeStyle = "#d8c9a3";
+          g.lineWidth = 5;
+          g.stroke();
+          g.fillStyle = person.isBoss ? "#d9a441" : person.color;
+          rr(6, 6, 244, 58, 26);
+          g.fill();
+          g.fillRect(6, 40, 244, 24);
+          g.textAlign = "center";
+          g.fillStyle = "#263f35";
+          const nameSize = person.name.length > 4 ? 52 : person.name.length > 2 ? 66 : 84;
+          g.font = `900 ${nameSize}px "PingFang SC","Noto Sans CJK SC",sans-serif`;
+          g.fillText(person.name, 128, 168, 228);
+          g.font = `700 40px "PingFang SC","Noto Sans CJK SC",sans-serif`;
+          g.fillStyle = "#7a6f5c";
+          g.fillText(person.isBoss ? "老板" : "员工", 128, 226);
+          g.fillStyle = STATUS_DOT[status];
+          g.beginPath();
+          g.arc(78, 276, 15, 0, 2 * PI);
+          g.fill();
+          g.fillStyle = "#5c5546";
+          g.font = `700 38px "PingFang SC","Noto Sans CJK SC",sans-serif`;
+          g.textAlign = "left";
+          g.fillText(STATUS_LABEL[status].replace("讨论中", "").replace("休息", ""), 104, 290);
+          badgeTex.needsUpdate = true;
+        };
+        drawBadgeCard(person.status);
+        const card = new THREE.Mesh(
+          new THREE.PlaneGeometry(0.2, 0.25),
+          new THREE.MeshStandardMaterial({ map: badgeTex, roughness: 0.65 }),
+        );
+        card.position.set(0.08, 0.26, 0.175);
+        card.rotation.set(-0.1, 0.1, 0.03);
+        card.userData.ownerId = ownerId;
+        targets.push(card);
+        body.add(card);
+        const neck = grp(body, 0, 0.57, 0);
+        part(neck, SPH, hair, 0, 0.1, -0.055, 0.235, 0.23, 0.205, ownerId);
+        part(neck, SPH, skin, 0, 0.055, 0.015, 0.205, 0.2, 0.175, ownerId);
+        // Cat ears, like the Mint models they stand in for.
+        for (const s of [-1, 1]) {
+          const ear = part(neck, new THREE.ConeGeometry(0.075, 0.16, 10), hair, 0.13 * s, 0.3, -0.02, 1, 1, 1);
+          ear.rotation.z = -0.25 * s;
+          part(neck, SPH, 0x33231d, 0.075 * s, 0.07, 0.175, 0.026, 0.04, 0.02);
+          part(neck, SPH, 0xf2a0a0, 0.13 * s, -0.01, 0.155, 0.04, 0.025, 0.02);
+        }
+        const arms: [THREE.Group, THREE.Group][] = [];
+        const legs: [THREE.Group, THREE.Group][] = [];
+        for (const s of [-1, 1]) {
+          const arm = grp(body, 0.194 * s, 0.349, 0);
+          part(arm, SPH, jacket, 0.009 * s, -0.102, 0, 0.078, 0.14, 0.092);
+          const elbow = grp(arm, 0.012 * s, -0.204, 0);
+          part(elbow, SPH, jacket, 0, -0.064, 0, 0.069, 0.085, 0.075);
+          part(elbow, SPH, skin, 0, -0.154, 0.012, 0.069, 0.081, 0.069);
+          arms.push([arm, elbow]);
+          const leg = grp(hips, 0.089 * s, 0, 0);
+          part(leg, SPH, pants, 0, -0.108, 0, 0.087, 0.142, 0.101);
+          const knee = grp(leg, 0, -0.216, 0);
+          part(knee, SPH, pants, 0, -0.093, 0, 0.08, 0.115, 0.086);
+          part(knee, SPH, 0xe8d5ae, 0, -0.197, 0.055, 0.087, 0.061, 0.139);
+          legs.push([leg, knee]);
+        }
+        const cup = grp(arms[1]?.[1] ?? body, 0, -0.14, 0.02);
+        part(cup, CYL, 0xf7f0dd, 0, 0.024, 0.063, 0.059, 0.107, 0.059);
+        part(cup, CYL, 0x60422d, 0, 0.079, 0.063, 0.052, 0.005, 0.052);
+        cup.visible = false;
+        // Soft blob shadow (the building casts the real ones).
+        const blob = new THREE.Mesh(
+          new THREE.CircleGeometry(0.34, 24),
+          new THREE.MeshBasicMaterial({ color: 0x1d2b24, transparent: true, opacity: 0.22, depthWrite: false }),
+        );
+        blob.rotation.x = -PI / 2;
+        blob.position.y = 0.015;
+        root.add(blob);
+        const ringMat = new THREE.MeshBasicMaterial({
+          color: person.isBoss ? 0xd9a441 : jacket,
+          transparent: true,
+          opacity: 0,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        });
+        const ring = new THREE.Mesh(new THREE.RingGeometry(0.34, 0.44, 40), ringMat);
+        ring.rotation.x = -PI / 2;
+        ring.position.y = 0.03;
+        root.add(ring);
+        const actor: Actor = {
+          person,
+          root,
+          rig,
+          hips,
+          body,
+          neck,
+          arms,
+          legs,
+          cup,
+          drawBadgeCard,
+          badgeTex,
+          modelLift: 0,
+          seatFwd: 0,
+          badgeStatus: person.status,
+          path: [],
+          walking: false,
+          dest: null,
+          action: "stand",
+          hold: 3 + i * 1.7,
+          heading: 0,
+          phase: i * 0.81,
+          speed: 1.12 + (i % 3) * 0.14,
+          seq: 0,
+          forcedKey: "",
+          retryIn: 0,
+          anchorX: 0,
+          anchorZ: 0,
+          stuckT: 0,
+          yieldUntil: 0,
+          arrivalRetries: 0,
+          vacateAt: 0,
+          chatUntil: 0,
+          encounterCooldownUntil: 0,
+          graceUntil: 0,
+          graceStatus: "",
+          reactClip: "Wave",
+          actionClip: "",
+          actionUntil: 0,
+          nextIdleAt: performance.now() + 25_000 + i * 9_000,
+          reactStart: 0,
+          reactUntil: 0,
+          pokes: 0,
+          lastPokeAt: 0,
+          lineIndex: 0,
+          ring,
+          ringMat,
+        };
+        actors.push(actor);
+        const spec = roleModelSpec(person);
+        if (spec) loadRoleModel(actor, spec);
+        return actor;
+      }
+
+      // Model files ship pre-gzipped (.glb.gz): the gateway does not
+      // reliably compress .glb. Fetch manually so the loading pill can
+      // show real progress and a stalled download aborts into a
+      // cache-busting retry instead of hanging forever. If the server
+      // already decoded the gzip, the bytes start with the glTF magic.
+      async function fetchGlbBytes(
+        url: string,
+        onProgress?: (loaded: number, total: number) => void,
+      ): Promise<ArrayBuffer> {
+        const ctrl = new AbortController();
+        let stall = window.setTimeout(() => ctrl.abort(), 15_000);
+        const bump = () => {
+          window.clearTimeout(stall);
+          stall = window.setTimeout(() => ctrl.abort(), 15_000);
+        };
+        try {
+          const res = await fetch(url, { signal: ctrl.signal });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const total = Number(res.headers.get("content-length") ?? 0) || 0;
+          let bytes: Uint8Array;
+          if (res.body && typeof res.body.getReader === "function") {
+            const reader = res.body.getReader();
+            const chunks: Uint8Array[] = [];
+            let loaded = 0;
+            for (;;) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              if (value) {
+                chunks.push(value);
+                loaded += value.byteLength;
+                bump();
+                onProgress?.(loaded, total);
+              }
+            }
+            bytes = new Uint8Array(loaded);
+            let off = 0;
+            for (const chunk of chunks) {
+              bytes.set(chunk, off);
+              off += chunk.byteLength;
+            }
+          } else {
+            bytes = new Uint8Array(await res.arrayBuffer());
+            onProgress?.(bytes.byteLength, total || bytes.byteLength);
+          }
+          if (bytes[0] === 0x1f && bytes[1] === 0x8b) {
+            const stream = new Blob([bytes as BlobPart])
+              .stream()
+              .pipeThrough(new DecompressionStream("gzip"));
+            return await new Response(stream).arrayBuffer();
+          }
+          return bytes.buffer as ArrayBuffer;
+        } finally {
+          window.clearTimeout(stall);
+        }
+      }
+
+      type TemplateGltf = Awaited<ReturnType<GLTFLoader["loadAsync"]>>;
+      let templateGltf: TemplateGltf | null = null;
+      let templateFailed = false;
+      const templateWaiters: ((gltf: TemplateGltf) => void)[] = [];
+      function withTemplate(cb: (gltf: TemplateGltf) => void) {
+        if (templateGltf) {
+          cb(templateGltf);
+          return;
+        }
+        if (templateFailed) return;
+        templateWaiters.push(cb);
+        if (templateWaiters.length > 1) return;
+        let attempts = 0;
+        const loadTemplate = async () => {
+          attempts += 1;
+          const attempt = attempts;
+          const url =
+            attempt === 1 ? mintTemplateUrl : `${mintTemplateUrl}?retry=${attempt}-${Date.now()}`;
+          try {
+            const buf = await fetchGlbBytes(url);
+            const gltf = await new GLTFLoader().parseAsync(buf, "");
+            if (disposed) return;
+            templateGltf = gltf;
+            for (const waiter of templateWaiters.splice(0)) waiter(gltf);
+            maybeReady();
+          } catch {
+            if (disposed) return;
+            if (attempts < 3) window.setTimeout(() => void loadTemplate(), attempts * 900);
+            else {
+              templateFailed = true;
+              templateWaiters.length = 0;
+              maybeReady();
+            }
+          }
+        };
+        void loadTemplate();
+      }
+
+      function loadRoleModel(actor: Actor, spec: RoleModelSpec) {
+        const ownerId = `p:${actor.person.id}`;
+        const diffuseReady: Promise<THREE.Texture | null> = spec.diffuseUrl
+          ? new THREE.TextureLoader()
+              .loadAsync(spec.diffuseUrl)
+              .catch(() =>
+                new THREE.TextureLoader().loadAsync(`${spec.diffuseUrl}?retry=${Date.now()}`),
+              )
+              .then(
+                (tex) => {
+                  tex.flipY = false;
+                  tex.colorSpace = THREE.SRGBColorSpace;
+                  tex.wrapS = THREE.RepeatWrapping;
+                  tex.wrapT = THREE.RepeatWrapping;
+                  tex.anisotropy = 4;
+                  return tex;
+                },
+                () => null,
+              )
+          : Promise.resolve(null);
+        withTemplate((gltf) => {
+          {
+            if (disposed) return;
+            const inner = cloneSkeleton(gltf.scene) as THREE.Group;
+            const scale = 0.78;
+            inner.scale.setScalar(scale);
+            inner.position.set(-0.1 * scale, 0.954955 * scale, -0.2 * scale);
+            inner.traverse((o) => {
+              if (o instanceof THREE.Mesh) {
+                o.userData.ownerId = ownerId;
+                o.frustumCulled = false;
+                if (o instanceof THREE.SkinnedMesh) {
+                  const m = (o.material as THREE.MeshStandardMaterial).clone();
+                  m.metalness = 0;
+                  m.roughness = 0.92;
+                  m.envMapIntensity = 0.35;
+                  if (envTex) m.envMap = envTex;
+                  o.material = m;
+                  void diffuseReady.then((diffuse) => {
+                    if (diffuse && !disposed) {
+                      m.map = diffuse;
+                      m.needsUpdate = true;
+                    }
+                  });
+                }
+                targets.push(o);
+              }
+            });
+            const model = new THREE.Group();
+            model.add(inner);
+            scene.add(model);
+            actor.model = model;
+            const mixer = new THREE.AnimationMixer(inner);
+            actor.mixer = mixer;
+            actor.clips = new Map(
+              gltf.animations.map((clip) => [clip.name, mixer.clipAction(clip)]),
+            );
+            const chest = inner.getObjectByName("Chest");
+            if (chest) {
+              const card = new THREE.Mesh(
+                new THREE.PlaneGeometry(0.24, 0.3),
+                new THREE.MeshStandardMaterial({ map: actor.badgeTex, roughness: 0.65 }),
+              );
+              card.position.set(0.12, -0.04, 0.245);
+              card.rotation.set(-0.12, 0.08, 0.03);
+              card.userData.ownerId = ownerId;
+              chest.add(card);
+              targets.push(card);
+            }
+            if (actor.person.isBoss) {
+              const head = inner.getObjectByName("Head");
+              if (head) {
+                const gold = new THREE.MeshStandardMaterial({
+                  color: 0xd9a441,
+                  metalness: 0.55,
+                  roughness: 0.32,
+                  side: THREE.DoubleSide,
+                });
+                const crown = new THREE.Group();
+                crown.position.set(0, 0.56, 0.02);
+                crown.rotation.set(-0.07, 0, 0.14);
+                crown.scale.setScalar(1.4);
+                crown.add(
+                  new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.165, 0.09, 24, 1, true), gold),
+                );
+                const rim = new THREE.Mesh(new THREE.TorusGeometry(0.163, 0.017, 10, 28), gold);
+                rim.rotation.x = PI / 2;
+                rim.position.y = -0.045;
+                crown.add(rim);
+                for (let i = 0; i < 5; i++) {
+                  const ang = (i / 5) * PI * 2 + PI / 2;
+                  const spike = new THREE.Mesh(new THREE.ConeGeometry(0.042, 0.14, 8), gold);
+                  spike.position.set(Math.cos(ang) * 0.142, 0.1, Math.sin(ang) * 0.142);
+                  crown.add(spike);
+                  const tip = new THREE.Mesh(new THREE.SphereGeometry(0.024, 10, 8), gold);
+                  tip.position.set(Math.cos(ang) * 0.142, 0.185, Math.sin(ang) * 0.142);
+                  crown.add(tip);
+                }
+                const gem = new THREE.Mesh(
+                  new THREE.OctahedronGeometry(0.04),
+                  new THREE.MeshStandardMaterial({
+                    color: 0x1f7a5c,
+                    emissive: 0x0d3d2c,
+                    roughness: 0.25,
+                  }),
+                );
+                gem.position.set(0, 0, 0.16);
+                gem.scale.set(1, 1.25, 0.55);
+                crown.add(gem);
+                crown.traverse((o) => {
+                  if (o instanceof THREE.Mesh) {
+                    o.userData.ownerId = ownerId;
+                    o.frustumCulled = false;
+                    targets.push(o);
+                  }
+                });
+                head.add(crown);
+              }
+            }
+            actor.rig.visible = false;
+            actor.clipName = undefined;
+            if (actor.person.isBoss) actor.greetUntil = performance.now() + 4200;
+            if (spec.accessoryUrl) {
+              const loadAccessory = async (url: string, isRetry: boolean) => {
+                try {
+                  const buf = await fetchGlbBytes(url);
+                  const acc = await new GLTFLoader().parseAsync(buf, "");
+                  if (disposed) return;
+                  for (const node of [...acc.scene.children]) {
+                    const boneName = node.userData.attached_to as string | undefined;
+                    const bone = boneName ? inner.getObjectByName(boneName) : undefined;
+                    if (!bone) continue;
+                    node.traverse((o) => {
+                      if (o instanceof THREE.Mesh) {
+                        o.userData.ownerId = ownerId;
+                        o.frustumCulled = false;
+                        targets.push(o);
+                      }
+                    });
+                    bone.add(node);
+                  }
+                } catch {
+                  if (!isRetry && !disposed && spec.accessoryUrl)
+                    void loadAccessory(`${spec.accessoryUrl}?retry=${Date.now()}`, true);
+                }
+              };
+              void loadAccessory(spec.accessoryUrl, false);
+            }
+          }
+        });
+      }
+
+      function setClip(
+        a: Actor,
+        name: string,
+        timeScale = 1,
+        mode: "loop" | "once" | "hold" = "loop",
+      ) {
+        if (!a.mixer || !a.clips) return;
+        const next = a.clips.get(name) ?? a.clips.get("Idle");
+        if (!next) return;
+        if (a.clipName !== name) {
+          const prev = a.clipName ? a.clips.get(a.clipName) : undefined;
+          next.reset();
+          next.setLoop(mode === "loop" ? THREE.LoopRepeat : THREE.LoopOnce, Infinity);
+          next.clampWhenFinished = mode !== "loop";
+          if (mode === "hold") next.time = Math.max(0, next.getClip().duration - 0.01);
+          next.timeScale = timeScale;
+          next.fadeIn(0.18).play();
+          prev?.fadeOut(0.18);
+          a.clipName = name;
+        } else {
+          next.timeScale = timeScale;
+        }
+      }
+
+      roster.forEach((p, i) => character(p, i));
+      const bossActor = actors[0] as Actor;
+
+      // ---------------------------------------------------------- tap greeting
+      interface Spark {
+        sprite: THREE.Sprite;
+        mat: THREE.SpriteMaterial;
+        t0: number;
+        x: number;
+        y: number;
+        z: number;
+        vx: number;
+        vy: number;
+        vz: number;
+        size: number;
+      }
+      const sparks: Spark[] = [];
+      const sparkTex = art(128, 128, (g) => {
+        g.clearRect(0, 0, 128, 128);
+        g.fillStyle = "#ffffff";
+        g.beginPath();
+        g.moveTo(64, 6);
+        g.quadraticCurveTo(64, 64, 122, 64);
+        g.quadraticCurveTo(64, 64, 64, 122);
+        g.quadraticCurveTo(64, 64, 6, 64);
+        g.quadraticCurveTo(64, 64, 64, 6);
+        g.fill();
+      });
+      function burstSparks(x: number, y: number, z: number, color: number) {
+        if (reduced) return;
+        for (let k = 0; k < 8; k++) {
+          const mat = new THREE.SpriteMaterial({
+            map: sparkTex,
+            color,
+            transparent: true,
+            depthWrite: false,
+          });
+          const sprite = new THREE.Sprite(mat);
+          const ang = (k / 8) * 2 * PI + rng() * 0.6;
+          const spark: Spark = {
+            sprite,
+            mat,
+            t0: performance.now(),
+            x,
+            y: y + rng() * 0.25,
+            z,
+            vx: Math.cos(ang) * (0.35 + rng() * 0.4),
+            vy: 0.55 + rng() * 0.5,
+            vz: Math.sin(ang) * (0.35 + rng() * 0.4),
+            size: 0.13 + rng() * 0.12,
+          };
+          sprite.position.set(spark.x, spark.y, spark.z);
+          sprite.scale.setScalar(0.01);
+          scene.add(sprite);
+          sparks.push(spark);
+        }
+      }
+      function stepSparks() {
+        const now = performance.now();
+        for (let k = sparks.length - 1; k >= 0; k--) {
+          const s = sparks[k];
+          if (!s) continue;
+          const t = (now - s.t0) / 950;
+          if (t >= 1) {
+            scene.remove(s.sprite);
+            s.mat.dispose();
+            sparks.splice(k, 1);
+            continue;
+          }
+          const sec = t * 0.95;
+          s.sprite.position.set(s.x + s.vx * sec, s.y + s.vy * sec - 0.35 * sec * sec, s.z + s.vz * sec);
+          s.sprite.scale.setScalar(s.size * Math.sin(Math.min(1, t * 1.15) * PI));
+          s.mat.opacity = 1 - t * t;
+          s.mat.rotation = t * 2.2;
+        }
+      }
+
+      const REACT_MS = 3400;
+      // V4 game actions cycled on tap (standing only, per the
+      // template's state-machine guidance).
+      const FUN_CLIPS: [string, number][] = [
+        ["Wave", 2200],
+        ["Cheer", 2500],
+        ["Clap", 2600],
+        ["Spin", 2000],
+        ["HappyHop", 2700],
+        ["Point", 2800],
+        ["Dance", 3200],
+        ["Jump", 1500],
+        ["PhotoPose", 2600],
+        ["Talk", 2450],
+      ];
+      function triggerReaction(a: Actor, faceTarget?: { x: number; z: number }): boolean {
+        const now = performance.now();
+        if (now < a.reactUntil) return false;
+        const person = peopleRef.current.find((p) => p.id === a.person.id) ?? a.person;
+        const standing =
+          !a.walking &&
+          person.status !== "offline" &&
+          a.action !== "type" &&
+          a.action !== "meet" &&
+          a.action !== "rest" &&
+          a.action !== "sip";
+        const fun = FUN_CLIPS[a.lineIndex % FUN_CLIPS.length] ?? FUN_CLIPS[0];
+        a.reactClip = standing && fun ? fun[0] : "Talk";
+        a.reactStart = now;
+        a.reactUntil = now + (standing && fun ? Math.max(REACT_MS, fun[1]) : REACT_MS);
+        a.pokes = now - a.lastPokeAt < 12_000 ? a.pokes + 1 : 1;
+        a.lastPokeAt = now;
+        let line: string;
+        if (a.pokes >= 3) {
+          line = pokeLine(person);
+          a.pokes = 0;
+        } else {
+          const lines = greetingLines(person, propsRef.current.doingTitles[person.id]);
+          line = lines[a.lineIndex % lines.length] ?? lines[0] ?? "在呢！";
+          a.lineIndex++;
+        }
+        uiRef.current.showLocalBubble(person.id, line, a.reactUntil - now);
+        if (person.status !== "offline") {
+          const pos = a.root.position;
+          burstSparks(
+            pos.x,
+            pos.y + 1.12,
+            pos.z,
+            person.isBoss ? 0xd9a441 : parseColor(person.color, 0xe9b949),
+          );
+        }
+        void faceTarget;
+        return true;
+      }
+      function tapPerson(personId: number) {
+        const actor = actors.find((a) => a.person.id === personId);
+        // In third-person view, tapping a nearby person (boss
+        // included) starts a conversation with them.
+        const me = actors.find((a) => a.person.id === controlledIdRef.current) ?? bossActor;
+        if (
+          actor &&
+          actor.person.id !== me.person.id &&
+          viewModeRef.current !== "god" &&
+          propsRef.current.canControlBoss !== false &&
+          Math.hypot(
+            actor.root.position.x - me.root.position.x,
+            actor.root.position.z - me.root.position.z,
+          ) < 2.8 &&
+          Math.abs(actor.root.position.y - me.root.position.y) < 1.4
+        ) {
+          uiRef.current.openDialogue(personId);
+          return;
+        }
+        if (actor && triggerReaction(actor)) return;
+        uiRef.current.openPersonDetail(personId);
+      }
+
+      // ---------------------------------------------------------- building
+      let building: THREE.Group | null = null;
+      let buildingReady = false;
+      function maybeReady() {
+        if (buildingReady && (templateGltf || templateFailed)) {
+          uiRef.current.setLoadStatus({ stage: "ready", loaded: 0, total: 0, attempt: 1 });
+        } else if (buildingReady) {
+          uiRef.current.setLoadStatus({ stage: "people", loaded: 0, total: 0, attempt: 1 });
+        }
+      }
+      const godHidden: THREE.Object3D[] = [];
+      const floorGroups: (THREE.Object3D | null)[] = mapPlugin.floorGroupPatterns.map(() => null);
+      function applyVisibility() {
+        const god = viewModeRef.current === "god";
+        for (const o of godHidden) o.visible = !god;
+        floorGroups.forEach((group, floor) => {
+          if (!group) return;
+          group.visible = !(god && floorFocusRef.current === "0" && floor > 0);
+        });
+        ringGroup.visible = god;
+        skyGroup.visible = !god;
+        renderer.clippingPlanes =
+          god && mapPlugin.godClipZ !== undefined
+            ? [new THREE.Plane(new THREE.Vector3(0, 0, -1), mapPlugin.godClipZ)]
+            : [];
+        renderer.shadowMap.needsUpdate = true;
+      }
+
+      const ringGroup = new THREE.Group();
+      scene.add(ringGroup);
+      for (const zone of mapPlugin.zones) {
+        if (!zone.ring) continue;
+        const ring = new THREE.Mesh(
+          new THREE.RingGeometry(0.42, 0.52, 40),
+          new THREE.MeshBasicMaterial({
+            color: 0xe9c46a,
+            transparent: true,
+            opacity: 0.75,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+          }),
+        );
+        ring.rotation.x = -PI / 2;
+        ring.position.set(zone.point[0], zone.floor * FH + 0.03, zone.point[1]);
+        ring.userData.ownerId = `spot:${zone.id}`;
+        ringGroup.add(ring);
+        targets.push(ring);
+      }
+      ringGroup.visible = false;
+
+      // Invisible click boxes for the office functions.
+      for (const spot of mapPlugin.hotspots) {
+        const box = new THREE.Mesh(
+          BOX,
+          new THREE.MeshBasicMaterial({ visible: false }),
+        );
+        box.scale.set(spot.w, spot.h, spot.d);
+        box.position.set(spot.x, spot.floor * FH + spot.y, spot.z);
+        box.userData.ownerId = spot.id;
+        scene.add(box);
+        targets.push(box);
+      }
+
+      // Procedural record player on the coffee island (music hotspot):
+      // vinyl spins and a note floats while music plays.
+      let vinyl: THREE.Group | null = null;
+      let musicNote: THREE.Sprite | null = null;
+      if (mapPlugin.recordPlayer) {
+        const rp = mapPlugin.recordPlayer;
+        const player = new THREE.Group();
+        player.position.set(rp.x, rp.floor * FH + rp.y, rp.z);
+        player.rotation.y = rp.yaw;
+        const base = new THREE.Mesh(
+          BOX,
+          new THREE.MeshStandardMaterial({ color: 0x6b4a33, roughness: 0.6 }),
+        );
+        base.scale.set(0.52, 0.09, 0.42);
+        base.position.y = 0.045;
+        base.userData.ownerId = "music";
+        targets.push(base);
+        player.add(base);
+        vinyl = new THREE.Group();
+        vinyl.position.set(-0.06, 0.1, 0);
+        const disc = new THREE.Mesh(
+          CYL,
+          new THREE.MeshStandardMaterial({ color: 0x1c1c20, roughness: 0.35 }),
+        );
+        disc.scale.set(0.17, 0.012, 0.17);
+        disc.userData.ownerId = "music";
+        targets.push(disc);
+        vinyl.add(disc);
+        const label = new THREE.Mesh(
+          CYL,
+          new THREE.MeshStandardMaterial({ color: 0xc2502e, roughness: 0.6 }),
+        );
+        label.scale.set(0.06, 0.014, 0.06);
+        vinyl.add(label);
+        player.add(vinyl);
+        const arm = new THREE.Mesh(
+          CYL,
+          new THREE.MeshStandardMaterial({ color: 0xd9a441, metalness: 0.6, roughness: 0.35 }),
+        );
+        arm.scale.set(0.012, 0.3, 0.012);
+        arm.position.set(0.19, 0.13, -0.1);
+        arm.rotation.z = 0.9;
+        arm.rotation.x = 0.5;
+        player.add(arm);
+        scene.add(player);
+        const noteTex = art(128, 128, (g) => {
+          g.clearRect(0, 0, 128, 128);
+          g.fillStyle = "#c2502e";
+          g.font = "900 92px sans-serif";
+          g.textAlign = "center";
+          g.fillText("♪", 64, 96);
+        });
+        musicNote = new THREE.Sprite(
+          new THREE.SpriteMaterial({ map: noteTex, transparent: true, depthWrite: false }),
+        );
+        musicNote.scale.setScalar(0.34);
+        musicNote.position.set(rp.x, rp.floor * FH + rp.y + 0.55, rp.z);
+        musicNote.visible = false;
+        scene.add(musicNote);
+      }
+
+      // Task-count badge floating over the task board.
+      let badgeSprite: THREE.Sprite | null = null;
+      let badgeCount = -1;
+      function drawBadge(count: number) {
+        if (!mapPlugin.taskBadge || count === badgeCount) return;
+        badgeCount = count;
+        if (badgeSprite) {
+          scene.remove(badgeSprite);
+          (badgeSprite.material as THREE.SpriteMaterial).map?.dispose();
+          (badgeSprite.material as THREE.SpriteMaterial).dispose();
+          badgeSprite = null;
+        }
+        if (count <= 0) return;
+        const tex = art(160, 160, (g) => {
+          g.clearRect(0, 0, 160, 160);
+          g.fillStyle = "#c2502e";
+          g.beginPath();
+          g.arc(80, 80, 62, 0, 2 * PI);
+          g.fill();
+          g.strokeStyle = "#fff5df";
+          g.lineWidth = 8;
+          g.stroke();
+          g.fillStyle = "#fff5df";
+          g.font = "900 72px sans-serif";
+          g.textAlign = "center";
+          g.textBaseline = "middle";
+          g.fillText(String(Math.min(99, count)), 80, 84);
+        });
+        badgeSprite = new THREE.Sprite(
+          new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false }),
+        );
+        const tb = mapPlugin.taskBadge;
+        badgeSprite.scale.setScalar(0.42);
+        badgeSprite.position.set(tb.x, tb.floor * FH + tb.y, tb.z);
+        scene.add(badgeSprite);
+      }
+
+      {
+        let attempts = 0;
+        const loadBuilding = async () => {
+          attempts += 1;
+          const attempt = attempts;
+          const url =
+            attempt === 1
+              ? mapPlugin.modelUrl
+              : `${mapPlugin.modelUrl}?retry=${attempt}-${Date.now()}`;
+          let lastShown = 0;
+          try {
+            const buf = await fetchGlbBytes(url, (loaded, total) => {
+              const now = performance.now();
+              if (now - lastShown > 200 || (total > 0 && loaded >= total)) {
+                lastShown = now;
+                if (!disposed)
+                  uiRef.current.setLoadStatus({ stage: "building", loaded, total, attempt });
+              }
+            });
+            const gltf = await new GLTFLoader().parseAsync(buf, "");
+            if (disposed) return;
+            building = gltf.scene;
+            // The GLB carries 11 spot lights (KHR_lights_punctual);
+            // per-fragment cost with PBR kills phone GPUs and the
+            // audit's software renderer (main thread froze >30s).
+            // Hemisphere + sun + envmap carry the interior instead.
+            const glbLights: THREE.Object3D[] = [];
+            building.traverse((o) => {
+              if ((o as THREE.Light).isLight) glbLights.push(o);
+            });
+            for (const l of glbLights) l.parent?.remove(l);
+            building.traverse((o) => {
+              // Tag god-view hidden subtrees (envelope/outside, minus
+              // KEEP_ windows) and per-floor groups for 1F/2F focus.
+              let node: THREE.Object3D | null = o;
+              let hide = false;
+              let keep = false;
+              while (node) {
+                if (node.name.includes("KEEP_")) keep = true;
+                if (mapPlugin.godHidePatterns.some((p) => node?.name.includes(p))) hide = true;
+                node = node.parent;
+              }
+              if (o instanceof THREE.Mesh) {
+                const mats0 = Array.isArray(o.material) ? o.material : [o.material];
+                const keepMat =
+                  mapPlugin.godKeepMaterialIncludes &&
+                  mats0.some((m) => m.name.includes(mapPlugin.godKeepMaterialIncludes as string));
+                let attached = false;
+                if (!hide && mapPlugin.godHideAttachedBeyondZ !== undefined) {
+                  const bb = new THREE.Box3().setFromObject(o);
+                  attached =
+                    bb.min.z > mapPlugin.godHideAttachedBeyondZ ||
+                    ((o.name.includes("Elevator") || o.name.includes("Lift")) &&
+                      bb.min.z > mapPlugin.godHideAttachedBeyondZ - 0.14);
+                }
+                if ((hide && !keep && !keepMat) || attached) godHidden.push(o);
+              }
+              mapPlugin.floorGroupPatterns.forEach((pattern, floor) => {
+                if (o.name.startsWith(pattern)) floorGroups[floor] = o;
+              });
+              if (o instanceof THREE.Mesh) {
+                const mats = Array.isArray(o.material) ? o.material : [o.material];
+                for (const m of mats) {
+                  const std = m as THREE.MeshStandardMaterial;
+                  if ("envMapIntensity" in std) {
+                    // scene.environmentIntensity equivalent (three
+                    // 0.161 has no such knob): per-material intensity
+                    // at the source map's value, env map on all PBR.
+                    std.envMapIntensity = mapPlugin.environment.envIntensity ?? 0.5;
+                    if (envTex && ((std.metalness ?? 0) > 0.15 || (std.roughness ?? 1) < 0.55))
+                      std.envMap = envTex;
+                  }
+                  if (std.map)
+                    std.map.anisotropy = lightProfile ? 1 : Math.min(8, renderer.capabilities.getMaxAnisotropy());
+                  o.receiveShadow = !std.transparent;
+                  o.castShadow = !std.transparent && !hide;
+                }
+              }
+            });
+            if (mapPlugin.modelYOffset) building.position.y = mapPlugin.modelYOffset;
+            scene.add(building);
+            buildingReady = true;
+            applyVisibility();
+            renderer.shadowMap.needsUpdate = true;
+            maybeReady();
+          } catch {
+            if (disposed) return;
+            if (attempts < 3) {
+              window.setTimeout(() => void loadBuilding(), attempts * 900);
+            } else {
+              uiRef.current.setLoadStatus({ stage: "failed", loaded: 0, total: 0, attempt });
+            }
+          }
+        };
+        void loadBuilding();
+      }
+
+      // ---------------------------------------------------------- behaviour
+      const S = mapPlugin.stations;
+      const ALL_STATIONS: MapStation[] = [
+        mapPlugin.spawn,
+        S.bossSeat,
+        S.bossBoard,
+        ...S.desks,
+        ...S.meet,
+        ...S.sofa,
+        ...S.coffeeStools,
+        S.coffeeBack,
+        S.designSeat,
+        ...S.wander,
+      ];
+      function homeStation(person: Person): MapStation {
+        if (person.isBoss) return S.bossSeat;
+        if (person.kind === "design") return S.designSeat;
+        if (person.kind === "coffee") {
+          // Outdoor maps: 大宝 sips at the teahouse instead of typing
+          // in mid-air on a beach stool.
+          if (mapPlugin.walkArea) return S.coffeeBack;
+          const stool = S.coffeeStools[0] ?? S.coffeeBack;
+          return { ...stool, action: "type" as StationAction };
+        }
+        return S.desks[person.deskIndex % Math.max(1, S.desks.length)] ?? S.desks[0] ?? mapPlugin.spawn;
+      }
+      function enter(a: Actor, st: MapStation) {
+        a.dest = st;
+        a.action = st.action;
+        a.walking = false;
+        a.path = [];
+        const status =
+          peopleRef.current.find((q) => q.id === a.person.id)?.status ?? a.person.status;
+        const atHome = st.id === homeStation(a.person).id;
+        a.hold =
+          status === "idle" && atHome
+            ? 15 + ((a.person.id * 2.37 + a.seq * 1.13) % 11)
+            : 5 + ((a.person.id * 1.73 + a.seq * 0.73) % 6);
+        a.heading = st.yaw;
+        a.stuckT = 0;
+        a.arrivalRetries = 0;
+        a.root.position.set(st.x, st.floor * FH, st.z);
+        a.root.rotation.y = st.yaw;
+      }
+      function desiredStations(): Map<number, MapStation | null> {
+        const people = peopleRef.current;
+        const flags = flagsRef.current;
+        const map = new Map<number, MapStation | null>();
+        const meeting = people.filter((p) => !p.isBoss && p.status === "meeting");
+        const slacking = people.filter((p) => !p.isBoss && p.status === "slacking");
+        for (const p of people) {
+          if (p.isBoss) {
+            map.set(p.id, flags.bossDeveloping ? S.bossSeat : flags.discussing ? S.bossBoard : null);
+            continue;
+          }
+          if (p.status === "meeting") {
+            map.set(p.id, S.meet[meeting.indexOf(p) % Math.max(1, S.meet.length)] ?? null);
+          } else if (p.status === "slacking") {
+            const pool = [...S.sofa, ...S.coffeeStools, ...S.meet];
+            map.set(p.id, pool[slacking.indexOf(p) % Math.max(1, pool.length)] ?? null);
+          } else if (p.status === "busy" || p.status === "offline") {
+            map.set(p.id, homeStation(p));
+          } else {
+            map.set(p.id, null);
+          }
+        }
+        return map;
+      }
+      function stationBlocked(a: Actor, st: MapStation): boolean {
+        const desired = desiredStations();
+        for (const other of actors) {
+          if (other === a) continue;
+          const otherDesired = desired.get(other.person.id) ?? null;
+          if (otherDesired?.id === st.id) return true;
+          const d = Math.hypot(
+            other.root.position.x - st.x,
+            other.root.position.z - st.z,
+          );
+          const sameFloor = Math.abs(other.root.position.y - st.floor * FH) < 1;
+          // Occupied is occupied, whatever station id they hold —
+          // duplicate-coordinate stations used to stack people.
+          if (!other.walking && sameFloor && d < 0.5) return true;
+          if (other.walking && other.dest?.id === st.id && d < 0.5) return true;
+        }
+        return false;
+      }
+      function travel(a: Actor, st: MapStation): boolean {
+        const p = a.root.position;
+        if (!free(st.floor, st.x, st.z, BODY_R, [[st.x, st.z]])) return false;
+        if (stationBlocked(a, st)) return false;
+        const path = route({ x: p.x, y: p.y, z: p.z }, st);
+        if (!path.length) return false;
+        a.dest = st;
+        a.action = st.action;
+        a.path = path;
+        a.walking = true;
+        a.hold = 0;
+        a.anchorX = p.x;
+        a.anchorZ = p.z;
+        a.stuckT = 0;
+        return true;
+      }
+      function wanderOptions(a: Actor): MapStation[] {
+        const taken = new Set(actors.filter((b) => b !== a).map((b) => b.dest?.id));
+        const p = a.person;
+        const allowed = ALL_STATIONS.filter((st) => {
+          if (taken.has(st.id) || st.id === a.dest?.id) return false;
+          if (st.id === mapPlugin.spawn.id) return p.isBoss;
+          // Own station only: nobody idles in a colleague's seat, so
+          // the owner never comes back to a doubled-up chair.
+          if (st.id.startsWith("desk-seat-"))
+            return p.kind === "desk" && st.id === `desk-seat-${p.deskIndex}`;
+          if (st.id === S.bossSeat.id || st.id === S.bossBoard.id) return p.isBoss;
+          if (st.id === S.designSeat.id) return p.kind === "design";
+          if (st.id === S.coffeeBack.id) return p.kind === "coffee";
+          if (p.isBoss) return true;
+          if (st.zone === "boss") return false;
+          return true;
+        });
+        if (a.dest?.id !== homeStation(p).id && rng() < (p.isBoss ? 0.3 : 0.72))
+          return [homeStation(p)];
+        return allowed;
+      }
+      function nextWander(a: Actor) {
+        for (let tries = 0; tries < 7; tries++) {
+          a.seq++;
+          const opts = wanderOptions(a);
+          if (!opts.length) break;
+          const st = opts[Math.floor(rng() * opts.length)];
+          if (st && travel(a, st)) return;
+        }
+        a.hold = 2.5;
+      }
+
+      // Last-time scene state, per map plugin, in this browser:
+      // everyone's spot/action/status, camera, view mode. Restoring
+      // is deliberately forgiving — a saved spot is honoured unless
+      // it is outside the map or someone else is standing on it, and
+      // saving merges instead of replacing (a rebuild with a partial
+      // roster used to erase everyone else's saved spot).
+      const savedScene = loadSavedSceneState(mapPlugin.id);
+      const camState = {
+        camYaw: savedScene.cam?.yaw ?? 0,
+        camEl: savedScene.cam?.el ?? 0.42,
+        camDist: savedScene.cam?.dist ?? 4.4,
+        fpsPitch: savedScene.cam?.pitch ?? 0,
+        godX: savedScene.god?.x ?? mapPlugin.godView.target[0],
+        godY: savedScene.god?.y ?? (mapPlugin.godView.targetY ?? 0),
+        godZ: savedScene.god?.z ?? mapPlugin.godView.target[1],
+        godYaw: savedScene.god?.yaw ?? mapPlugin.godView.yaw,
+        godEl: savedScene.god?.el ?? mapPlugin.godView.elevation,
+        godDist: savedScene.god?.dist ?? 0,
+      };
+      function savePositions() {
+        try {
+          const existing = loadSavedSceneState(mapPlugin.id);
+          const people: Record<string, SavedSpot> = { ...(existing.people ?? {}) };
+          for (const a of actors) {
+            const person =
+              peopleRef.current.find((q) => q.id === a.person.id) ?? a.person;
+            people[a.person.name] = {
+              x: Math.round(a.root.position.x * 100) / 100,
+              y: Math.round(a.root.position.y * 100) / 100,
+              z: Math.round(a.root.position.z * 100) / 100,
+              yaw: Math.round(a.heading * 100) / 100,
+              dest: a.dest?.id ?? null,
+              action: a.walking ? "stand" : a.action,
+              status: person.status,
+              walking: a.walking,
+            };
+          }
+          const state: SavedSceneState = {
+            at: Date.now(),
+            people,
+            viewMode: viewModeRef.current,
+            viewVersion: 2,
+            controlledId: controlledIdRef.current,
+            cam: {
+              yaw: camState.camYaw,
+              el: camState.camEl,
+              dist: camState.camDist,
+              pitch: camState.fpsPitch,
+            },
+            god: {
+              x: camState.godX,
+              y: camState.godY,
+              z: camState.godZ,
+              yaw: camState.godYaw,
+              el: camState.godEl,
+              dist: camState.godDist,
+            },
+          };
+          window.localStorage.setItem(sceneStateKey(mapPlugin.id), JSON.stringify(state));
+        } catch {
+          // Storage unavailable: the office still opens.
+        }
+      }
+
+      // Control state: the owner drives the selected person with
+      // keys/joystick; after a few idle seconds they free-roam again
+      // (camera keeps following). Bottom avatar menu switches person.
+      const control = {
+        active: false,
+        actorId: controlledIdRef.current,
+        lastInputAt: 0,
+        everControlled: false,
+        moving: false,
+        running: false,
+      };
+      const IDLE_RELEASE_MS = 14_000;
+      function controlledActor(): Actor {
+        return actors.find((a) => a.person.id === controlledIdRef.current) ?? bossActor;
+      }
+      function takeControl(actor?: Actor) {
+        const a = actor ?? controlledActor();
+        const now = performance.now();
+        control.lastInputAt = now;
+        control.everControlled = true;
+        if (control.active && control.actorId === a.person.id) return;
+        if (control.active && control.actorId !== a.person.id) releaseControl();
+        control.active = true;
+        control.actorId = a.person.id;
+        uiRef.current.setControlledAuto(false);
+        a.walking = false;
+        a.path = [];
+        a.reactUntil = 0;
+        a.graceUntil = 0;
+        // Standing up from a seat: step to the nearest free spot so
+        // manual collision doesn't trap them inside the desk collider.
+        const pos = a.root.position;
+        const floor = pos.y > FH * 0.55 ? 1 : 0;
+        if (Math.abs(pos.y - floor * FH) < 0.05 && !free(floor, pos.x, pos.z, BODY_R)) {
+          outer: for (const r of [0.55, 0.8, 1.05, 1.3]) {
+            for (let k = 0; k < 12; k++) {
+              const ang = (k / 12) * PI * 2 + 0.4;
+              const x = pos.x + Math.cos(ang) * r;
+              const z = pos.z + Math.sin(ang) * r;
+              if (
+                free(floor, x, z, BODY_R) &&
+                clearLine(floor, pos.x, pos.z, x, z, [[pos.x, pos.z], [x, z]], BODY_R)
+              ) {
+                pos.x = x;
+                pos.z = z;
+                break outer;
+              }
+            }
+          }
+        }
+        a.dest = null;
+        a.action = "stand";
+        a.forcedKey = "__controlled";
+      }
+      function releaseControl() {
+        if (!control.active) return;
+        control.active = false;
+        control.moving = false;
+        control.running = false;
+        uiRef.current.setControlledAuto(true);
+        const a = actors.find((q) => q.person.id === control.actorId);
+        if (a) {
+          a.forcedKey = "__released";
+          a.hold = Math.min(a.hold, 1.5);
+        }
+      }
+
+      // Initial placement: last time's exact spot + action first,
+      // else forced station, else home/spawn. A restored person
+      // stays put (grace period) — reopening never resets the room;
+      // only a status change since the save shortens the grace.
+      {
+        const desired = desiredStations();
+        const saved = savedScene.people ?? {};
+        const placed: [number, number, number][] = [];
+        const validAction = (v: string | undefined): StationAction =>
+          v === "type" || v === "meet" || v === "rest" || v === "sip" ? v : "stand";
+        for (const a of actors) {
+          const person =
+            peopleRef.current.find((q) => q.id === a.person.id) ?? a.person;
+          const forced = desired.get(a.person.id);
+          const spot = saved[a.person.name];
+          let restored = false;
+          if (
+            spot &&
+            Number.isFinite(spot.x) &&
+            Number.isFinite(spot.z) &&
+            spot.x > bnd.x0 &&
+            spot.x < bnd.x1 &&
+            spot.z > bnd.z0 &&
+            spot.z < bnd.z1
+          ) {
+            const seat = ALL_STATIONS.find((st) => st.id === spot.dest);
+            const floor = (spot.y ?? 0) > FH * 0.55 ? 1 : 0;
+            const clash = placed.some(
+              ([px, py, pz]) =>
+                Math.abs(py - (spot.y ?? 0)) < 1 && Math.hypot(px - spot.x, pz - spot.z) < 0.42,
+            );
+            if (!clash && seat && Math.hypot(seat.x - spot.x, seat.z - spot.z) < 0.6) {
+              enter(a, seat);
+              a.action = validAction(spot.action ?? seat.action);
+              a.heading = Number.isFinite(spot.yaw) ? spot.yaw : seat.yaw;
+              a.root.rotation.y = a.heading;
+              restored = true;
+            } else if (!clash) {
+              // Standing/walking spot: honour it even if it grazes a
+              // collider (they were really there; the old free()
+              // check silently reset people standing near furniture).
+              enter(a, {
+                id: `restored-${a.person.id}`,
+                floor,
+                x: spot.x,
+                z: spot.z,
+                yaw: Number.isFinite(spot.yaw) ? spot.yaw : 0,
+                action: validAction(spot.action),
+                zone: seat?.zone ?? "lobby",
+                seatLift: seat?.seatLift,
+              });
+              a.root.position.y = spot.y ?? floor * FH;
+              if (spot.walking && seat && Math.hypot(seat.x - spot.x, seat.z - spot.z) >= 0.6) {
+                // Resume the journey they were on.
+                a.dest = seat;
+                a.action = seat.action;
+                a.retryIn = 1.6;
+              }
+              restored = true;
+            }
+          }
+          if (!restored) {
+            const st = forced ?? (a.person.isBoss ? mapPlugin.spawn : homeStation(a.person));
+            enter(a, st);
+          }
+          a.forcedKey = forced?.id ?? "idle";
+          const statusSame = !spot?.status || spot.status === person.status;
+          a.graceUntil = restored
+            ? performance.now() + (statusSame ? 110_000 : 9_000)
+            : 0;
+          a.graceStatus = person.status;
+          a.hold = restored
+            ? statusSame
+              ? 90 + rng() * 60
+              : 8
+            : a.person.isBoss && !forced
+              ? 18
+              : 4 + rng() * 7;
+          placed.push([a.root.position.x, a.root.position.y, a.root.position.z]);
+        }
+      }
+
+      function escapeStuck(a: Actor) {
+        const pos = a.root.position;
+        a.stuckT = 0;
+        a.anchorX = pos.x;
+        a.anchorZ = pos.z;
+        if (!a.dest) return;
+        const floor = pos.y > FH * 0.55 ? 1 : 0;
+        const ignore: Pt[] = [
+          [pos.x, pos.z],
+          [a.dest.x, a.dest.z],
+        ];
+        for (const r of [0.55, 0.8, 1.05]) {
+          for (let k = 0; k < 10; k++) {
+            const ang = (k / 10) * PI * 2 + a.person.id;
+            const x = pos.x + Math.cos(ang) * r;
+            const z = pos.z + Math.sin(ang) * r;
+            if (!free(floor, x, z, 0.26, ignore)) continue;
+            if (!clearLine(floor, pos.x, pos.z, x, z, ignore, 0.24)) continue;
+            if (
+              actors.some(
+                (o) =>
+                  o !== a &&
+                  Math.abs(o.root.position.y - pos.y) < 1 &&
+                  Math.hypot(o.root.position.x - x, o.root.position.z - z) < 0.55,
+              )
+            )
+              continue;
+            const rest = route({ x, y: pos.y, z }, a.dest);
+            if (!rest.length) continue;
+            a.path = [[x, pos.y, z], ...rest];
+            a.walking = true;
+            return;
+          }
+        }
+        a.yieldUntil = performance.now() + 900;
+        const fresh = route({ x: pos.x, y: pos.y, z: pos.z }, a.dest);
+        if (fresh.length) a.path = fresh;
+      }
+
+      let globalT = 0;
+      // Dialogue partner the boss is talking to (faces her, Talk clip).
+      let dialogueMemberId: number | null = null;
+
+      function stepActor(a: Actor, dt: number) {
+        const person = peopleRef.current.find((p) => p.id === a.person.id) ?? a.person;
+        if (person.status !== a.badgeStatus) {
+          a.badgeStatus = person.status;
+          a.drawBadgeCard(person.status);
+        }
+        const isControlled = control.active && control.actorId === a.person.id;
+        const inDialogue = dialogueMemberId === a.person.id;
+        // Grace ends early if their status changes (a new task
+        // discussion must still gather everyone at once).
+        if (a.graceUntil && person.status !== a.graceStatus) a.graceUntil = 0;
+        const inGrace = performance.now() < a.graceUntil;
+        const desiredMap = desiredStations();
+        const desired =
+          isControlled || inDialogue || inGrace
+            ? null
+            : (desiredMap.get(a.person.id) ?? null);
+        if (!desired && a.dest && !isControlled && !inDialogue && !inGrace) {
+          const wanted = actors.some(
+            (other) => other !== a && desiredMap.get(other.person.id)?.id === a.dest?.id,
+          );
+          if (wanted) {
+            if (a.walking) {
+              const now = performance.now();
+              if (now >= a.vacateAt) {
+                a.vacateAt = now + 600;
+                nextWander(a);
+              }
+            } else a.hold = Math.min(a.hold, 0.2);
+          }
+        }
+        const key = isControlled
+          ? "__controlled"
+          : inDialogue
+            ? "__dialogue"
+            : inGrace
+              ? "__restored"
+              : (desired?.id ?? "idle");
+        if (key !== a.forcedKey) {
+          a.forcedKey = key;
+          if (desired) {
+            a.reactUntil = 0;
+            if (!travel(a, desired)) a.retryIn = 1.2;
+          } else if (!isControlled && !inDialogue && !inGrace) {
+            a.hold = Math.min(a.hold, 1.2);
+          }
+        }
+        if (desired && !a.walking && a.dest?.id !== desired.id) {
+          a.retryIn -= dt;
+          if (a.retryIn <= 0) {
+            a.retryIn = 1.2;
+            travel(a, desired);
+          }
+        }
+        if (
+          !a.walking &&
+          a.dest &&
+          performance.now() >= a.reactUntil &&
+          !isControlled &&
+          !inDialogue
+        ) {
+          const away = Math.hypot(
+            a.root.position.x - a.dest.x,
+            a.root.position.z - a.dest.z,
+          );
+          const floorAway = Math.abs(a.root.position.y - a.dest.floor * FH);
+          if (away > 0.06 || floorAway > 0.1) {
+            a.retryIn -= dt;
+            if (a.retryIn <= 0) {
+              a.retryIn = 0.9;
+              a.arrivalRetries++;
+              if (!travel(a, a.dest) && !desired && a.arrivalRetries > 6) {
+                a.arrivalRetries = 0;
+                nextWander(a);
+              }
+            }
+          }
+        }
+        const nowMs = performance.now();
+        const reacting = nowMs < a.reactUntil;
+        const reactT = reacting ? (nowMs - a.reactStart) / 1000 : 0;
+        const reactEnv = reacting ? clamp((a.reactUntil - nowMs) / 500, 0, 1) : 0;
+        const pos = a.root.position;
+        if (inDialogue) {
+          a.heading = swingTo(
+            a.heading,
+            Math.atan2(
+              controlledActor().root.position.x - pos.x,
+              controlledActor().root.position.z - pos.z,
+            ),
+            Math.min(1, dt * 6),
+          );
+          a.chatUntil = nowMs + 400;
+        } else if (reacting) {
+          const face =
+            viewModeRef.current !== "god" && a.person.id !== controlledIdRef.current
+              ? controlledActor().root.position
+              : cam.position;
+          a.heading = swingTo(
+            a.heading,
+            Math.atan2(face.x - pos.x, face.z - pos.z),
+            Math.min(1, dt * 6),
+          );
+        } else if (!a.walking && a.dest && !isControlled) {
+          a.heading = swingTo(a.heading, a.dest.yaw, Math.min(1, dt * 4));
+        }
+        if (a.walking && !reacting && !inDialogue) {
+          // Keep-right traffic + tangential separation (radial push
+          // once cancelled walking speed head-on and froze pairs).
+          const wp = a.path[0];
+          let fx = Math.sin(a.heading);
+          let fz = Math.cos(a.heading);
+          if (wp) {
+            const dx = wp[0] - pos.x;
+            const dz = wp[2] - pos.z;
+            const dd = Math.hypot(dx, dz);
+            if (dd > 0.001) {
+              fx = dx / dd;
+              fz = dz / dd;
+            }
+          }
+          const rx = fz;
+          const rz = -fx;
+          let pushX = 0;
+          let pushZ = 0;
+          let yielding = nowMs < a.yieldUntil;
+          for (const other of actors) {
+            if (other === a) continue;
+            if (Math.abs(other.root.position.y - pos.y) > 1.2) continue;
+            const ox = other.root.position.x;
+            const oz = other.root.position.z;
+            const dx = pos.x - ox;
+            const dz = pos.z - oz;
+            const d = Math.hypot(dx, dz);
+            if (d < 0.62) {
+              const w = d > 0.001 ? ((0.62 - d) / d) * 0.55 : 0;
+              let px = dx * w;
+              let pz = dz * w;
+              if (d <= 0.001) {
+                px = rx * 0.3;
+                pz = rz * 0.3;
+              }
+              const along = px * fx + pz * fz;
+              pushX += px - along * fx;
+              pushZ += pz - along * fz;
+            }
+            const ahead = (ox - pos.x) * fx + (oz - pos.z) * fz;
+            const side = (ox - pos.x) * rx + (oz - pos.z) * rz;
+            if (ahead > 0.05 && ahead < 0.95 && Math.abs(side) < 0.45) {
+              const strength = 0.55 * (1 - ahead / 0.95);
+              const dir = other.walking ? 1 : side > 0.02 ? -1 : 1;
+              pushX += rx * strength * dir;
+              pushZ += rz * strength * dir;
+              if (
+                other.walking &&
+                d < 0.85 &&
+                other.person.id < a.person.id &&
+                Math.sin(other.heading) * fx + Math.cos(other.heading) * fz < -0.45
+              ) {
+                a.yieldUntil = Math.max(a.yieldUntil, nowMs + 650);
+                yielding = true;
+              }
+            }
+          }
+          if (pushX || pushZ) {
+            const floor = pos.y > FH * 0.55 ? 1 : 0;
+            const onRamp = pos.y > 0.28 && pos.y < FH - 0.29;
+            if (!onRamp) {
+              const s = Math.min(1, dt * 6);
+              const nx = pos.x + pushX * s;
+              const nz = pos.z + pushZ * s;
+              const ignore: Pt[] = [[pos.x, pos.z]];
+              if (a.dest) ignore.push([a.dest.x, a.dest.z]);
+              if (free(floor, nx, nz, BODY_R, ignore)) {
+                pos.x = nx;
+                pos.z = nz;
+              } else if (free(floor, pos.x + pushX * s, pos.z, BODY_R, ignore)) {
+                pos.x += pushX * s;
+              } else if (free(floor, pos.x, pos.z + pushZ * s, BODY_R, ignore)) {
+                pos.z += pushZ * s;
+              }
+            }
+          }
+          if (!yielding) {
+            let rem = dt * a.speed;
+            while (rem > 0 && a.path.length) {
+              const target = a.path[0];
+              if (!target) break;
+              const dx = target[0] - pos.x;
+              const dy = target[1] - pos.y;
+              const dz = target[2] - pos.z;
+              const dd = Math.hypot(dx, dz);
+              if (dd < 0.002) {
+                pos.y = target[1];
+                a.path.shift();
+                continue;
+              }
+              const take = Math.min(dd, rem);
+              const nx = pos.x + (dx / dd) * take;
+              const nz = pos.z + (dz / dd) * take;
+              const ny = pos.y + dy * (take / dd);
+              // 穿模 guard: every step is collision-checked (the old
+              // code trusted the path, so separation pushes and
+              // corner shortcuts walked people through furniture).
+              // Ramp steps stay on the stair centreline instead.
+              const onRampStep = ny > 0.28 && ny < FH - 0.29;
+              const stepFloor = ny > FH * 0.55 ? 1 : 0;
+              const ignore: Pt[] = [[pos.x, pos.z]];
+              if (a.dest) ignore.push([a.dest.x, a.dest.z]);
+              let moved = false;
+              const stairZone = mapPlugin.stair;
+              const inStairZone =
+                stairZone !== undefined &&
+                nx > stairZone.x0 + 0.25 &&
+                nx < stairZone.x1 - 0.25 &&
+                nz > stairZone.zTop - 0.4 &&
+                nz < stairZone.zBottom + 0.4;
+              if (inStairZone && stairZone) {
+                // Stair entry/exit/ramp: height follows the ramp, the
+                // flat-floor free() test would block the first step.
+                const rampY =
+                  clamp((stairZone.zBottom - nz) / (stairZone.zBottom - stairZone.zTop), 0, 1) *
+                  FH;
+                if (Math.abs(ny - rampY) < 0.45) {
+                  pos.x = clamp(nx, stairZone.x0 + 0.32, stairZone.x1 - 0.32);
+                  pos.z = nz;
+                  pos.y = ny;
+                  moved = true;
+                }
+              }
+              if (!moved && onRampStep) {
+                const st = mapPlugin.stair;
+                pos.x = st ? clamp(nx, st.x0 + 0.32, st.x1 - 0.32) : nx;
+                pos.z = nz;
+                pos.y = ny;
+                moved = true;
+              } else if (!moved && free(stepFloor, nx, nz, BODY_R, ignore)) {
+                pos.x = nx;
+                pos.z = nz;
+                pos.y = ny;
+                moved = true;
+              } else if (free(stepFloor, nx, pos.z, BODY_R, ignore)) {
+                pos.x = nx;
+                pos.y = ny;
+                moved = true;
+              } else if (free(stepFloor, pos.x, nz, BODY_R, ignore)) {
+                pos.z = nz;
+                pos.y = ny;
+                moved = true;
+              }
+              if (!moved) {
+                // Blocked: don't clip through — stuck watchdog will
+                // step aside and replan.
+                a.stuckT += dt;
+                if (a.stuckT > 0.9) escapeStuck(a);
+                break;
+              }
+              a.phase += take * 7.4;
+              a.heading = swingTo(a.heading, Math.atan2(dx, dz), Math.min(1, dt * 7));
+              rem -= take;
+              if (take === dd) {
+                pos.y = target[1];
+                a.path.shift();
+              }
+            }
+            if (Math.hypot(pos.x - a.anchorX, pos.z - a.anchorZ) > 0.3) {
+              a.anchorX = pos.x;
+              a.anchorZ = pos.z;
+              a.stuckT = 0;
+            } else {
+              a.stuckT += dt;
+              if (a.stuckT > 2.4 && a.path.length) escapeStuck(a);
+            }
+          }
+          if (!a.path.length && a.dest) {
+            const dest = a.dest;
+            const away = Math.hypot(pos.x - dest.x, pos.z - dest.z);
+            const occupant = actors.some(
+              (o) =>
+                o !== a &&
+                !o.walking &&
+                Math.abs(o.root.position.y - dest.floor * FH) < 1 &&
+                Math.hypot(o.root.position.x - dest.x, o.root.position.z - dest.z) < 0.5,
+            );
+            if (away <= 0.18 && !occupant) {
+              enter(a, dest);
+            } else if (
+              away > 0.18 &&
+              !occupant &&
+              clearLine(dest.floor, pos.x, pos.z, dest.x, dest.z, [
+                [pos.x, pos.z],
+                [dest.x, dest.z],
+              ])
+            ) {
+              // Walk the last stretch instead of snapping (teleporting
+              // up to 0.6m read as clipping through the furniture).
+              a.path = [[dest.x, dest.floor * FH, dest.z]];
+              a.walking = true;
+            } else {
+              a.walking = false;
+              a.hold = 30;
+              a.retryIn = Math.min(a.retryIn, 0.5);
+            }
+          }
+        } else if (!desired && !reduced && !reacting && !isControlled && !inDialogue) {
+          a.hold -= dt;
+          if (a.hold <= 0 && !inGrace) nextWander(a);
+        }
+        const walking = a.walking;
+        const walkingNow =
+          (walking && !reacting && nowMs >= a.yieldUntil) ||
+          (isControlled && control.moving);
+        const sit =
+          !walking &&
+          !isControlled &&
+          (a.action === "type" || a.action === "meet" || a.action === "rest");
+        const typing =
+          !walking &&
+          !isControlled &&
+          a.action === "type" &&
+          (person.status === "busy" ||
+            person.status === "idle" ||
+            (person.isBoss && flagsRef.current.bossDeveloping));
+        const meetingGesture = !walking && a.action === "meet" && person.status === "meeting";
+        const sip = !walking && !isControlled && a.action === "sip";
+        const offline = person.status === "offline";
+        const u = Math.sin(a.phase);
+        const breath = reduced ? 0 : Math.sin(globalT * 2.3 + a.person.id);
+        const hop =
+          reacting && !sit && !offline && !reduced
+            ? Math.abs(Math.sin(reactT * 9)) * 0.075 * reactEnv
+            : 0;
+        a.root.rotation.y = a.heading;
+        a.rig.position.y = (walkingNow ? 0.026 * Math.abs(u) : 0.006 * breath) + hop;
+        a.hips.position.y = sit ? 0.58 : 0.505;
+        a.body.rotation.set(
+          sit ? (a.action === "rest" ? -0.135 : 0.055) : 0.025,
+          0,
+          (walkingNow ? u * 0.026 : 0) +
+            (reacting && !offline && !reduced ? Math.sin(reactT * 5.5) * 0.055 * reactEnv : 0),
+        );
+        a.neck.rotation.set(
+          offline
+            ? 0.48 + (reacting && !reduced ? Math.sin(reactT * 2.4) * 0.07 : 0)
+            : reacting && !reduced
+              ? Math.sin(reactT * 7) * 0.09 * reactEnv
+              : walkingNow
+                ? u * 0.021
+                : sip
+                  ? -0.056
+                  : breath * 0.026,
+          reacting || inDialogue
+            ? 0
+            : reduced
+              ? 0
+              : Math.sin(globalT * 1.07 + a.person.id) * 0.085,
+          reacting && !offline && !reduced ? Math.sin(reactT * 5.5) * 0.12 * reactEnv : 0,
+        );
+        a.cup.visible = sip;
+        if (reacting) {
+          const pulse = reduced ? 1.15 : 1 + 0.38 * (0.5 + 0.5 * Math.sin(reactT * 7));
+          a.ring.scale.set(pulse, pulse, 1);
+          a.ringMat.opacity = 0.8 * reactEnv;
+        } else if (a.ringMat.opacity > 0) {
+          a.ringMat.opacity = Math.max(0, a.ringMat.opacity - dt * 2.4);
+        }
+        // Idle V4 moments: stretch / look around / crouch now and
+        // then while standing idle (never seated, never controlled).
+        if (
+          !walking &&
+          !isControlled &&
+          !inDialogue &&
+          !reacting &&
+          !offline &&
+          a.action === "stand" &&
+          person.status === "idle" &&
+          nowMs >= a.nextIdleAt &&
+          nowMs >= a.actionUntil
+        ) {
+          const idleClips: [string, number][] = [
+            ["Stretch", 3000],
+            ["LookAround", 3400],
+            ["Crouch", 2500],
+          ];
+          const pick = idleClips[Math.floor(rng() * idleClips.length)] ?? idleClips[0];
+          if (pick) {
+            a.actionClip = pick[0];
+            a.actionUntil = nowMs + pick[1];
+          }
+          a.nextIdleAt = nowMs + 38_000 + rng() * 35_000;
+        }
+        if (a.model && a.mixer) {
+          let clip = "Idle";
+          let timeScale = 1;
+          let lift = 0;
+          let seatFwd = 0;
+          let mode: "loop" | "once" | "hold" = "loop";
+          if (nowMs < a.actionUntil && a.actionClip && !sit && !typing && !sip) {
+            clip = a.actionClip;
+            mode = "once";
+          } else if (reacting && !sit && !typing && !sip && !offline && !walkingNow) {
+            clip = a.reactClip;
+            mode = a.reactClip === "Dance" ? "loop" : "once";
+          } else if (
+            (inDialogue || nowMs < a.chatUntil) &&
+            !sit &&
+            !typing &&
+            !sip &&
+            !offline &&
+            !walkingNow
+          ) {
+            clip = "Talk";
+          } else if (walkingNow) {
+            if (isControlled && control.running) {
+              clip = "Run";
+              timeScale = 2.1;
+            } else {
+              clip = "Walk";
+              timeScale = isControlled && control.moving ? 1.45 : 1.25;
+            }
+          } else if (typing) {
+            clip = "Typing";
+            lift = a.dest?.seatLift ?? 0.29;
+            seatFwd = 0.15;
+          } else if (sip) {
+            clip = "Coffee";
+            lift = a.dest?.seatLift ?? 0.38;
+            seatFwd = a.dest?.seatLift !== undefined ? 0.12 : 0;
+          } else if (sit) {
+            // Sofa/hammock/beach rest uses the V4 lounge pose;
+            // meeting chairs keep SitDown.
+            const lounge = a.action === "rest" && (a.dest?.id.startsWith("sofa-") ?? false);
+            clip = lounge ? "LoungeIdle" : "SitDown";
+            lift = a.dest?.seatLift ?? 0.29;
+            // Chibi shins are short: seated at the chair centre they
+            // hang through the seat pan. Sit toward the front edge
+            // so knees clear it and shins drop in front of the chair.
+            seatFwd = lounge ? 0.08 : 0.15;
+            const seated = ["Typing", "Coffee", "SitDown", "LoungeIdle"].includes(
+              a.clipName ?? "",
+            );
+            mode = lounge ? "loop" : seated ? "hold" : "once";
+          } else if (
+            meetingGesture ||
+            (a.action === "stand" && flagsRef.current.discussing && a.person.isBoss) ||
+            (a.greetUntil !== undefined && performance.now() < a.greetUntil)
+          ) {
+            clip = "Wave";
+          } else if (offline) {
+            timeScale = 0.35;
+          }
+          setClip(a, clip, timeScale, mode);
+          const k = dt === 0 ? 1 : Math.min(1, dt * 6);
+          a.modelLift += (lift - a.modelLift) * k;
+          a.seatFwd += (seatFwd - a.seatFwd) * k;
+          const bounce =
+            reacting && sit && !offline && !reduced
+              ? Math.abs(Math.sin(reactT * 9)) * 0.045 * reactEnv
+              : hop;
+          a.model.position.set(
+            pos.x + Math.sin(a.heading) * a.seatFwd,
+            pos.y + a.modelLift + bounce,
+            pos.z + Math.cos(a.heading) * a.seatFwd,
+          );
+          a.model.rotation.y = a.heading;
+          a.mixer.update(reduced ? dt * 0.4 : dt);
+        }
+        const waveArm = sip ? 0 : 1;
+        for (let j = 0; j < 2; j++) {
+          const s = j === 0 ? -1 : 1;
+          const ph = s * u;
+          const leg = a.legs[j];
+          const arm = a.arms[j];
+          if (!leg || !arm) continue;
+          leg[0].rotation.x = walkingNow ? ph * 0.67 : sit ? -1.17 : 0;
+          leg[1].rotation.x = walkingNow ? 0.09 + 0.47 * Math.max(0, -ph) : sit ? 1.3 : 0.06;
+          if (reacting && !offline) {
+            if (j === waveArm) {
+              arm[0].rotation.z =
+                s * (2.62 + (reduced ? 0 : Math.sin(reactT * 11) * 0.38 * reactEnv));
+              arm[0].rotation.x = -0.12;
+              arm[1].rotation.x = -0.28 + (reduced ? 0 : Math.sin(reactT * 11 + 0.7) * 0.22 * reactEnv);
+            } else if (sip && j === 1) {
+              arm[0].rotation.z = s * 0.07;
+              arm[0].rotation.x = -1.0 - 0.25 * Math.sin(globalT * 2);
+              arm[1].rotation.x = -1.12;
+            } else {
+              arm[0].rotation.z =
+                s * (0.85 + (reduced ? 0 : Math.sin(reactT * 9 + PI) * 0.18 * reactEnv));
+              arm[0].rotation.x = -0.3;
+              arm[1].rotation.x = -0.45;
+            }
+            continue;
+          }
+          arm[0].rotation.z = s * (walkingNow ? 0.11 : 0.07);
+          arm[0].rotation.x = walkingNow
+            ? -ph * 0.59
+            : typing
+              ? -0.69 + 0.08 * Math.sin(globalT * 10 + a.person.id + j * PI)
+              : sip && j === 1
+                ? -1.0 - 0.25 * Math.sin(globalT * 2)
+                : meetingGesture && j === 0
+                  ? -0.72 + 0.31 * breath
+                  : a.action === "rest" && sit
+                    ? -0.46
+                    : -0.18;
+          arm[1].rotation.x = walkingNow
+            ? -0.2
+            : typing
+              ? -0.64
+              : sip && j === 1
+                ? -1.12
+                : meetingGesture && j === 0
+                  ? -0.55
+                  : -0.22;
+        }
+      }
+
+      // ---------------------------------------------------------- camera + input
+      // Third-person view: orbit camera behind the selected person;
+      // drag rotates, wheel/pinch zooms, WASD/joystick move them
+      // camera-relative. Camera state resumes from last time.
+      let camYaw = savedScene.cam ? camState.camYaw : controlledActor().heading;
+      let camEl =
+        viewModeRef.current === "fps"
+          ? clamp(camState.fpsPitch, -0.95, 0.95)
+          : clamp(camState.camEl, 0.1, 1.2);
+      let camDist = clamp(camState.camDist, 2.3, 7.5);
+      let camYawT = camYaw;
+      let camElT = camEl;
+      let camDistT = camDist;
+      const camLookSmooth = new THREE.Vector3();
+      // God view: dollhouse orbit around a floor target.
+      const godTarget = new THREE.Vector3(camState.godX, camState.godY, camState.godZ);
+      let godYaw = camState.godYaw;
+      let godEl = clamp(camState.godEl, 0.2, 1.52);
+      let godDist = camState.godDist > 0 ? clamp(camState.godDist, 6, 48) : 21;
+      let godAnim: {
+        t: number;
+        sec: number;
+        fromT: THREE.Vector3;
+        toT: THREE.Vector3;
+        fromYaw: number;
+        toYaw: number;
+        fromEl: number;
+        toEl: number;
+        fromDist: number;
+        toDist: number;
+      } | null = null;
+      // Mode-switch blend snapshot.
+      let blend: { t0: number; fromPos: THREE.Vector3; fromLook: THREE.Vector3 } | null = null;
+      const curLook = new THREE.Vector3();
+      const held = new Set<string>();
+
+      function fitGodDist() {
+        const w = Math.max(1, wrap?.clientWidth ?? 1);
+        const h = Math.max(1, wrap?.clientHeight ?? 1);
+        const aspect = w / h;
+        // Per-map landscape framing distance (Y2 section 25m, island
+        // overview 21.5m); portrait pulls back so the width still
+        // fits — the island used to crop badly on phones.
+        const base = mapPlugin.godView.dist ?? 21;
+        return base * clamp(1.55 / Math.max(0.4, aspect), 1, 1.85);
+      }
+      function bossCamPose(dt: number): { pos: THREE.Vector3; look: THREE.Vector3 } {
+        const me = controlledActor();
+        const p = me.root.position;
+        // Damp yaw/elevation toward the input targets so drag
+        // rotation is smooth instead of snapping per pointer event.
+        const kYaw = 1 - Math.exp(-16 * dt);
+        camYaw = swingTo(camYaw, camYawT, kYaw);
+        camEl += (camElT - camEl) * (1 - Math.exp(-14 * dt));
+        const lookTarget = new THREE.Vector3(p.x, p.y + 1.05, p.z);
+        if (camLookSmooth.lengthSq() === 0) camLookSmooth.copy(lookTarget);
+        camLookSmooth.lerp(lookTarget, 1 - Math.exp(-18 * dt));
+        const look = camLookSmooth.clone();
+        // Camera collision: sample the whole segment from the person
+        // outward and stop before the first wall/furniture hit (the
+        // old endpoint-only check let the camera clip through walls
+        // between the person and a free endpoint). Samples above
+        // furniture height or outside the map don't block.
+        const floor = p.y > FH * 0.55 ? 1 : 0;
+        const dirX = -Math.sin(camYaw) * Math.cos(camEl);
+        const dirZ = -Math.cos(camYaw) * Math.cos(camEl);
+        const dirY = Math.sin(camEl);
+        let want = camDistT;
+        for (let d = 0.55; d <= camDistT; d += 0.14) {
+          const x = p.x + dirX * d;
+          const z = p.z + dirZ * d;
+          const y = p.y + 1.05 + dirY * d;
+          const inside =
+            x > bnd.x0 + 0.12 && x < bnd.x1 - 0.12 && z > bnd.z0 + 0.12 && z < bnd.z1 - 0.12;
+          if (!inside) {
+            // Outdoor maps: camera may leave the bounds over the sea.
+            if (!mapPlugin.walkArea) {
+              want = Math.max(1.15, d - 0.14);
+              break;
+            }
+            continue;
+          }
+          if (y > p.y + 1.9) continue;
+          if (!free(floor, x, z, 0.14, [[p.x, p.z]])) {
+            want = Math.max(1.15, d - 0.14);
+            break;
+          }
+        }
+        const rate = want < camDist ? 20 : 3.5;
+        camDist += (want - camDist) * (1 - Math.exp(-rate * dt));
+        const dist = camDist;
+        const pos = new THREE.Vector3(
+          p.x + dirX * dist,
+          p.y + 1.05 + dirY * dist,
+          p.z + dirZ * dist,
+        );
+        pos.y = clamp(pos.y, p.y + 0.45, p.y + 3.35);
+        camState.camYaw = camYawT;
+        camState.camEl = camElT;
+        camState.camDist = camDistT;
+        return { pos, look };
+      }
+      // FPS: camera at the controlled person's eyes, their model
+      // hidden (不要安静正面）; drag looks around, heading follows.
+      let fpsPitch = clamp(camState.fpsPitch, -0.95, 0.95);
+      function fpsCamPose(dt: number): { pos: THREE.Vector3; look: THREE.Vector3 } {
+        const me = controlledActor();
+        const p = me.root.position;
+        const kYaw = 1 - Math.exp(-20 * dt);
+        camYaw = swingTo(camYaw, camYawT, kYaw);
+        fpsPitch += (camElT - fpsPitch) * (1 - Math.exp(-18 * dt));
+        if (!dialogueMemberId) me.heading = swingTo(me.heading, camYawT, kYaw);
+        const eye = new THREE.Vector3(
+          p.x + Math.sin(camYaw) * 0.1,
+          p.y + 1.3,
+          p.z + Math.cos(camYaw) * 0.1,
+        );
+        const look = new THREE.Vector3(
+          eye.x + Math.sin(camYaw) * Math.cos(fpsPitch),
+          eye.y + Math.sin(fpsPitch),
+          eye.z + Math.cos(camYaw) * Math.cos(fpsPitch),
+        );
+        camState.camYaw = camYawT;
+        camState.fpsPitch = fpsPitch;
+        camLookSmooth.copy(look);
+        return { pos: eye, look };
+      }
+      function godCamPose(): { pos: THREE.Vector3; look: THREE.Vector3 } {
+        const ce = Math.cos(godEl);
+        const pos = new THREE.Vector3(
+          godTarget.x + Math.sin(godYaw) * ce * godDist,
+          godTarget.y + Math.sin(godEl) * godDist,
+          godTarget.z + Math.cos(godYaw) * ce * godDist,
+        );
+        const look = new THREE.Vector3(godTarget.x, godTarget.y + 0.35, godTarget.z);
+        camState.godX = godTarget.x;
+        camState.godY = godTarget.y;
+        camState.godZ = godTarget.z;
+        camState.godYaw = godYaw;
+        camState.godEl = godEl;
+        camState.godDist = godDist;
+        return { pos, look };
+      }
+      function applyCamera(dt = 1 / 60) {
+        const pose =
+          viewModeRef.current === "fps"
+            ? fpsCamPose(dt)
+            : viewModeRef.current === "boss"
+              ? bossCamPose(dt)
+              : godCamPose();
+        if (blend) {
+          const t = clamp((performance.now() - blend.t0) / 850, 0, 1);
+          const k = t * t * (3 - 2 * t);
+          cam.position.lerpVectors(blend.fromPos, pose.pos, k);
+          curLook.lerpVectors(blend.fromLook, pose.look, k);
+          if (t >= 1) blend = null;
+        } else {
+          cam.position.copy(pose.pos);
+          curLook.copy(pose.look);
+        }
+        cam.lookAt(curLook);
+        cam.updateMatrixWorld();
+      }
+      function setMode(mode: ViewMode) {
+        blend = {
+          t0: performance.now(),
+          fromPos: cam.position.clone(),
+          fromLook: curLook.clone(),
+        };
+        if (mode !== "god") {
+          camYaw = camYawT = controlledActor().heading;
+          if (mode === "fps") {
+            fpsPitch = camElT = clamp(camState.fpsPitch, -0.95, 0.95);
+          } else {
+            camEl = camElT = clamp(Math.max(camElT, 0.38), 0.1, 1.2);
+          }
+          camDist = camDistT;
+          camLookSmooth.set(0, 0, 0);
+        } else {
+          releaseControl();
+        }
+        applyVisibility();
+        savePositions();
+      }
+      // Bottom avatar menu: possess another person — camera blends
+      // behind them, previous person resumes their own behaviour.
+      function switchPerson(personId: number) {
+        const a = actors.find((q) => q.person.id === personId);
+        if (!a) return;
+        if (control.active && control.actorId !== personId) releaseControl();
+        blend = {
+          t0: performance.now(),
+          fromPos: cam.position.clone(),
+          fromLook: curLook.clone(),
+        };
+        camYaw = camYawT = a.heading;
+        if (viewModeRef.current === "fps") {
+          fpsPitch = camElT = 0;
+        } else {
+          camEl = camElT = clamp(Math.max(camElT, 0.38), 0.1, 1.2);
+        }
+        camDist = camDistT;
+        camLookSmooth.set(0, 0, 0);
+        a.graceUntil = 0;
+        triggerReaction(a);
+        savePositions();
+      }
+      function overview(instant = false) {
+        const toT = new THREE.Vector3(
+          mapPlugin.godView.target[0],
+          mapPlugin.godView.targetY ?? 0,
+          mapPlugin.godView.target[1],
+        );
+        animateGod(toT, mapPlugin.godView.yaw, mapPlugin.godView.elevation, fitGodDist(), instant);
+        uiRef.current.setZoneName(mapPlugin.floors > 1 ? "全屋" : "全岛");
+      }
+      function animateGod(
+        toT: THREE.Vector3,
+        toYaw: number,
+        toEl: number,
+        toDist: number,
+        instant = false,
+      ) {
+        if (instant || reduced) {
+          godTarget.copy(toT);
+          godYaw = toYaw;
+          godEl = toEl;
+          godDist = toDist;
+          godAnim = null;
+          return;
+        }
+        godAnim = {
+          t: 0,
+          sec: 0.95,
+          fromT: godTarget.clone(),
+          toT,
+          fromYaw: godYaw,
+          toYaw,
+          fromEl: godEl,
+          toEl,
+          fromDist: godDist,
+          toDist,
+        };
+      }
+      function jumpZone(zoneId: string) {
+        const zone = mapPlugin.zones.find((z) => z.id === zoneId);
+        if (!zone) return;
+        const yaw = Math.atan2(-(zone.look[0] - zone.point[0]), -(zone.look[1] - zone.point[1]));
+        const aspect =
+          Math.max(1, wrap?.clientWidth ?? 1) / Math.max(1, wrap?.clientHeight ?? 1);
+        animateGod(
+          new THREE.Vector3(zone.point[0], zone.floor * FH, zone.point[1]),
+          yaw,
+          0.78,
+          11 * clamp(1.3 / Math.max(0.4, aspect), 1, 1.7),
+        );
+        if (mapPlugin.floors > 1)
+          uiRef.current.setFloorFocus(zone.floor === 0 ? "0" : "all");
+        uiRef.current.setZoneName(zone.name);
+      }
+      function zoomBy(factor: number) {
+        if (flagsRef.current.paused || !(factor > 0)) return;
+        if (viewModeRef.current !== "god") {
+          camDistT = clamp(camDistT / factor, 2.3, 7.5);
+        } else {
+          godAnim = null;
+          godDist = clamp(godDist / factor, 6, 48);
+        }
+      }
+
+      const ray = new THREE.Raycaster();
+      function castRay(x: number, y: number, occlude = true): string | null {
+        const rect = canvas.getBoundingClientRect();
+        ray.setFromCamera(
+          new THREE.Vector2(
+            ((x - rect.left) / rect.width) * 2 - 1,
+            1 - ((y - rect.top) / rect.height) * 2,
+          ),
+          cam,
+        );
+        const hits = ray.intersectObjects(targets, false);
+        // Building occlusion: no clicking people/hotspots through
+        // walls (transparent glass doesn't block).
+        let buildingDist = Infinity;
+        if (building && occlude) {
+          for (const bh of ray.intersectObject(building, true)) {
+            if (!(bh.object instanceof THREE.Mesh)) continue;
+            const mats: THREE.Material[] = Array.isArray(bh.object.material)
+              ? bh.object.material
+              : [bh.object.material];
+            if (mats.some((m) => m.transparent)) continue;
+            let node: THREE.Object3D | null = bh.object;
+            let hidden = false;
+            while (node) {
+              if (!node.visible) hidden = true;
+              node = node.parent;
+            }
+            if (hidden) continue;
+            buildingDist = bh.distance;
+            break;
+          }
+        }
+        for (const h of hits) {
+          if (h.distance > buildingDist + 0.45) continue;
+          if (h.distance < 0.08) continue;
+          if (!h.object.visible) continue;
+          let node: THREE.Object3D | null = h.object;
+          let hidden = false;
+          while (node) {
+            if (!node.visible) hidden = true;
+            node = node.parent;
+          }
+          if (hidden) continue;
+          return (h.object.userData.ownerId as string | undefined) ?? null;
+        }
+        return null;
+      }
+      function handlePick(id: string | null) {
+        if (!id) return;
+        const p = propsRef.current;
+        if (id.startsWith("spot:")) {
+          jumpZone(id.slice(5));
+          return;
+        }
+        if (id.startsWith("p:")) {
+          tapPerson(Number(id.slice(2)));
+          return;
+        }
+        if (id.startsWith("desk:")) {
+          const deskIndex = Number(id.slice(5));
+          const member = peopleRef.current.find(
+            (person) => !person.isBoss && person.kind === "desk" && person.deskIndex === deskIndex,
+          );
+          if (member) {
+            const sceneMember = p.members.find((m) => m.id === member.id);
+            if (sceneMember) p.onSelectMember(sceneMember);
+          }
+          return;
+        }
+        if (id === "boss" || id === "team") {
+          p.onBossClick?.();
+          return;
+        }
+        const hotspot = (
+          ["announcements", "tasks", "meeting", "coffee", "sofa", "music", "portal"] as HotspotId[]
+        ).find((h) => h === id);
+        if (hotspot) p.onHotspot?.(hotspot);
+      }
+
+      const pointers = new Map<number, { x: number; y: number }>();
+      let tap: { i: number; x: number; y: number; t: number; moved: boolean } | null = null;
+      let gesture: { dist: number; cx: number; cy: number } | null = null;
+      let lookDrag = false;
+      const onPointerDown = (e: PointerEvent) => {
+        if (flagsRef.current.paused) return;
+        if (e.pointerType === "mouse" && e.button !== 0 && e.button !== 2) return;
+        canvas.setPointerCapture(e.pointerId);
+        pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        canvas.style.cursor = "grabbing";
+        canvas.focus({ preventScroll: true });
+        if (pointers.size === 1) {
+          tap = { i: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now(), moved: false };
+          lookDrag = e.button === 2 || e.shiftKey;
+        } else if (pointers.size === 2) {
+          tap = null;
+          const pts = [...pointers.values()];
+          const a = pts[0] ?? { x: 0, y: 0 };
+          const b = pts[1] ?? a;
+          gesture = {
+            dist: Math.hypot(b.x - a.x, b.y - a.y),
+            cx: (a.x + b.x) / 2,
+            cy: (a.y + b.y) / 2,
+          };
+        }
+      };
+      let lastHoverAt = 0;
+      const onPointerMove = (e: PointerEvent) => {
+        const prev = pointers.get(e.pointerId);
+        if (!prev) {
+          if (e.pointerType === "mouse" && !flagsRef.current.paused) {
+            const now = performance.now();
+            if (now - lastHoverAt > 90) {
+              lastHoverAt = now;
+              canvas.style.cursor = castRay(e.clientX, e.clientY, false) ? "pointer" : "grab";
+            }
+          }
+          return;
+        }
+        const dx = e.clientX - prev.x;
+        const dy = e.clientY - prev.y;
+        pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (pointers.size === 2 && gesture) {
+          const pts = [...pointers.values()];
+          const a = pts[0] ?? { x: 0, y: 0 };
+          const b = pts[1] ?? a;
+          const dist = Math.hypot(b.x - a.x, b.y - a.y);
+          const cx = (a.x + b.x) / 2;
+          const cy = (a.y + b.y) / 2;
+          if (gesture.dist > 0) zoomBy(dist / gesture.dist);
+          orbitBy(cx - gesture.cx, cy - gesture.cy);
+          gesture = { dist, cx, cy };
+          return;
+        }
+        if (pointers.size !== 1) return;
+        if (tap && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > 6) tap.moved = true;
+        if (tap && !tap.moved) return;
+        if (viewModeRef.current !== "god") {
+          camYawT -= dx * 0.0052;
+          camElT =
+            viewModeRef.current === "fps"
+              ? clamp(camElT - dy * 0.0038, -0.95, 0.95)
+              : clamp(camElT + dy * 0.0038, 0.1, 1.2);
+        } else if (lookDrag) {
+          orbitBy(dx, dy);
+        } else {
+          godAnim = null;
+          const hPx = Math.max(1, wrap?.clientHeight ?? 1);
+          const s = (2 * Math.tan((cam.fov * PI) / 360) * godDist) / hPx;
+          const sy = s / Math.max(0.42, Math.sin(godEl));
+          const rx = Math.cos(godYaw);
+          const rz = -Math.sin(godYaw);
+          const fx = -Math.sin(godYaw);
+          const fz = -Math.cos(godYaw);
+          godTarget.x -= rx * dx * s + fx * dy * sy;
+          godTarget.z -= rz * dx * s + fz * dy * sy;
+          godTarget.x = clamp(godTarget.x, bnd.x0, bnd.x1);
+          godTarget.z = clamp(godTarget.z, bnd.z0, bnd.z1);
+        }
+      };
+      function orbitBy(dx: number, dy: number) {
+        if (viewModeRef.current !== "god") {
+          camYawT -= dx * 0.0052;
+          camElT =
+            viewModeRef.current === "fps"
+              ? clamp(camElT - dy * 0.0038, -0.95, 0.95)
+              : clamp(camElT + dy * 0.0038, 0.1, 1.2);
+          return;
+        }
+        godAnim = null;
+        godYaw -= dx * 0.0052;
+        godEl = clamp(godEl + dy * 0.0038, 0.32, 1.52);
+      }
+      const endPointer = (e: PointerEvent, pick: boolean) => {
+        const wasTap =
+          pick &&
+          tap !== null &&
+          tap.i === e.pointerId &&
+          !tap.moved &&
+          performance.now() - tap.t < 600;
+        pointers.delete(e.pointerId);
+        if (pointers.size < 2) gesture = null;
+        if (pointers.size === 0) {
+          tap = null;
+          lookDrag = false;
+          canvas.style.cursor = "grab";
+        } else {
+          tap = null;
+        }
+        if (wasTap) handlePick(castRay(e.clientX, e.clientY));
+      };
+      const onPointerUp = (e: PointerEvent) => endPointer(e, true);
+      const onPointerCancel = (e: PointerEvent) => endPointer(e, false);
+      const onWheel = (e: WheelEvent) => {
+        if (flagsRef.current.paused) return;
+        e.preventDefault();
+        zoomBy(Math.exp(-e.deltaY * 0.0012));
+      };
+      const onContextMenu = (e: Event) => e.preventDefault();
+      canvas.addEventListener("pointerdown", onPointerDown);
+      canvas.addEventListener("pointermove", onPointerMove);
+      canvas.addEventListener("pointerup", onPointerUp);
+      canvas.addEventListener("pointercancel", onPointerCancel);
+      canvas.addEventListener("lostpointercapture", onPointerCancel);
+      canvas.addEventListener("wheel", onWheel, { passive: false });
+      canvas.addEventListener("contextmenu", onContextMenu);
+
+      const MOVE_KEYS = [
+        "KeyW", "KeyA", "KeyS", "KeyD",
+        "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
+      ];
+      const onKeyDown = (e: KeyboardEvent) => {
+        const t = e.target as HTMLElement | null;
+        if (
+          t &&
+          (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)
+        ) {
+          if (e.code === "Escape") uiRef.current.closeDialogue();
+          return;
+        }
+        if (flagsRef.current.paused) return;
+        if (e.code === "Escape") {
+          if (dialogueRef.current) uiRef.current.closeDialogue();
+          return;
+        }
+        if (e.code === "KeyV") {
+          const next: ViewMode =
+            viewModeRef.current === "fps"
+              ? "boss"
+              : viewModeRef.current === "boss"
+                ? "god"
+                : "fps";
+          if (next !== "god" && propsRef.current.canControlBoss === false) return;
+          // Route through React state so the segmented control agrees.
+          viewModeRef.current = next;
+          setViewMode(next);
+          if (next === "god") uiRef.current.closeDialogue();
+          setMode(next);
+          return;
+        }
+        if (
+          (e.code === "Space" || e.code === "KeyF") &&
+          viewModeRef.current !== "god" &&
+          propsRef.current.canControlBoss !== false &&
+          !dialogueRef.current
+        ) {
+          e.preventDefault();
+          const me = controlledActor();
+          const now = performance.now();
+          if (now >= me.actionUntil && !me.walking) {
+            takeControl(me);
+            if (e.code === "Space") {
+              me.actionClip = "Jump";
+              me.actionUntil = now + 1500;
+            } else {
+              const fun = FUN_CLIPS[me.lineIndex % FUN_CLIPS.length] ?? FUN_CLIPS[0];
+              me.lineIndex++;
+              if (fun) {
+                me.actionClip = fun[0];
+                me.actionUntil = now + fun[1];
+              }
+            }
+          }
+          return;
+        }
+        if (e.code === "KeyE" && viewModeRef.current !== "god" && !dialogueRef.current) {
+          const near = nearestMember(2.1);
+          if (near) {
+            uiRef.current.openDialogue(near.person.id);
+            return;
+          }
+        }
+        if (MOVE_KEYS.includes(e.code) || e.code === "KeyQ" || e.code === "ShiftLeft" || e.code === "ShiftRight") {
+          e.preventDefault();
+          held.add(e.code);
+          return;
+        }
+        if (e.code === "KeyT" && viewModeRef.current === "god") {
+          const top = godEl > 1.38;
+          animateGod(godTarget.clone(), godYaw, top ? mapPlugin.godView.elevation : 1.52, top ? godDist : Math.max(godDist, fitGodDist()));
+          return;
+        }
+        if (e.code === "Equal" || e.code === "NumpadAdd") {
+          zoomBy(1.25);
+          return;
+        }
+        if (e.code === "Minus" || e.code === "NumpadSubtract") {
+          zoomBy(1 / 1.25);
+          return;
+        }
+        const digit = /^Digit([1-9])$/.exec(e.code);
+        if (digit) {
+          const actor = actors[Number(digit[1]) - 1];
+          if (actor) tapPerson(actor.person.id);
+        }
+      };
+      const onKeyUp = (e: KeyboardEvent) => held.delete(e.code);
+      const onBlur = () => {
+        held.clear();
+        pointers.clear();
+        tap = null;
+        gesture = null;
+      };
+      window.addEventListener("keydown", onKeyDown);
+      window.addEventListener("keyup", onKeyUp);
+      window.addEventListener("blur", onBlur);
+
+      function nearestMember(maxDist: number): Actor | null {
+        const me = controlledActor();
+        const p = me.root.position;
+        let best: Actor | null = null;
+        let bestD = maxDist;
+        for (const a of actors) {
+          if (a.person.id === me.person.id) continue;
+          if (Math.abs(a.root.position.y - p.y) > 1.4) continue;
+          const d = Math.hypot(a.root.position.x - p.x, a.root.position.z - p.z);
+          if (d < bestD) {
+            bestD = d;
+            best = a;
+          }
+        }
+        return best;
+      }
+
+      // Manual movement of the selected person, camera-relative,
+      // with wall/furniture collision (axis-separated slide).
+      function stepBossControl(dt: number) {
+        control.moving = false;
+        control.running = false;
+        if (
+          viewModeRef.current === "god" ||
+          propsRef.current.canControlBoss === false ||
+          flagsRef.current.paused ||
+          dialogueRef.current
+        ) {
+          if (control.active && viewModeRef.current === "god") releaseControl();
+          return;
+        }
+        let ix =
+          (held.has("KeyD") || held.has("ArrowRight") ? 1 : 0) -
+          (held.has("KeyA") || held.has("ArrowLeft") ? 1 : 0);
+        let iz =
+          (held.has("KeyW") || held.has("ArrowUp") ? 1 : 0) -
+          (held.has("KeyS") || held.has("ArrowDown") ? 1 : 0);
+        const joy = joyRef.current;
+        if (joy.active && Math.hypot(joy.x, joy.y) > 0.16) {
+          ix = joy.x;
+          iz = -joy.y;
+        }
+        const mag = Math.hypot(ix, iz);
+        if (mag < 0.12) {
+          if (control.active && performance.now() - control.lastInputAt > IDLE_RELEASE_MS)
+            releaseControl();
+          return;
+        }
+        takeControl();
+        control.moving = true;
+        const run = held.has("ShiftLeft") || held.has("ShiftRight") || mag > 0.92;
+        control.running = run;
+        const speed = (run ? 3.3 : 2.05) * Math.min(1, mag);
+        const fx = Math.sin(camYawT);
+        const fz = Math.cos(camYawT);
+        const rx = -Math.cos(camYawT);
+        const rz = Math.sin(camYawT);
+        let mx = (fx * iz + rx * ix) / Math.max(1, mag);
+        let mz = (fz * iz + rz * ix) / Math.max(1, mag);
+        const me = controlledActor();
+        const pos = me.root.position;
+        const stepX = mx * speed * dt;
+        const stepZ = mz * speed * dt;
+        const tryMove = (nx: number, nz: number): boolean => {
+          const y = groundFor(nx, nz, pos.y);
+          if (y === null) return false;
+          for (const other of actors) {
+            if (other === me) continue;
+            if (Math.abs(other.root.position.y - y) > 1.2) continue;
+            if (Math.hypot(other.root.position.x - nx, other.root.position.z - nz) < 0.48)
+              return false;
+          }
+          pos.x = nx;
+          pos.z = nz;
+          pos.y = y;
+          return true;
+        };
+        const sub = Math.max(1, Math.ceil(Math.hypot(stepX, stepZ) / 0.06));
+        for (let i = 0; i < sub; i++) {
+          const sx = stepX / sub;
+          const sz = stepZ / sub;
+          if (!tryMove(pos.x + sx, pos.z + sz)) {
+            if (!tryMove(pos.x + sx, pos.z)) tryMove(pos.x, pos.z + sz);
+          }
+        }
+        me.phase += speed * dt * 7.4;
+        me.heading = swingTo(me.heading, Math.atan2(mx, mz), Math.min(1, dt * 10));
+        // Camera eases behind them while running, unless the owner
+        // is actively dragging it around.
+        if (pointers.size === 0 && run) {
+          camYawT = swingTo(camYawT, me.heading, Math.min(1, dt * 1.6));
+        }
+        void mx;
+        void mz;
+      }
+
+      // Encounter prompt + greeting when you walk up to someone.
+      let lastNearId: number | null = null;
+      function stepEncounter() {
+        if (
+          viewModeRef.current === "god" ||
+          propsRef.current.canControlBoss === false ||
+          dialogueRef.current
+        ) {
+          if (lastNearId !== null) {
+            lastNearId = null;
+            uiRef.current.setNearMemberId(null);
+          }
+          return;
+        }
+        const near = nearestMember(1.95);
+        const nearId = near?.person.id ?? null;
+        if (nearId !== lastNearId) {
+          lastNearId = nearId;
+          uiRef.current.setNearMemberId(nearId);
+          if (
+            near &&
+            control.everControlled &&
+            performance.now() - control.lastInputAt < 25_000 &&
+            performance.now() > near.encounterCooldownUntil
+          ) {
+            near.encounterCooldownUntil = performance.now() + 25_000;
+            triggerReaction(near);
+          }
+        }
+      }
+
+      function moveGodCam(dt: number) {
+        if (godAnim) {
+          const a = godAnim;
+          a.t += dt;
+          const t = clamp(a.t / a.sec, 0, 1);
+          const k = t * t * (3 - 2 * t);
+          godTarget.lerpVectors(a.fromT, a.toT, k);
+          godYaw = swingTo(a.fromYaw, a.toYaw, k);
+          godEl = a.fromEl + (a.toEl - a.fromEl) * k;
+          godDist = a.fromDist + (a.toDist - a.fromDist) * k;
+          if (t >= 1) godAnim = null;
+          return;
+        }
+        if (viewModeRef.current !== "god" || flagsRef.current.paused) return;
+        if (held.has("KeyQ")) godYaw += dt * 1.5;
+        if (held.has("KeyE")) godYaw -= dt * 1.5;
+        const x =
+          (held.has("KeyD") || held.has("ArrowRight") ? 1 : 0) -
+          (held.has("KeyA") || held.has("ArrowLeft") ? 1 : 0);
+        const z =
+          (held.has("KeyS") || held.has("ArrowDown") ? 1 : 0) -
+          (held.has("KeyW") || held.has("ArrowUp") ? 1 : 0);
+        const d = Math.hypot(x, z);
+        if (d > 0.05) {
+          const speed = (godDist * 0.55 * dt) / Math.max(1, d);
+          const rx = Math.cos(godYaw);
+          const rz = -Math.sin(godYaw);
+          const fx = -Math.sin(godYaw);
+          const fz = -Math.cos(godYaw);
+          godTarget.x = clamp(godTarget.x + (rx * x - fx * z) * speed, bnd.x0, bnd.x1);
+          godTarget.z = clamp(godTarget.z + (rz * x - fz * z) * speed, bnd.z0, bnd.z1);
+        }
+      }
+
+      function resize() {
+        const w = wrap?.clientWidth ?? 0;
+        const h = wrap?.clientHeight ?? 0;
+        if (!w || !h) return;
+        cam.aspect = w / h;
+        cam.fov = w / h < 0.7 ? 72 : w / h < 1 ? 66 : 60;
+        cam.updateProjectionMatrix();
+        renderer.setSize(w, h, false);
+      }
+      const ro = new ResizeObserver(resize);
+      ro.observe(wrap);
+      resize();
+      if (!savedScene.god) godDist = fitGodDist();
+      applyVisibility();
+      for (const a of actors) stepActor(a, 0);
+      applyCamera();
+
+      sceneApiRef.current = {
+        setMode,
+        switchPerson,
+        setFloorFocus: () => applyVisibility(),
+        overview: () => overview(),
+        openDialogue: (memberId) => {
+          dialogueMemberId = memberId;
+          const a = actors.find((actor) => actor.person.id === memberId);
+          if (a) {
+            a.walking = false;
+            a.path = [];
+            a.reactUntil = 0;
+            burstSparks(
+              a.root.position.x,
+              a.root.position.y + 1.12,
+              a.root.position.z,
+              parseColor(a.person.color, 0xe9b949),
+            );
+          }
+          // Controlled person stops and faces them too.
+          const me = controlledActor();
+          takeControl(me);
+          me.heading = a
+            ? Math.atan2(
+                a.root.position.x - me.root.position.x,
+                a.root.position.z - me.root.position.z,
+              )
+            : me.heading;
+        },
+        closeDialogue: () => {
+          dialogueMemberId = null;
+          control.lastInputAt = performance.now();
+        },
+        showBubble: (personId, text) => uiRef.current.showLocalBubble(personId, text),
+      };
+
+      const v3 = new THREE.Vector3();
+      function projectOverlays() {
+        const w = wrap?.clientWidth ?? 0;
+        const h = wrap?.clientHeight ?? 0;
+        if (!w || !h) return;
+        for (const a of actors) {
+          const bubble = bubblesRef.current.find((b) => b.personId === a.person.id);
+          if (!bubble) continue;
+          const el = bubbleRefs.current.get(bubble.speech.id);
+          if (!el) continue;
+          const pos = a.root.position;
+          v3.set(pos.x, pos.y + 1.62, pos.z).project(cam);
+          const otherFloor =
+            viewModeRef.current !== "god" &&
+            Math.abs(pos.y - controlledActor().root.position.y) > 2;
+          const visible =
+            !otherFloor &&
+            v3.z > -1 &&
+            v3.z < 1 &&
+            Math.abs(v3.x) < 0.98 &&
+            v3.y > -0.95 &&
+            v3.y < 0.98;
+          const hx = ((v3.x + 1) / 2) * w;
+          const hy = ((1 - v3.y) / 2) * h;
+          el.style.opacity = visible ? "1" : "0";
+          el.style.display = visible ? "block" : "none";
+          el.style.pointerEvents = visible ? "auto" : "none";
+          el.style.transform = `translate(-50%,-100%) translate(${Math.round(clamp(hx, 78, Math.max(78, w - 78)))}px,${Math.round(Math.max(56, hy - 9))}px)`;
+        }
+      }
+
+      // Ambient workday chat: somebody murmurs something usual for
+      // their job, a colleague often answers. Local play only.
+      let nextChatAt = performance.now() + 5000;
+      function ambientChat(replyTo?: number) {
+        const now = performance.now();
+        const candidates = actors.filter((a) => {
+          const person = peopleRef.current.find((q) => q.id === a.person.id) ?? a.person;
+          return (
+            person.status !== "offline" &&
+            a.person.id !== replyTo &&
+            a.person.id !== dialogueMemberId &&
+            now >= a.reactUntil &&
+            (viewModeRef.current !== "boss" ||
+              Math.abs(a.root.position.y - controlledActor().root.position.y) < 2) &&
+            !bubblesRef.current.some((b) => b.personId === a.person.id)
+          );
+        });
+        if (!candidates.length) return;
+        const seated = candidates.filter((a) => !a.walking);
+        const pool = seated.length && rng() < 0.85 ? seated : candidates;
+        const a = pool[Math.floor(rng() * pool.length)];
+        if (!a) return;
+        const person = peopleRef.current.find((q) => q.id === a.person.id) ?? a.person;
+        const lines =
+          replyTo !== undefined && rng() < 0.7 ? AMBIENT_REPLIES : ambientLines(person);
+        const line = lines[Math.floor(rng() * lines.length)] ?? lines[0] ?? "嗯。";
+        a.chatUntil = now + 4200;
+        uiRef.current.showLocalBubble(person.id, line, 5200);
+        if (replyTo === undefined && rng() < 0.5) {
+          window.setTimeout(() => {
+            if (!disposed && !flagsRef.current.paused) ambientChat(person.id);
+          }, 2600);
+        }
+      }
+
+      let raf = 0;
+      let last = performance.now();
+      // Frame-time based auto quality: web GPUs / software renderers
+      // that cannot hold ~26fps step pixel ratio down, then drop
+      // shadows, instead of freezing on a heavy first frame.
+      let qualityEma = 16;
+      let qualityFrames = 0;
+      let pixelRatio = basePixelRatio;
+      let shadowsDropped = false;
+      function adaptQuality(frameMs: number) {
+        if (frameMs > 300) return; // tab switch / load jank
+        qualityEma = qualityEma * 0.92 + frameMs * 0.08;
+        qualityFrames += 1;
+        if (qualityFrames < 12) return;
+        qualityFrames = 0;
+        if (qualityEma > 38 && pixelRatio > 0.4) {
+          pixelRatio = Math.max(0.4, pixelRatio - 0.2);
+          renderer.setPixelRatio(pixelRatio);
+          resize();
+        } else if (qualityEma > 38 && !shadowsDropped && renderer.shadowMap.enabled) {
+          shadowsDropped = true;
+          sun.castShadow = false;
+          renderer.shadowMap.enabled = false;
+          scene.traverse((o) => {
+            const m = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+            if (Array.isArray(m)) m.forEach((x) => (x.needsUpdate = true));
+            else if (m) m.needsUpdate = true;
+          });
+        } else if (qualityEma < 17 && pixelRatio < basePixelRatio) {
+          pixelRatio = Math.min(basePixelRatio, pixelRatio + 0.1);
+          renderer.setPixelRatio(pixelRatio);
+          resize();
+        }
+      }
+      let firstFrame = true;
+      let lastPosSave = 0;
+      const onHideSave = () => {
+        if (document.visibilityState === "hidden") savePositions();
+      };
+      document.addEventListener("visibilitychange", onHideSave);
+      window.addEventListener("pagehide", savePositions);
+      window.addEventListener("beforeunload", savePositions);
+      const minFrameMs = softwareRenderer ? 50 : smallScreen ? 33 : 0;
+      const animate = (ms: number) => {
+        raf = requestAnimationFrame(animate);
+        if (minFrameMs && ms - last < minFrameMs) return;
+        const frameMs = ms - last;
+        const dt = Math.min(0.16, Math.max(0, frameMs / 1000));
+        last = ms;
+        globalT += dt;
+        stepBossControl(dt);
+        for (const a of actors) stepActor(a, dt);
+        stepEncounter();
+        if (ms - lastPosSave > 1000) {
+          lastPosSave = ms;
+          savePositions();
+        }
+        if (!flagsRef.current.paused && ms >= nextChatAt) {
+          nextChatAt = ms + 8000 + rng() * 6000;
+          ambientChat();
+        }
+        stepSparks();
+        moveGodCam(dt);
+        drawBadge(propsRef.current.attentionCount ?? 0);
+        if (vinyl && musicNote) {
+          const playing = !!flagsRef.current.musicPlaying;
+          if (playing) vinyl.rotation.y -= dt * 3.4;
+          musicNote.visible = playing;
+          if (playing && mapPlugin.recordPlayer) {
+            musicNote.position.y =
+              mapPlugin.recordPlayer.floor * FH +
+              mapPlugin.recordPlayer.y +
+              0.55 +
+              (reduced ? 0 : Math.sin(globalT * 2.2) * 0.05);
+          }
+        }
+        // Zone rings breathe in god view.
+        if (ringGroup.visible && !reduced) {
+          const pulse = 1 + 0.08 * Math.sin(globalT * 2.6);
+          ringGroup.children.forEach((ring) => ring.scale.set(pulse, pulse, 1));
+        }
+        // FPS: hide the controlled person's own model/root so you
+        // never see their front; everyone else stays visible.
+        for (const a of actors) {
+          const hide =
+            viewModeRef.current === "fps" && a.person.id === controlledIdRef.current;
+          a.root.visible = !hide;
+          if (a.model) a.model.visible = !hide;
+        }
+        applyCamera(dt);
+        renderer.render(scene, cam);
+        adaptQuality(frameMs);
+        projectOverlays();
+        if (firstFrame) {
+          firstFrame = false;
+          setSceneReady(true);
+        }
+      };
+      raf = requestAnimationFrame(animate);
+      try {
+        renderer.render(scene, cam);
+      } catch {
+        // The animate loop / context-lost handler will surface it.
+      }
+      setSceneReady(true);
+
+      return () => {
+        disposed = true;
+        savePositions();
+        document.removeEventListener("visibilitychange", onHideSave);
+        window.removeEventListener("pagehide", savePositions);
+        window.removeEventListener("beforeunload", savePositions);
+        cancelAnimationFrame(raf);
+        window.clearTimeout(contextRetryTimer);
+        ro.disconnect();
+        canvas.removeEventListener("webglcontextlost", onContextLost);
+        canvas.removeEventListener("pointerdown", onPointerDown);
+        canvas.removeEventListener("pointermove", onPointerMove);
+        canvas.removeEventListener("pointerup", onPointerUp);
+        canvas.removeEventListener("pointercancel", onPointerCancel);
+        canvas.removeEventListener("lostpointercapture", onPointerCancel);
+        canvas.removeEventListener("wheel", onWheel);
+        canvas.removeEventListener("contextmenu", onContextMenu);
+        window.removeEventListener("keydown", onKeyDown);
+        window.removeEventListener("keyup", onKeyUp);
+        window.removeEventListener("blur", onBlur);
+        sceneApiRef.current = null;
+        scene.traverse((o) => {
+          if (o instanceof THREE.Mesh || o instanceof THREE.Sprite) {
+            o.geometry?.dispose?.();
+            const m = o.material as THREE.Material | THREE.Material[];
+            if (Array.isArray(m)) m.forEach((mm) => mm.dispose());
+            else m?.dispose?.();
+          }
+        });
+        renderer.dispose();
+        try {
+          renderer.forceContextLoss();
+        } catch {
+          // Context already lost; nothing to free.
+        }
+        canvas.remove();
+      };
+    }
+    // Rebuild when the roster identity, the selected map plugin, or a
+    // WebGL retry changes; status/music/speech flow through refs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rosterKey, sceneEpoch, mapId]);
+
+  const nearMember = people.find((p) => p.id === nearMemberId) ?? null;
+  const dialogueMember = people.find((p) => p.id === dialogue?.memberId) ?? null;
+  const safeBottom =
+    "max(var(--bottom-padding, 0px), var(--twsa-safe-area-inset-bottom, 0px))";
+
+  const joystickHandlers = {
+    onPointerDown: (e: React.PointerEvent<HTMLDivElement>) => {
+      e.currentTarget.setPointerCapture(e.pointerId);
+      joyRef.current.active = true;
+      moveJoystick(e);
+    },
+    onPointerMove: (e: React.PointerEvent<HTMLDivElement>) => {
+      if (joyRef.current.active) moveJoystick(e);
+    },
+    onPointerUp: () => resetJoystick(),
+    onPointerCancel: () => resetJoystick(),
+  };
+  function moveJoystick(e: React.PointerEvent<HTMLDivElement>) {
+    const base = joyBaseRef.current;
+    if (!base) return;
+    const rect = base.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    let dx = e.clientX - cx;
+    let dy = e.clientY - cy;
+    const len = Math.hypot(dx, dy);
+    const max = 36;
+    if (len > max) {
+      dx = (dx / len) * max;
+      dy = (dy / len) * max;
+    }
+    joyRef.current.x = dx / max;
+    joyRef.current.y = dy / max;
+    if (joyKnobRef.current)
+      joyKnobRef.current.style.transform = `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px))`;
+  }
+  function resetJoystick() {
+    joyRef.current = { x: 0, y: 0, active: false };
+    if (joyKnobRef.current)
+      joyKnobRef.current.style.transform = "translate(-50%, -50%)";
+  }
+
+  return (
+    <div
+      ref={wrapRef}
+      className="absolute inset-0 overflow-hidden select-none"
+      style={{ background: "#c9dbd4" }}
+      role="group"
+      aria-label={`${map.name}办公室场景`}
+    >
+      {!sceneReady && !webglError && (
+        <div
+          role="status"
+          className="pointer-events-none absolute inset-0 z-[5] grid place-content-center bg-[#dfe8dd] p-6 text-center"
+        >
+          <p className="text-base font-black text-[#213c34]">正在打开{map.name}的门……</p>
+          <p className="mt-1 text-sm text-[#5c6b60]">全员都在里面，马上就好。</p>
+        </div>
+      )}
+
+      {/* Speech bubbles: just the words, small frosted pill. */}
+      {bubbles.map(({ personId, speech, react }) => {
+        const person = people.find((p) => p.id === personId);
+        if (!person) return null;
+        return (
+          <button
+            key={speech.id}
+            ref={(el) => {
+              if (el) bubbleRefs.current.set(speech.id, el);
+              else bubbleRefs.current.delete(speech.id);
+            }}
+            type="button"
+            aria-label={`${person.name}说：${speech.text}`}
+            onClick={() =>
+              react ? openPersonDetail(personId) : props.onSpeechClick?.(personId, speech)
+            }
+            className="absolute left-0 top-0 z-[6] max-w-[148px] rounded-xl rounded-bl-[4px] border bg-[rgba(255,251,236,0.46)] px-2 py-1 text-left text-[11px] font-medium leading-[1.35] text-[#1d352a] shadow-sm backdrop-blur-[3px] will-change-transform"
+            style={{
+              opacity: 0,
+              display: "none",
+              borderColor: react ? `${person.color}80` : "rgba(41,72,58,0.18)",
+              borderWidth: 1,
+            }}
+          >
+            <span className="bubble-pop line-clamp-2 block">{speech.text}</span>
+          </button>
+        );
+      })}
+
+      {/* Top-left: where you are + whether the boss is free-roaming. */}
+      <div className="absolute left-3 top-14 z-10 flex flex-col items-start gap-1.5">
+        <span className="rounded-full bg-[#16382e]/85 px-3 py-1.5 text-xs font-bold text-[#ffefd5] shadow-lg backdrop-blur-md">
+          {map.name}
+          {viewMode === "god" && zoneName ? ` · ${zoneName}` : ""}
+        </span>
+        {viewMode !== "god" && canControlBoss && (
+          <span
+            role="status"
+            className="rounded-full bg-black/35 px-2.5 py-1 text-[11px] font-medium text-white/95 backdrop-blur-md"
+          >
+            {controlledAuto
+              ? `${controlledPerson?.name ?? "安静"}自由活动巡逻中 · WASD / 摇杆接管 · 空格跳`
+              : `你正在控制${controlledPerson?.name ?? "安静"} · 松手一会儿自己活动`}
+          </span>
+        )}
+      </div>
+
+      {/* Top-right: camera mode, map plugin switcher, god-view extras. */}
+      <div className="absolute right-3 top-14 z-10 flex flex-col items-end gap-1.5">
+        <div
+          className="flex overflow-hidden rounded-full border border-white/25 bg-[#16382e]/90 shadow-lg backdrop-blur-md"
+          role="group"
+          aria-label="视角切换"
+        >
+          <button
+            type="button"
+            aria-label={`${controlledPerson?.name ?? "安静"}FPS第一人称视角`}
+            aria-pressed={viewMode === "fps"}
+            disabled={!canControlBoss}
+            className={`px-3 py-2 text-xs font-bold transition-colors disabled:opacity-40 ${
+              viewMode === "fps" ? "bg-[#e9c46a] text-[#2b2110]" : "text-[#fff5df]"
+            }`}
+            onClick={() => switchMode("fps")}
+          >
+            FPS视角
+          </button>
+          <button
+            type="button"
+            aria-label={`${controlledPerson?.name ?? "安静"}第三人称视角`}
+            aria-pressed={viewMode === "boss"}
+            disabled={!canControlBoss}
+            className={`px-3 py-2 text-xs font-bold transition-colors disabled:opacity-40 ${
+              viewMode === "boss" ? "bg-[#e9c46a] text-[#2b2110]" : "text-[#fff5df]"
+            }`}
+            onClick={() => switchMode("boss")}
+          >
+            第三人称
+          </button>
+          <button
+            type="button"
+            aria-label="上帝视角俯瞰全屋"
+            aria-pressed={viewMode === "god"}
+            className={`px-3.5 py-2 text-xs font-bold transition-colors ${
+              viewMode === "god" ? "bg-[#e9c46a] text-[#2b2110]" : "text-[#fff5df]"
+            }`}
+            onClick={() => switchMode("god")}
+          >
+            上帝视角
+          </button>
+        </div>
+        <div className="flex gap-1.5">
+          {viewMode === "god" && map.floors > 1 && (
+            <>
+              <div
+                className="flex overflow-hidden rounded-full border border-white/25 bg-[#16382e]/85 shadow-lg backdrop-blur-md"
+                role="group"
+                aria-label="楼层显示"
+              >
+                {(
+                  [
+                    ["all", "全屋"],
+                    ["0", "1F"],
+                    ["1", "2F"],
+                  ] as [FloorFocus, string][]
+                ).map(([focus, label]) => (
+                  <button
+                    key={focus}
+                    type="button"
+                    aria-label={focus === "all" ? "显示双层全屋" : `只看${label}`}
+                    aria-pressed={floorFocus === focus}
+                    className={`px-3 py-1.5 text-xs font-bold transition-colors ${
+                      floorFocus === focus ? "bg-[#e9c46a] text-[#2b2110]" : "text-[#fff5df]"
+                    }`}
+                    onClick={() => {
+                      switchFloorFocus(focus);
+                      if (focus === "all") sceneApiRef.current?.overview();
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+          <button
+            type="button"
+            aria-label="切换地图插件"
+            aria-expanded={mapMenuOpen}
+            className="rounded-full border border-white/25 bg-[#16382e]/85 px-3 py-1.5 text-xs font-bold text-[#fff5df] shadow-lg backdrop-blur-md transition-transform active:scale-95"
+            onClick={() => setMapMenuOpen((open) => !open)}
+          >
+            地图
+          </button>
+        </div>
+        {mapMenuOpen && (
+          <div className="pop-in w-64 rounded-2xl bg-[#fffaf0]/97 p-3 shadow-2xl ring-1 ring-black/10 backdrop-blur-md">
+            <p className="text-xs font-black text-[#213c34]">地图插件</p>
+            <p className="mt-0.5 text-[11px] leading-relaxed text-[#7a6f5c]">
+              场景是可更换的插件模板，以后新增的地图会出现在这里。
+            </p>
+            <div className="mt-2 flex flex-col gap-1.5">
+              {MAP_PLUGINS.map((plugin) => (
+                <button
+                  key={plugin.id}
+                  type="button"
+                  aria-label={`切换到地图${plugin.name}`}
+                  aria-pressed={plugin.id === mapId}
+                  className={`rounded-xl px-3 py-2 text-left transition-colors ${
+                    plugin.id === mapId
+                      ? "bg-[#17453a] text-[#f3eee3]"
+                      : "bg-[#efe7d3] text-[#2b2620] active:bg-[#e4d9bd]"
+                  }`}
+                  onClick={() => switchMap(plugin.id)}
+                >
+                  <span className="block text-sm font-bold">
+                    {plugin.name}
+                    {plugin.id === mapId ? " · 使用中" : ""}
+                  </span>
+                  <span className="block text-[11px] opacity-80">{plugin.subtitle}</span>
+                </button>
+              ))}
+            </div>
+            <p className="mt-2 text-[11px] leading-relaxed text-[#7a6f5c]">{map.description}</p>
+            <div className="mt-1.5 flex flex-wrap gap-x-2 gap-y-0.5">
+              {map.credits.map((credit) =>
+                credit.url ? (
+                  <a
+                    key={credit.label}
+                    href={credit.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-[11px] font-medium text-[#17453a] underline underline-offset-2"
+                  >
+                    {credit.label}
+                  </a>
+                ) : (
+                  <span key={credit.label} className="text-[11px] text-[#7a6f5c]">
+                    {credit.label}
+                  </span>
+                ),
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Joystick (boss view): thumb walks the boss, drag elsewhere
+          orbits the camera. */}
+      {viewMode !== "god" && canControlBoss && !dialogue && !webglError && (
+        <div
+          ref={joyBaseRef}
+          role="application"
+          aria-label={`移动摇杆：拖动让${controlledPerson?.name ?? "安静"}走动`}
+          className="absolute left-4 z-10 h-[112px] w-[112px] touch-none rounded-full border border-white/35 bg-black/25 shadow-lg backdrop-blur-[2px]"
+          style={{ bottom: `calc(${safeBottom} + 72px)` }}
+          {...joystickHandlers}
+        >
+          <span className="pointer-events-none absolute inset-0 grid place-content-center text-[10px] font-bold text-white/70">
+            移动
+          </span>
+          <div
+            ref={joyKnobRef}
+            className="pointer-events-none absolute left-1/2 top-1/2 h-12 w-12 rounded-full bg-[#fff5df]/90 shadow-md ring-1 ring-black/15"
+            style={{ transform: "translate(-50%, -50%)" }}
+          />
+        </div>
+      )}
+
+      {/* Encounter prompt: the boss walked up to a member. */}
+      {viewMode !== "god" && canControlBoss && nearMember && !dialogue && !webglError && (
+        <div
+          className="absolute inset-x-0 z-10 flex justify-center px-4"
+          style={{ bottom: `calc(${safeBottom} + 168px)` }}
+        >
+          <button
+            type="button"
+            aria-label={`和${nearMember.name}对话`}
+            className="pop-in flex items-center gap-2 rounded-full bg-[#17453a]/95 px-4 py-2.5 text-sm font-bold text-[#fff5df] shadow-2xl ring-1 ring-[#e9c46a]/60 backdrop-blur-md transition-transform active:scale-95"
+            onClick={() => openDialogue(nearMember.id)}
+          >
+            <span
+              aria-hidden="true"
+              className="h-2.5 w-2.5 rounded-full"
+              style={{ background: nearMember.color }}
+            />
+            和{nearMember.name}对话
+            <span className="rounded bg-white/20 px-1.5 py-0.5 text-[11px] font-black">E</span>
+          </button>
+        </div>
+      )}
+
+      {/* Face-to-face dialogue panel. */}
+      {dialogue && dialogueMember && (
+        <div
+          className="absolute inset-x-3 z-20 mx-auto max-w-md"
+          style={{ bottom: `calc(${safeBottom} + 68px)` }}
+          role="dialog"
+          aria-label={`和${dialogueMember.name}对话`}
+        >
+          <div className="sheet-in overflow-hidden rounded-3xl bg-[#fffaf0]/97 shadow-2xl ring-1 ring-black/10 backdrop-blur-md">
+            <div className="flex items-center gap-2.5 px-4 pb-2 pt-3">
+              <span
+                aria-hidden="true"
+                className="grid h-9 w-9 shrink-0 place-content-center rounded-full text-sm font-black text-white"
+                style={{ background: dialogueMember.color }}
+              >
+                {dialogueMember.name.slice(0, 1)}
+              </span>
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-sm font-black text-[#213c34]">
+                  {dialogueMember.name}
+                  <span className="ml-1.5 text-xs font-medium text-[#7a6f5c]">
+                    {dialogueMember.role}
+                  </span>
+                </p>
+                <p className="text-[11px] text-[#7a6f5c]">
+                  {STATUS_LABEL[dialogueMember.status]}
+                  {dialogue.relayedNote ? " · 已同步给本人 AI，真实回复会冒气泡" : ""}
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="结束对话"
+                className="shrink-0 rounded-full bg-[#efe7d3] px-3 py-1.5 text-xs font-bold text-[#5c5546] transition-transform active:scale-95"
+                onClick={closeDialogue}
+              >
+                结束
+              </button>
+            </div>
+            <div className="max-h-44 space-y-1.5 overflow-y-auto px-4 pb-2">
+              {dialogue.messages.length === 0 && (
+                <p className="py-1 text-sm text-[#7a6f5c]">
+                  你走到{dialogueMember.name}面前了，说点什么吧。
+                </p>
+              )}
+              {dialogue.messages.map((message, i) => (
+                <div
+                  key={i}
+                  className={`flex ${message.from === "boss" ? "justify-end" : "justify-start"}`}
+                >
+                  <span
+                    className={`max-w-[85%] rounded-2xl px-3 py-1.5 text-sm leading-relaxed ${
+                      message.from === "boss"
+                        ? "rounded-br-md bg-[#17453a] text-[#f3eee3]"
+                        : "rounded-bl-md bg-[#efe7d3] text-[#2b2620]"
+                    }`}
+                  >
+                    {message.text}
+                  </span>
+                </div>
+              ))}
+              {dialogue.sending && (
+                <p role="status" className="text-xs text-[#7a6f5c]">
+                  {dialogueMember.name}正在想怎么回…
+                </p>
+              )}
+              {dialogue.error && (
+                <p role="alert" className="text-xs font-medium text-[#a8432a]">
+                  {dialogue.error}
+                </p>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-1.5 px-4 pb-2">
+              {QUICK_LINES.map((line) => (
+                <button
+                  key={line}
+                  type="button"
+                  aria-label={`对${dialogueMember.name}说：${line}`}
+                  disabled={dialogue.sending}
+                  className="rounded-full bg-[#efe7d3] px-2.5 py-1 text-xs font-medium text-[#5c5546] transition-transform active:scale-95 disabled:opacity-50"
+                  onClick={() => void sendDialogue(line)}
+                >
+                  {line}
+                </button>
+              ))}
+            </div>
+            <form
+              className="flex items-center gap-2 px-3 pb-3"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void sendDialogue(dialogueText);
+              }}
+            >
+              <input
+                {...FIELDS.encounterChat.message}
+                aria-label={`对${dialogueMember.name}说的话`}
+                value={dialogueText}
+                onChange={(e) => setDialogueText(e.target.value)}
+                placeholder={`对${dialogueMember.name}说…`}
+                className="min-w-0 flex-1 rounded-full border border-[#d8c9a3] bg-white px-3.5 py-2 text-sm text-[#2b2620] outline-none focus:border-[#17453a]"
+              />
+              <button
+                type="submit"
+                aria-label="发送对话"
+                disabled={dialogue.sending || !dialogueText.trim()}
+                className="shrink-0 rounded-full bg-[#17453a] px-4 py-2 text-sm font-bold text-[#f3eee3] transition-transform active:scale-95 disabled:opacity-50"
+              >
+                发送
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Loading pill with real progress (building, then people). */}
+      {loadStatus.stage !== "ready" && !webglError && (
+        <div
+          className="absolute left-3 z-10"
+          style={{ bottom: `calc(${safeBottom} + 196px)` }}
+        >
+          {loadStatus.stage === "failed" ? (
+            <button
+              type="button"
+              aria-label="场景没加载出来，点击重试"
+              className="rounded-full bg-[#a8432a]/95 px-3.5 py-2 text-xs font-bold text-white shadow-lg ring-1 ring-white/40 backdrop-blur-md transition-transform active:scale-95"
+              onClick={() => {
+                setSceneReady(false);
+                setSceneEpoch((e) => e + 1);
+              }}
+            >
+              场景没加载出来，点这里重试
+            </button>
+          ) : (
+            <div
+              role="status"
+              className="rounded-2xl bg-[#16382e]/85 px-3.5 py-2 text-xs font-bold text-[#ffefd5] shadow-lg ring-1 ring-[#fff4cc]/25 backdrop-blur-md"
+            >
+              {loadStatus.stage === "building" ? `${map.name}场景加载中…` : "人物模型加载中…"}
+              {loadStatus.stage === "building" && loadStatus.total > 0
+                ? ` ${Math.min(99, Math.floor((loadStatus.loaded / loadStatus.total) * 100))}%`
+                : loadStatus.stage === "building" && loadStatus.loaded > 0
+                  ? ` ${Math.round(loadStatus.loaded / 1024)}KB`
+                  : ""}
+              {loadStatus.attempt > 1 ? `（第 ${loadStatus.attempt} 次重试）` : ""}
+              {loadStatus.stage === "building" && loadStatus.total > 0 && (
+                <span className="mt-1.5 block h-1 w-36 overflow-hidden rounded-full bg-white/20">
+                  <span
+                    className="block h-full rounded-full bg-[#e9c46a] transition-[width] duration-200"
+                    style={{
+                      width: `${Math.min(100, (loadStatus.loaded / loadStatus.total) * 100)}%`,
+                    }}
+                  />
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {webglError && (
+        <div className="absolute inset-0 z-20 grid place-content-center bg-[#eef2e6] p-6 text-center">
+          <p className="font-black text-[#213c34]">这台设备没能打开 3D 场景</p>
+          <p className="mt-1 text-sm leading-relaxed text-[#5c6b60]">
+            {map.name}的功能都在下面，点开照样用。
+          </p>
+          {webglErrorDetail && (
+            <p className="mx-auto mt-2 max-w-md break-words text-[11px] leading-relaxed text-[#8a7d63]">
+              原因：{webglErrorDetail}
+            </p>
+          )}
+          <div className="mt-4 flex flex-wrap justify-center gap-2">
+            <button
+              type="button"
+              aria-label="重新打开 3D 场景"
+              className="rounded-full bg-[#c2502e] px-4 py-2 text-sm font-bold text-white transition-transform active:scale-95"
+              onClick={() => {
+                contextRetryRef.current = { count: 0, windowStart: 0 };
+                setWebglError(false);
+                setWebglErrorDetail("");
+                setSceneReady(false);
+                setSceneEpoch((e) => e + 1);
+              }}
+            >
+              重新打开 3D 场景
+            </button>
+            {(
+              [
+                ["tasks", "任务板"],
+                ["meeting", "会议桌"],
+                ["announcements", "公告栏"],
+                ["coffee", "咖啡角"],
+                ["music", "唱片机"],
+                ["sofa", "休息区"],
+                ["portal", "传送门"],
+              ] as [HotspotId, string][]
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                aria-label={`打开${label}`}
+                className="rounded-full bg-[#17453a] px-4 py-2 text-sm font-bold text-[#fff4da] transition-transform active:scale-95"
+                onClick={() => props.onHotspot?.(id)}
+              >
+                {label}
+              </button>
+            ))}
+            <button
+              type="button"
+              aria-label="打开团队"
+              className="rounded-full bg-[#7c4a12] px-4 py-2 text-sm font-bold text-white transition-transform active:scale-95"
+              onClick={() => props.onBossClick?.()}
+            >
+              团队
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

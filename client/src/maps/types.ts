@@ -1,0 +1,226 @@
+// ---------------------------------------------------------------------------
+// 地图插件模板 (map plugin template)
+//
+// The office scene is an engine; a map is data. Everything map-specific —
+// the building model, floors, stations people sit/stand at, colliders,
+// stairs, camera zones, clickable hotspots, lighting — lives in one
+// OfficeMapPlugin object, and OfficeScene.tsx renders and simulates
+// whichever plugin is selected without knowing which map it is.
+//
+// To add a new map later:
+//   1. Copy y2Office.ts to a new file in this folder (e.g. loftOffice.ts).
+//   2. Drop the building model into client/src/assets/ as a pre-gzipped
+//      .glb.gz (gzip -9 model.glb) and import it as `modelUrl`.
+//      Model conventions: metres, Y up, floor 0 slab top at y=0, each
+//      upper floor `floorHeight` higher; name floor groups so
+//      `floorGroupPatterns` can find them (for the god-view 1F/2F focus),
+//      and name roof/exterior-shell nodes so `godHidePatterns` can hide
+//      them in god view (dollhouse section). Nodes whose name contains
+//      "KEEP_" are never hidden (windows you want to keep).
+//   3. Fill in stations (where each role sits/stands), colliders (rects
+//      people must walk around; `seat: true` for chairs/sofas/desks a
+//      person may sit in), zones (god-view jump points + floor rings),
+//      hotspots (invisible click boxes wired to office functions), and
+//      the stair ramp if the map has more than one floor.
+//   4. Register the plugin in ./index.ts (MAP_PLUGINS). It then appears
+//      in the in-scene 地图 switcher automatically; the choice is kept
+//      in this browser.
+//
+// Yaw convention everywhere: heading θ, forward = (sin θ, cos θ) in XZ.
+// Facing +Z (south) θ=0, +X (east) θ=π/2, −Z (north) θ=π, −X θ=−π/2.
+// ---------------------------------------------------------------------------
+
+/** What a person does at a station (drives the character clip). */
+export type StationAction = "type" | "meet" | "rest" | "sip" | "stand";
+
+export interface MapStation {
+  id: string;
+  floor: number;
+  x: number;
+  z: number;
+  yaw: number;
+  action: StationAction;
+  zone: string;
+  /** Extra lift (m) for seated clips on tall stools; default by action. */
+  seatLift?: number;
+}
+
+/** Axis-aligned footprint people walk around. */
+export interface MapCollider {
+  floor: number;
+  x0: number;
+  z0: number;
+  x1: number;
+  z1: number;
+  /**
+   * Seat furniture (chair, sofa, desk bench): ignored only within ~0.9m
+   * of the traveller's own start/destination so they can sit down and
+   * get up, while everyone else routes around it.
+   */
+  seat?: boolean;
+  label?: string;
+}
+
+export interface MapCircleCollider {
+  floor: number;
+  x: number;
+  z: number;
+  r: number;
+  seat?: boolean;
+  label?: string;
+}
+
+/** God-view jump point; also drawn as a clickable floor ring. */
+export interface MapZone {
+  id: string;
+  name: string;
+  floor: number;
+  point: [number, number];
+  /** The camera looks from `point` toward this XZ when jumping here. */
+  look: [number, number];
+  ring?: boolean;
+}
+
+/**
+ * Invisible click box wired to an office function. `id` is a HotspotId
+ * ("tasks" | "announcements" | "meeting" | "coffee" | "sofa" | "music" |
+ * "portal"), "boss" (team drawer), or "desk:<deskIndex>".
+ */
+export interface MapHotspot {
+  id: string;
+  floor: number;
+  x: number;
+  /** Centre height above the floor slab. */
+  y: number;
+  z: number;
+  w: number;
+  h: number;
+  d: number;
+}
+
+/**
+ * Straight stair ramp between floor 0 and floor 1: walking from
+ * (centerX, zBottom) to (centerX, zTop) climbs one floorHeight.
+ * Entry is only possible at the two landings (side edges are guarded).
+ */
+export interface MapStair {
+  x0: number;
+  x1: number;
+  centerX: number;
+  zBottom: number;
+  zTop: number;
+}
+
+export interface OfficeMapPlugin {
+  id: string;
+  name: string;
+  subtitle: string;
+  description: string;
+  /**
+   * Scene background written into the encounter-dialogue prompt: where
+   * everyone is, what the place is for, how to talk about it. The boss
+   * walks into this scene, so members answer in its context.
+   */
+  background: string;
+  credits: { label: string; url?: string }[];
+  /** Pre-gzipped building GLB (.glb.gz asset URL). */
+  modelUrl: string;
+  /** Shift the model so its walking surface sits at y=0. */
+  modelYOffset?: number;
+  /**
+   * Outdoor walk area (from the source map's own safe() rule): a disc
+   * around the origin plus an optional dock rectangle, in metres.
+   * Points outside are not walkable even inside `bounds`.
+   */
+  walkArea?: { radius: number; dock?: [number, number, number, number] };
+  floors: number;
+  floorHeight: number;
+  /**
+   * Manual-control collision radius (m) from the source map's own
+   * safe()/groundFor() rule (Y2 0.20, island 0.18). Nav routing uses
+   * `navRadius` (a touch wider, the chibi model's visual half-width)
+   * so walkers don't graze furniture corners.
+   */
+  bodyRadius?: number;
+  navRadius?: number;
+  bounds: { x0: number; x1: number; z0: number; z1: number };
+  /** Where the boss starts / greets on entry. */
+  spawn: MapStation;
+  stations: {
+    bossSeat: MapStation;
+    /** Where the boss stands to present during a discussion. */
+    bossBoard: MapStation;
+    /** Member desks in assignment order (desk-kind members take these). */
+    desks: MapStation[];
+    meet: MapStation[];
+    sofa: MapStation[];
+    coffeeStools: MapStation[];
+    /** Behind-the-counter / coffee-corner station (大宝's home). */
+    coffeeBack: MapStation;
+    /** Design seat (Gemini's home). */
+    designSeat: MapStation;
+    /** Extra shared standing/sitting spots idle people wander to. */
+    wander: MapStation[];
+  };
+  colliders: MapCollider[];
+  circles: MapCircleCollider[];
+  stair?: MapStair;
+  zones: MapZone[];
+  hotspots: MapHotspot[];
+  /** Floating task-count badge above the task board. */
+  taskBadge?: { floor: number; x: number; y: number; z: number };
+  /** Procedural record player the engine builds (music hotspot). */
+  recordPlayer?: { floor: number; x: number; y: number; z: number; yaw: number };
+  /**
+   * Node-name substrings hidden in god view (roof / exterior shell /
+   * outside panorama) so the dollhouse section reads. Ancestors whose
+   * name contains "KEEP_" exempt their subtree.
+   */
+  godHidePatterns: string[];
+  /** Envelope meshes whose material name contains this stay visible
+   *  in god view (the Y2 floor slabs use material "F02" — hiding them
+   *  made the whole building see-through). */
+  godKeepMaterialIncludes?: string;
+  /** God-view clipping plane keeping z <= this (dollhouse section). */
+  godClipZ?: number;
+  /** Non-envelope meshes entirely beyond this z hide in god view. */
+  godHideAttachedBeyondZ?: number;
+  /**
+   * Node-name prefixes per floor group, for the god-view floor focus
+   * (1F hides the upper groups, 2F shows everything dollhouse-style).
+   */
+  floorGroupPatterns: string[];
+  environment: {
+    background: number;
+    fog: number;
+    /** FogExp2 density; 0 = no fog (both source maps ship fog-free —
+     *  fog was washing the office white on web). */
+    fogDensity?: number;
+    hemisphere: { sky: number; ground: number; intensity: number };
+    sun: { color: number; intensity: number; position: [number, number, number] };
+    sunTarget?: [number, number, number];
+    fill: { color: number; intensity: number; position: [number, number, number] };
+    exposure: number;
+    /** scene.environmentIntensity from the source map (Y2 0.57, island 0.48). */
+    envIntensity?: number;
+    pixelRatioCap?: number;
+    shadowType?: "pcf" | "soft";
+    shadowExtent?: number;
+    shadowFar?: number;
+    /**
+     * Outdoor sky dome + ocean disc (island): gradient stops top→bottom,
+     * shown in third-person view, hidden in god view — exactly like the
+     * source walkthrough's skyGroup.
+     */
+    sky?: { stops: [string, string, string, string]; ocean?: boolean; oceanY?: number };
+  };
+  godView: {
+    target: [number, number];
+    /** Height of the god-view look target (Y2 section looks at y≈3.1). */
+    targetY?: number;
+    yaw: number;
+    elevation: number;
+    /** Landscape framing distance; portrait scales up to fit the width. */
+    dist?: number;
+  };
+}

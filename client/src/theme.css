@@ -1,0 +1,226 @@
+@import "tailwindcss";
+@import "tailwindcss-safe-area";
+
+@theme {
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 14px;
+  --text-sm--line-height: 20px;
+  --text-base: 16px;
+  --text-base--line-height: 24px;
+  --text-lg: 18px;
+  --text-lg--line-height: 28px;
+  --text-xl: 20px;
+  --text-xl--line-height: 28px;
+  --text-2xl: 24px;
+  --text-2xl--line-height: 32px;
+  --text-3xl: 30px;
+  --text-3xl--line-height: 36px;
+}
+
+:root {
+  color-scheme: light dark;
+  /* Gemini 装修同色系：微水泥暖灰底、墨绿主色、黄铜点缀。 */
+  --bg: #e7e2d6;
+  --surface: #f7f3ea;
+  --surface-alt: #ddd4c0;
+  --text: #2b2620;
+  --dim: #7a6f5c;
+  --border: #cfc4ab;
+  --accent: #17453a;
+  --on-accent: #f3eee3;
+  --coral: #c2502e;
+  --sunny: #e9dfc8;
+  --mint: #1f7a5c;
+  --radius: 16px;
+  --space-surface: var(--surface);
+  --space-surface-alt: var(--surface-alt);
+  --space-muted: var(--dim);
+  --space-border: var(--border);
+  --space-accent: var(--accent);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #191c1b;
+    --surface: #232725;
+    --surface-alt: #2e3330;
+    --text: #ece5d4;
+    --dim: #a99e86;
+    --border: #3d423c;
+    --accent: #c9a227;
+    --on-accent: #241c08;
+    --coral: #e08a5a;
+    --sunny: #4a4230;
+    --mint: #3ec68f;
+  }
+}
+
+body {
+  font-family:
+    "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+}
+
+@layer base {
+  button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
+    min-height: 2.25rem;
+  }
+}
+
+/* Drawer / dialog entrance: slide up with a gentle spring overshoot. */
+@keyframes sheet-in {
+  0% { transform: translateY(56px) scale(0.97); opacity: 0; }
+  60% { transform: translateY(-6px) scale(1.005); opacity: 1; }
+  100% { transform: translateY(0) scale(1); opacity: 1; }
+}
+.sheet-in {
+  animation: sheet-in 0.42s cubic-bezier(0.22, 1.36, 0.36, 1) both;
+  transform-origin: 50% 100%;
+}
+@keyframes pop-in {
+  0% { transform: scale(0.86) translateY(10px); opacity: 0; }
+  60% { transform: scale(1.03) translateY(-2px); opacity: 1; }
+  100% { transform: scale(1) translateY(0); opacity: 1; }
+}
+.pop-in {
+  animation: pop-in 0.36s cubic-bezier(0.22, 1.36, 0.36, 1) both;
+}
+@keyframes backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.backdrop-in {
+  animation: backdrop-in 0.25s ease-out both;
+}
+
+/* WeChat-style toast: plain fade in/out at screen centre, no bounce. */
+@keyframes toast-in {
+  from { transform: scale(0.96); opacity: 0; }
+  to { transform: scale(1); opacity: 1; }
+}
+.toast-in {
+  animation: toast-in 0.2s ease-out both;
+}
+@keyframes toast-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+.toast-out {
+  animation: toast-out 0.28s ease-in both;
+}
+
+/* Speech/greeting bubble pop: inner content only, because the
+   bubble button's own transform is driven per-frame by projection. */
+@keyframes bubble-pop {
+  0% { transform: scale(0.72); opacity: 0; }
+  60% { transform: scale(1.06); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+.bubble-pop {
+  animation: bubble-pop 0.34s cubic-bezier(0.22, 1.36, 0.36, 1) both;
+  transform-origin: 12% 100%;
+}
+
+/* Record player: the vinyl spins while a track plays, and the little
+   equaliser bars bounce along. */
+@keyframes vinyl-rotate {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+.vinyl-spinning {
+  animation: vinyl-rotate 3.6s linear infinite;
+}
+@keyframes eq-bounce {
+  0%, 100% { height: 4px; }
+  50% { height: 14px; }
+}
+.eq-bar {
+  animation: eq-bounce 0.7s ease-in-out infinite;
+}
+
+/* 2D cartoon office: avatar-head characters bob, swing arms/legs while
+   walking, tap arms while typing; steam, portal glow, task badge. */
+@keyframes char-bob {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-4px); }
+}
+.char-bob { animation: char-bob 0.42s ease-in-out infinite; }
+@keyframes char-idle {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-1.6px); }
+}
+.char-idle { animation: char-idle 2.6s ease-in-out infinite; }
+@keyframes char-type-bob {
+  0%, 100% { transform: translateY(0) rotate(0deg); }
+  50% { transform: translateY(-1px) rotate(0.6deg); }
+}
+.char-type-bob { animation: char-type-bob 0.5s ease-in-out infinite; transform-origin: 50px 108px; }
+.arm-type-a, .arm-type-b, .arm-swing-a, .arm-swing-b,
+.leg-swing-a, .leg-swing-b { transform-box: fill-box; }
+.arm-type-a { animation: arm-type 0.32s ease-in-out infinite alternate; transform-origin: 85% 8%; }
+.arm-type-b { animation: arm-type 0.32s ease-in-out infinite alternate-reverse; transform-origin: 15% 8%; }
+@keyframes arm-type {
+  from { transform: rotate(-7deg); }
+  to { transform: rotate(9deg); }
+}
+.arm-swing-a { animation: limb-swing 0.42s ease-in-out infinite alternate; transform-origin: 85% 8%; }
+.arm-swing-b { animation: limb-swing 0.42s ease-in-out infinite alternate-reverse; transform-origin: 15% 8%; }
+.leg-swing-a { animation: limb-swing 0.42s ease-in-out infinite alternate-reverse; transform-origin: 50% 4%; }
+.leg-swing-b { animation: limb-swing 0.42s ease-in-out infinite alternate; transform-origin: 50% 4%; }
+@keyframes limb-swing {
+  from { transform: rotate(-13deg); }
+  to { transform: rotate(13deg); }
+}
+@keyframes steam-rise {
+  0% { opacity: 0; transform: translateY(3px); }
+  40% { opacity: 0.9; }
+  100% { opacity: 0; transform: translateY(-5px); }
+}
+.steam-rise { animation: steam-rise 2.2s ease-in-out infinite; }
+@keyframes portal-glow {
+  0%, 100% { opacity: 0.72; }
+  50% { opacity: 1; }
+}
+.portal-glow { animation: portal-glow 2.4s ease-in-out infinite; }
+@keyframes badge-pulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.16); }
+}
+.badge-pulse { animation: badge-pulse 1.3s ease-in-out infinite; }
+@keyframes zzz-float {
+  0%, 100% { transform: translateY(0); opacity: 0.65; }
+  50% { transform: translateY(-4px); opacity: 1; }
+}
+.zzz-float { animation: zzz-float 2s ease-in-out infinite; }
+@keyframes note-float {
+  0%, 100% { transform: translateY(0) rotate(-6deg); opacity: 0.75; }
+  50% { transform: translateY(-5px) rotate(8deg); opacity: 1; }
+}
+.note-float { animation: note-float 1.4s ease-in-out infinite; }
+
+@media (prefers-reduced-motion: reduce) {
+  .sheet-in,
+  .pop-in,
+  .backdrop-in,
+  .toast-in,
+  .toast-out,
+  .vinyl-spinning,
+  .eq-bar,
+  .char-bob,
+  .char-idle,
+  .char-type-bob,
+  .arm-type-a,
+  .arm-type-b,
+  .arm-swing-a,
+  .arm-swing-b,
+  .leg-swing-a,
+  .leg-swing-b,
+  .steam-rise,
+  .portal-glow,
+  .badge-pulse,
+  .zzz-float,
+  .note-float,
+  .bubble-pop {
+    animation: none;
+  }
+}

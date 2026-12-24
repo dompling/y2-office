@@ -1,0 +1,37 @@
+{
+  "dependencies": {
+    "@hatch/space-sdk": "file:/opt/hatch/skills/spaces/ts-runtime/dist/space-sdk.tgz",
+    "@tanstack/react-query": "5.100.10",
+    "@types/three": "file:/home/hatch/workspace/space-deps/ai-da-gong-tuan-dui-ban-gong-shi/56b82d4f4f31ed2418b4cba15490d534180e19d502bdbea8e433ff0c8feccfb8d5c877680ebdeb65ceb0fce70766550255fd141983ed7e50235147c8e3d0e1b2.tgz",
+    "drizzle-orm": "0.45.2",
+    "react": "19.2.5",
+    "react-dom": "19.2.5",
+    "recharts": "2.15.3",
+    "three": "file:/home/hatch/workspace/space-deps/ai-da-gong-tuan-dui-ban-gong-shi/2c2dbc545b636cec84bb96fddcad1b3512f0d6b425309f3996294ab188fa7604eefbb8b5ed6f8908211bbeba6634717517734052a0d25aae74503ef0f47db143.tgz",
+    "zod": "4.4.3"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.2",
+    "@types/react": "19.2.14",
+    "@types/react-dom": "19.2.3",
+    "tailwindcss": "4.1.13",
+    "tailwindcss-safe-area": "1.3.0",
+    "typescript": "5.6.3"
+  },
+  "name": "hatch-ts-space-ai-da-gong-tuan-dui-ban-gong-shi",
+  "overrides": {
+    "@types/stats.js": "file:/home/hatch/workspace/space-deps/ai-da-gong-tuan-dui-ban-gong-shi/8c806f5964a10af941a8134866dd0a02c856a6f4a3864c2412ee1951c012a00be19ab800508dadd5d5eb8d22f8c5754b0781739cfac8b17de7297165fc3b78bc.tgz",
+    "@types/webxr": "file:/home/hatch/workspace/space-deps/ai-da-gong-tuan-dui-ban-gong-shi/87c7e011dfc3a684bd081ae31105d1f9d203adaa290047eee30615358dad10fc24eb4b2d3d686f64c7f8168a3915a92e43b1c56686bc59c79a5857abbcad8ebe.tgz",
+    "fflate": "file:/home/hatch/workspace/space-deps/ai-da-gong-tuan-dui-ban-gong-shi/dc9c841561a3167ef31e6a1af7ecc6d41996ed7da891c98007ed029eef5415b56cfe30819e5d80f28d3ae599578b0d78e4adde04cdee2eeceb6170b444aede0e.tgz",
+    "meshoptimizer": "file:/home/hatch/workspace/space-deps/ai-da-gong-tuan-dui-ban-gong-shi/661a08a0bed3355e2ce41ebeaf1e660bffdfc3cfcf386c8dc52fc36720897a2675d9270b7d5c1113f19fb31c224e4318603e4398adbf2579c4557a8be2b17e4b.tgz"
+  },
+  "packageManager": "bun@1.3.10",
+  "private": true,
+  "scripts": {
+    "build": "bun run build:server && bun run build:client",
+    "build:client": "bun ./client/build.mjs",
+    "build:server": "cd server && bun build ./src/actions.ts --target=bun --outfile=./dist/actions.js",
+    "typecheck": "bun x tsc --noEmit -p client/tsconfig.json && bun x tsc --noEmit -p server/tsconfig.json"
+  },
+  "type": "module"
+}
