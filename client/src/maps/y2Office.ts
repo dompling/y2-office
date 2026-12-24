@@ -61,6 +61,9 @@ export const y2OfficeMap: OfficeMapPlugin = {
     {id:"gallery",pathPrefix:"02.3 / gallery and workboard",label:"展墙任务板",required:true},
     {id:"portal",pathPrefix:"02.4 / portal and library",label:"传送门书架",required:true},
   ],
+  // Exact source geometry/material instances only; exclude room cutaways,
+  // camera blockers and transparent/animated parts at runtime.
+  staticBatchGroupIds:["workstations","meeting"],
   sceneObjects: [
     { kind: "task-badge", floor: 1, x: 2.95, y: 2.55, z: 0.64 },
     { kind: "record-player", floor: 0, x: 4.72, y: 1.0, z: -2.75, yaw: 0.35 },

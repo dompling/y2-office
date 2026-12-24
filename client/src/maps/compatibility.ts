@@ -19,6 +19,9 @@ export function mapCompatibility(map:OfficeMapPlugin):string|null{
   for(const c of map.colliders) if(!finite(c.x0,c.x1,c.z0,c.z1,c.floor)||c.x0>c.x1||c.z0>c.z1||c.floor<0||c.floor>=map.floors)return "Invalid collider";
   for(const h of map.hotspots) if(!h.id||!finite(h.x,h.y,h.z,h.w,h.h,h.d,h.floor)||h.w<=0||h.h<=0||h.d<=0||h.floor<0||h.floor>=map.floors)return "Invalid interaction anchor";
   if(new Set(map.nodeGroups.map(g=>g.id)).size!==map.nodeGroups.length)return "Duplicate node addresses";
+  if(map.staticBatchGroupIds&&(!Array.isArray(map.staticBatchGroupIds)||
+    new Set(map.staticBatchGroupIds).size!==map.staticBatchGroupIds.length||
+    map.staticBatchGroupIds.some(id=>!map.nodeGroups.some(g=>g.id===id&&g.required))))return "Invalid static batch room groups";
   if(map.wallClearance!==undefined&&(!finite(map.wallClearance)||map.wallClearance<0||map.wallClearance>.9))return "Invalid map wall clearance";
   if(map.stair){
     const s=map.stair;

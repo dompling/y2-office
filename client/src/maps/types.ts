@@ -160,6 +160,8 @@ export interface OfficeMapPlugin {
   coordinates: "metre-y-up-forward-z";
   requiredCapabilities: readonly ("building"|"physics"|"navigation"|"two-floor"|"hotspots")[];
   nodeGroups: readonly NodeAddressGroup[];
+  /** Required, static room groups eligible for render-only instance batches. */
+  staticBatchGroupIds?:readonly string[];
   sceneObjects: SceneObjectPlugin[];
   /** Shift the model so its walking surface sits at y=0. */
   modelYOffset?: number;

@@ -49,6 +49,7 @@ import { getRolePlugin, mintTemplate, type RolePlugin } from "./plugins/characte
 import { pluginRegistry } from "./plugins";
 import { AssetSession, assetCacheStats, type AssetStatus, type AssetLease } from "./plugins/assetRuntime";
 import { PerformanceProbe,gamePerfEnabled } from "./engine/performanceProbe";
+import { StaticMapBatches,STATIC_PICK_LAYER,staticBatchEnabled } from "./engine/staticMapBatches";
 import { disposeObjectTrees } from "./plugins/disposal";
 import { qualityProfile, QUALITY_LABEL, readRenderQuality, saveRenderQuality, slowManualFrames, textureAnisotropy, readNativeAA, alphaCoverageAllowed, aaDisplaySampling, hasNativeMsaa, knownNoMsaa, type RenderQuality } from "./plugins/quality";
 import { MapPackIndex } from "./plugins/mapPack";
@@ -2154,6 +2155,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       let building: THREE.Group | null = null;
       const cameraBlockers:THREE.Mesh[]=[];
       const collisionRay=new THREE.Raycaster();
+      collisionRay.layers.enable(STATIC_PICK_LAYER);
       function geometryClearance(origin:THREE.Vector3,direction:THREE.Vector3,maxDistance:number){
         const profile=mapPlugin.cameraOcclusion;
         if(!profile||cameraBlockers.length===0)return maxDistance;
@@ -2171,6 +2173,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       }
       const godHidden: THREE.Object3D[] = [];
       let mapPack:MapPackIndex|null=null;
+      let staticBatches:StaticMapBatches|null=null;
       const floorGroups: (THREE.Object3D | null)[] = mapPlugin.floorGroupPatterns.map(() => null);
       function applyVisibility() {
         const god = viewModeRef.current === "god";
@@ -2194,6 +2197,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             return {id:g.id,visible};
           }));
         }
+        staticBatches?.syncVisibility();
         renderer.shadowMap.needsUpdate = true;
       }
 
@@ -2363,6 +2367,13 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             canvas.dataset.interiorSeals=String(mapPlugin.cameraOcclusion?.seals?.length??0);
             if (mapPlugin.modelYOffset) building.position.y = mapPlugin.modelYOffset;
             scene.add(building);
+            if(staticBatchEnabled(window.location.search)&&mapPlugin.staticBatchGroupIds?.length){
+              // A render-only proxy outside the addressed source tree.
+              // The original GLB/mesh names, picking, transforms, collision
+              // and visible floor hierarchy are never replaced.
+              staticBatches=new StaticMapBatches(scene,mapPlugin.staticBatchGroupIds.flatMap(id=>mapPack!.group(id)),new Set([...cameraBlockers,...godHidden]));
+            }
+            canvas.dataset.staticBatches=JSON.stringify(staticBatches?.report??{batches:0,sources:0,savedSubmissions:0});
           let meshCount=0;
           building.traverse(o=>{ if(o instanceof THREE.Mesh)meshCount++; });
           canvas.dataset.aaCoverageMaterials=String(coverageMaterials.size);
@@ -3611,6 +3622,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       }
 
       const ray = new THREE.Raycaster();
+      ray.layers.enable(STATIC_PICK_LAYER);
       function castRay(x: number, y: number, occlude = true): string | null {
         const rect = canvas.getBoundingClientRect();
         ray.setFromCamera(
@@ -4517,6 +4529,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           if(actor.mixer) actor.mixer.uncacheRoot(actor.mixer.getRoot());
         }
         for(const object of mountedObjects.splice(0))object.unmount();
+        staticBatches?.dispose();
         disposeObjectTrees(templateGltf?[scene,templateGltf.scene]:[scene]);
         envTarget?.dispose();
         renderer.dispose();
