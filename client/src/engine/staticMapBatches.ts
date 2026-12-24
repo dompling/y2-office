@@ -4,7 +4,7 @@ import * as THREE from "three";
  * is used only by explicitly enabled building-pick rays, never cameras. */
 export const STATIC_PICK_LAYER = 29;
 export const staticBatchEnabled=(search:string)=>new URLSearchParams(search).get("y2StaticBatch")!=="0";
-type RecordBatch={ mesh:THREE.InstancedMesh; sources:THREE.Mesh[] };
+type RecordBatch={ mesh:THREE.InstancedMesh; sources:THREE.Mesh[]; bounds:THREE.Sphere[]; sourceFrustumCulled:boolean; visibleIds:string[] };
 export type StaticBatchReport={batches:number;sources:number;savedSubmissions:number};
 const visible=(o:THREE.Object3D)=>{for(let p:THREE.Object3D|null=o;p;p=p.parent)if(!p.visible)return false;return true;};
 function eligible(o:THREE.Object3D,excluded:ReadonlySet<THREE.Object3D>):o is THREE.Mesh<THREE.BufferGeometry,THREE.MeshStandardMaterial> {
@@ -28,6 +28,12 @@ export class StaticMapBatches {
   readonly root=new THREE.Group();
   readonly report:StaticBatchReport={batches:0,sources:0,savedSubmissions:0};
   private readonly batches:RecordBatch[]=[];
+  private readonly clip=new THREE.Matrix4();
+  private readonly previousClip=new THREE.Matrix4();
+  private readonly frustum=new THREE.Frustum();
+  private hasPrevious=false;
+  private culling=false;
+  private dirty=true;
   constructor(scene:THREE.Scene,rooms:readonly THREE.Object3D[],excluded:ReadonlySet<THREE.Object3D>){
     this.root.name="gamecore:static-render-batches";
     scene.updateMatrixWorld(true);
@@ -52,20 +58,55 @@ export class StaticMapBatches {
         mesh.userData.staticSourceIds=sources.map(o=>o.uuid);
         mesh.raycast=()=>{}; // all picking is on the unchanged original nodes
         for(const source of sources){claimed.add(source);source.layers.set(STATIC_PICK_LAYER);}
-        this.root.add(mesh);this.batches.push({mesh,sources});
+        const bounds=sources.map(source=>{
+          if(!source.geometry.boundingSphere)source.geometry.computeBoundingSphere();
+          return source.geometry.boundingSphere!.clone().applyMatrix4(source.matrixWorld);
+        });
+        this.root.add(mesh);this.batches.push({mesh,sources,bounds,sourceFrustumCulled:first.frustumCulled,visibleIds:[]});
         this.report.batches++;this.report.sources+=sources.length;this.report.savedSubmissions+=sources.length-1;
       }
     }
     scene.add(this.root);this.syncVisibility();
   }
   syncVisibility(){
-    for(const {mesh,sources} of this.batches){
-      let count=0;const ids:string[]=[];
-      for(const source of sources)if(visible(source)){
-        mesh.setMatrixAt(count++,source.matrixWorld);ids.push(source.uuid);
+    this.dirty=true;
+    this.rebuild(this.culling?this.frustum:undefined);
+  }
+  /** In a no-shadow pass, apply the same bounding-sphere frustum test
+   * that Three uses for each original mesh. On shadow-enabled devices keep
+   * the full visible room so offscreen casters cannot lose their shadows.
+   * Only camera/projection or room changes re-evaluate the cached bounds;
+   * instance buffers update only when the membership actually changes. */
+  prepareFrame(camera:THREE.Camera,allowPerInstanceCulling:boolean){
+    if(!allowPerInstanceCulling){
+      if(this.culling||this.dirty){this.culling=false;this.rebuild();}
+      this.hasPrevious=false;this.dirty=false;return;
+    }
+    this.clip.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);
+    if(!this.culling||!this.hasPrevious||this.dirty||!this.clip.equals(this.previousClip)){
+      this.frustum.setFromProjectionMatrix(this.clip);
+      this.culling=true;this.previousClip.copy(this.clip);this.hasPrevious=true;
+      this.rebuild(this.frustum);this.dirty=false;
+    }
+  }
+  private rebuild(frustum?:THREE.Frustum){
+    for(const batch of this.batches){
+      const {mesh,sources,bounds,sourceFrustumCulled,visibleIds}=batch;
+      const indices:number[]=[],ids:string[]=[];
+      for(let i=0;i<sources.length;i++){
+        const source=sources[i]!;
+        if(visible(source)&&(!frustum||!sourceFrustumCulled||frustum.intersectsSphere(bounds[i]!))){
+          indices.push(i);ids.push(source.uuid);
+        }
       }
-      mesh.count=count;mesh.visible=count>0;
-      mesh.userData.staticVisibleSourceIds=ids;
+      // Explicit per-source frustum already tested each original bounding
+      // sphere. Avoid a second union-sphere rounding/cull in that mode.
+      mesh.frustumCulled=!frustum&&sourceFrustumCulled;
+      mesh.userData.staticFrustumCulling=!!frustum&&sourceFrustumCulled;
+      if(ids.length===visibleIds.length&&ids.every((id,i)=>id===visibleIds[i])&&mesh.userData.staticVisibleSourceIds)continue;
+      indices.forEach((index,i)=>mesh.setMatrixAt(i,sources[index]!.matrixWorld));
+      mesh.count=ids.length;mesh.visible=ids.length>0;
+      mesh.userData.staticVisibleSourceIds=ids;batch.visibleIds=ids;
       mesh.instanceMatrix.needsUpdate=true;
       mesh.computeBoundingBox();mesh.computeBoundingSphere();
     }

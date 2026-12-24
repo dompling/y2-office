@@ -22,6 +22,13 @@ test("static identical instances preserve source geometry, world matrices, picki
  floor.visible=false;batches.syncVisibility();assert.equal(batch.count,0);assert.equal(batch.visible,false);
  floor.visible=true;a.visible=false;batches.syncVisibility();assert.equal(batch.count,1);assert.deepEqual(batch.userData.staticVisibleSourceIds,[b.uuid]);
  a.visible=true;batches.syncVisibility();assert.equal(batch.count,2);
+ const cam=new THREE.OrthographicCamera(-.8,.8,.8,-.8,.1,20);cam.position.set(2,1,8);cam.lookAt(2,1,3);cam.updateMatrixWorld(true);
+ batches.prepareFrame(cam,true);assert.equal(batch.count,1);assert.deepEqual(batch.userData.staticVisibleSourceIds,[a.uuid]);
+ assert.equal(batch.userData.staticFrustumCulling,true);const version=batch.instanceMatrix.version;
+ batches.prepareFrame(cam,true);assert.equal(batch.instanceMatrix.version,version);
+ // Shadow-enabled path retains offscreen casters and exact transforms.
+ batches.prepareFrame(cam,false);assert.equal(batch.count,2);assert.equal(batch.userData.staticFrustumCulling,false);
+
  let released=0;batch.addEventListener("dispose",()=>released++);let geometryReleased=0;g.addEventListener("dispose",()=>geometryReleased++);
  batches.dispose();batches.dispose();assert.equal(released,1);assert.equal(geometryReleased,0);assert.equal(a.layers.mask,1);assert.equal(b.layers.mask,1);assert.equal(batches.root.parent,null);
  assert.equal(staticBatchEnabled("?y2StaticBatch=0"),false);assert.equal(staticBatchEnabled(""),true);

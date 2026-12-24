@@ -4424,6 +4424,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         // render setPixelRatio clears it, which previously exposed blank frames.
         changeQuality();syncHD();
         if(!propsRef.current.worldHold)adaptQuality(frameMs);
+        staticBatches?.prepareFrame(cam,!renderer.shadowMap.enabled);
         const cameraEnd=sampleCpu?performance.now():0;
         try {renderer.render(scene, cam);}catch(err){
           const reason=err instanceof Error?err.message:String(err);
