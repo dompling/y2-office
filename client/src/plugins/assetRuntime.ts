@@ -39,7 +39,11 @@ function retain(key: string, bytes: ArrayBuffer) {
 export function assetCacheStats() { return { entries: cache.size, bytes: cacheBytes,
   leases:[...references.values()].reduce((a,b)=>a+b,0),
   pinnedBytes:[...cache.entries()].filter(([k])=>(references.get(k)??0)>0).reduce((n,[,b])=>n+b.byteLength,0) }; }
-export interface AssetLease<T>{value:T;release:()=>void}
+export interface AssetLease<T>{
+  value:T;release:()=>void;
+  /** Transfer the exact canonical byte pin without resolving a URL again. */
+  transferTo:(target:AssetSession)=>AssetLease<T>;
+}
 export function clearAssetCache() { cache.clear(); cacheBytes = 0; }
 
 /** Resolve as a browser resource URL, but accept only unambiguous same-
@@ -169,7 +173,18 @@ export class AssetSession {
     const resolved=this.resolveResource(resource);
     const value=await this.loadResolved(resolved,parse,options);
     if(this.closed){options.dispose?.(value);throw abortError();}
-    return {value,release:this.retainKey(cacheKey(resolved))};
+    return this.makeLease(value,cacheKey(resolved));
+  }
+  private makeLease<T>(value:T,key:string):AssetLease<T>{
+    const unpin=this.retainKey(key);let released=false;
+    const release=()=>{if(!released){released=true;unpin();}};
+    return {value,release,transferTo:target=>{
+      if(released||this.closed)throw abortError();
+      // New owner must succeed before old ownership is released. No
+      // mutable document base, parse, download or cloned GPU object.
+      const next=target.makeLease(value,key);
+      release();return next;
+    }};
   }
   async load<T>(resource: AssetResource, parse: (bytes: ArrayBuffer, signal: AbortSignal) => Promise<T>,
     options: { priority?: number; attempts?: number; dispose?: (value:T) => void } = {}): Promise<T> {

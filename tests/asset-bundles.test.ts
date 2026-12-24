@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import zlib from "node:zlib";
 import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { PreparedAssets } from "../client/src/engine/preparedAssets";
+import { disposeObjectTrees } from "../client/src/plugins/disposal";
 import { MAP_PLUGINS, mapDiagnostics } from "../client/src/maps";
 import { pluginRegistry } from "../client/src/plugins";
 import { mintTemplate, rolePlugins } from "../client/src/plugins/characters";
@@ -294,4 +297,21 @@ test("office rounded furniture replaces exact GLB primitives without moving seat
   assert.ok(gltf.scene.getObjectByName("TaskTV_RoundedHousing"));
   assert.ok(gltf.scene.getObjectByName("TaskTV_StatusLight"));
   console.log("OFFICE FURNITURE",report.replaced,"exact source primitives; preserved lounge seats and task artwork; TV housings",report.tv,"triangle delta",newTriangles-oldTriangles,"unchanged lounge seat heights",seatHeights);
+});
+
+test("actual pre-parsed independent required GLB mounts unchanged with transferred lease and no second parse",async()=>{
+ clearAssetCache();const actual=rolePlugins.find(r=>r.id==="hana")!.accessory!;
+ const bytes=readResource(actual);let fetches=0,parses=0,dispose=0;
+ globalThis.fetch=async()=>{fetches++;return new Response(bytes as BodyInit);};
+ const src=new AssetSession(1),dst=new AssetSession(1),holder=new PreparedAssets<Awaited<ReturnType<GLTFLoader["parseAsync"]>>>();
+ const scene=new THREE.Scene(),targets:THREE.Object3D[]=[],box=new THREE.BoxGeometry(),cylinder=new THREE.CylinderGeometry();
+ try{
+  const lease=await src.acquire(actual,b=>{parses++;return new GLTFLoader().parseAsync(b,"");});
+  const root=lease.value.scene;holder.add("fixture",lease,g=>{dispose++;disposeObjectTrees([g.scene]);});
+  const mounted=await mountSceneObject({kind:"model",id:"fixture",asset:actual,floor:0,x:0,y:0,z:0,hotspot:"tasks"},
+    {scene,floorHeight:3.8,targets,art:()=>{throw Error("not used")},assets:dst,box,cylinder,takePreparedModel:id=>holder.take(id,dst)});
+  assert.equal(mounted.root,root);assert.equal(fetches,1);assert.equal(parses,1);assert.equal(holder.pending,0);
+  holder.close();src.close();assert.equal(dispose,0);assert.equal(assetCacheStats().leases,1);assert.ok(targets.length>0);
+  mounted.unmount();mounted.unmount();assert.equal(scene.children.length,0);assert.equal(targets.length,0);assert.equal(assetCacheStats().leases,0);
+ }finally{holder.close();src.close();dst.close();box.dispose();cylinder.dispose();clearAssetCache();}
 });

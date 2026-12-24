@@ -30,7 +30,7 @@
 // saved in this browser, so reopening finds people where they were.
 import { useEffect, useId, useMemo, useRef, useState, type ComponentProps, type CSSProperties } from "react";
 import * as THREE from "three";
-import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { GLTFLoader,type GLTF } from "three/addons/loaders/GLTFLoader.js";
 import { clone as cloneSkeleton } from "three/addons/utils/SkeletonUtils.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
@@ -50,6 +50,7 @@ import { pluginRegistry } from "./plugins";
 import { AssetSession, assetCacheStats, type AssetStatus, type AssetLease } from "./plugins/assetRuntime";
 import { PerformanceProbe,gamePerfEnabled } from "./engine/performanceProbe";
 import { StaticMapBatches,STATIC_PICK_LAYER,staticBatchEnabled } from "./engine/staticMapBatches";
+import { PreparedAssets } from "./engine/preparedAssets";
 import { disposeObjectTrees } from "./plugins/disposal";
 import { qualityProfile, QUALITY_LABEL, readRenderQuality, saveRenderQuality, slowManualFrames, textureAnisotropy, readNativeAA, alphaCoverageAllowed, aaDisplaySampling, hasNativeMsaa, knownNoMsaa, type RenderQuality } from "./plugins/quality";
 import { MapPackIndex } from "./plugins/mapPack";
@@ -397,13 +398,16 @@ export function loadSavedSceneState(mapId: string): SavedSceneState {
   return {};
 }
 
-type WorldSlot={id:string;key:number;initialView?:ViewMode;preflightMs?:number};
+type WorldSlot={id:string;key:number;initialView?:ViewMode;preflightMs?:number;prepared?:PreparedAssets<GLTF>;preflightBuildingParses?:number;preflightObjectParses?:number};
 interface RuntimeProps extends Props {
   worldId:string;
   worldActive:boolean;
   worldHold:boolean;
   initialView?:ViewMode;
   preflightMs?:number;
+  prepared?:PreparedAssets<GLTF>;
+  preflightBuildingParses?:number;
+  preflightObjectParses?:number;
   mapNotice:{text:string;failed:boolean}|null;
   qualityMode:RenderQuality;
   qualityNotice:string|null;
@@ -435,13 +439,13 @@ export function OfficeScene(props: Props) {
   function discard(reason?:string) {
     const t=transitionRef.current;
     transitionRef.current=null;
-    if(t){t.session.close();if(t.timer!==undefined)window.clearTimeout(t.timer);}
+    if(t){t.slot.prepared?.close();t.session.close();if(t.timer!==undefined)window.clearTimeout(t.timer);}
     setStaging(null);
     setNotice(reason?{text:"切换失败，保留当前地图："+reason,failed:true}:null);
   }
   useEffect(()=>()=>{
     const t=transitionRef.current;transitionRef.current=null;
-    t?.session.close();if(t?.timer!==undefined)window.clearTimeout(t.timer);
+    t?.slot.prepared?.close();t?.session.close();if(t?.timer!==undefined)window.clearTimeout(t.timer);
   },[]);
   async function requestMap(id:string) {
     discard();
@@ -450,21 +454,24 @@ export function OfficeScene(props: Props) {
     if(!next||!pluginRegistry.get(id)){discard("地图版本或依赖不兼容");return;}
     const session=new AssetSession(2);
     const preflightStart=performance.now();
-    const t:Transition={slot:{id,key:++seq.current,initialView:activeView.current},session};
+    const prepared=new PreparedAssets<GLTF>();
+    const t:Transition={slot:{id,key:++seq.current,initialView:activeView.current,prepared,preflightBuildingParses:0,preflightObjectParses:0},session};
     transitionRef.current=t;
     setNotice({text:"正在检查 "+next.name+" · 当前地图保持可用",failed:false});
     const parse=(b:ArrayBuffer)=>new GLTFLoader().parseAsync(b,"");
     const dispose=(g:Awaited<ReturnType<typeof parse>>)=>disposeObjectTrees([g.scene]);
     try {
-      const lease=await session.acquire(next.modelAsset,parse,{attempts:2,priority:100,dispose});
+      const lease=await session.acquire(next.modelAsset,b=>{t.slot.preflightBuildingParses=(t.slot.preflightBuildingParses??0)+1;return parse(b);},{attempts:2,priority:100,dispose});
       try {new MapPackIndex(next.id,lease.value.scene,next.nodeGroups);}
-      finally {dispose(lease.value);lease.release();}
+      catch(err){dispose(lease.value);lease.release();throw err;}
+      prepared.add("building",lease,dispose);
       for(const item of next.sceneObjects)if(item.kind==="model"&&item.asset.required){
-        const object=await session.acquire(item.asset,parse,{priority:50,dispose});
-        dispose(object.value);object.release();
+        const object=await session.acquire(item.asset,b=>{t.slot.preflightObjectParses=(t.slot.preflightObjectParses??0)+1;return parse(b);},{priority:50,dispose});
+        prepared.add("object:"+item.id,object,dispose);
       }
-      if(transitionRef.current!==t||session.signal.aborted)return;
-      session.close();
+      if(transitionRef.current!==t||session.signal.aborted){prepared.close();session.close();return;}
+      // Keep the canonical byte leases alive until the staging world
+      // claims the exact already-validated parsed objects or cancels.
       t.slot.initialView=activeView.current;
       t.slot.preflightMs=performance.now()-preflightStart;
       setNotice({text:"正在打开 "+next.name+" · 当前地图保持可用",failed:false});
@@ -472,6 +479,7 @@ export function OfficeScene(props: Props) {
       t.timer=window.setTimeout(()=>{if(transitionRef.current===t)discard("新场景首帧验证超时");},45_000);
     }catch(err){
       if(transitionRef.current===t)discard(err instanceof Error?err.message:String(err));
+      else {prepared.close();session.close();}
     }
   }
   function publish(slot:WorldSlot) {
@@ -479,7 +487,7 @@ export function OfficeScene(props: Props) {
     if(!t||t.slot.key!==slot.key)return;
     transitionRef.current=null;
     if(t.timer!==undefined)window.clearTimeout(t.timer);
-    t.session.close();
+    t.slot.prepared?.close();t.session.close();
     activeRef.current=slot;
     // The next runtime is already mounted and rendered. React retains its
     // keyed instance when moving it into the active slot.
@@ -499,7 +507,7 @@ export function OfficeScene(props: Props) {
     return <div key={slot.key} className="absolute inset-0" aria-hidden={!isActive||undefined}
       style={{visibility:isActive?"visible":"hidden",pointerEvents:isActive?"auto":"none"}}>
       <OfficeSceneRuntime {...props} speeches={isActive?props.speeches:undefined} musicPlaying={isActive&&props.musicPlaying}
-        worldId={slot.id} worldActive={isActive} worldHold={isActive&&!!staging} initialView={slot.initialView} preflightMs={slot.preflightMs}
+        worldId={slot.id} worldActive={isActive} worldHold={isActive&&!!staging} initialView={slot.initialView} preflightMs={slot.preflightMs} prepared={slot.prepared} preflightBuildingParses={slot.preflightBuildingParses} preflightObjectParses={slot.preflightObjectParses}
         mapNotice={isActive?notice:null} onMapRequest={requestMap}
         qualityMode={isActive?qualityMode:"auto"} qualityNotice={isActive?qualityNotice:null}
         onQualityMode={mode=>{if(activeRef.current.key===slot.key)chooseQuality(mode);}}
@@ -2255,7 +2263,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           try {
             const id=mapPlugin.id+"/"+(def.kind==="model"?def.id:def.kind);
             if(!pluginRegistry.get(id))throw new Error("场景物件插件未注册 "+id);
-            const instance=await mountSceneObject(def,{scene,floorHeight:FH,targets,art,assets:assetSession,box:BOX,cylinder:CYL});
+            const instance=await mountSceneObject(def,{scene,floorHeight:FH,targets,art,assets:assetSession,box:BOX,cylinder:CYL,takePreparedModel:id=>propsRef.current.prepared?.take("object:"+id,assetSession)});
             if(!disposed){instance.root.userData.mapFloor=def.floor;mountedObjects.push(instance);applyVisibility();}
             else instance.unmount();
           }catch(err){
@@ -2266,13 +2274,22 @@ function OfficeSceneRuntime(props: RuntimeProps) {
 
       async function loadBuilding() {
         perf.mark("building-start");
+        let bundleLease:AssetLease<GLTF>|undefined;
+        let runtimeParses=0;
         try {
           const buildingRes=manifest!.assets.find(r=>r.id===mapPlugin.modelAsset.id);
           if (!buildingRes) throw new Error("地图模型未声明");
-          const bundleLease=await assetSession.acquire(buildingRes,parseGltf,{priority:100,attempts:3,dispose:dropGltf});
+          const prepared=propsRef.current.prepared?.take("building",assetSession);
+          bundleLease=prepared??await assetSession.acquire(buildingRes,b=>{runtimeParses++;return parseGltf(b);},{priority:100,attempts:3,dispose:dropGltf});
           const gltf=bundleLease.value;
           perf.mark("building-acquired");
-          if(disposed) {dropGltf(gltf);return;}
+          perf.asset("buildingPreparedReuse",!!prepared);perf.asset("buildingRuntimeParses",runtimeParses);
+          perf.asset("buildingPreflightParses",propsRef.current.preflightBuildingParses??0);
+          perf.asset("objectPreflightParses",propsRef.current.preflightObjectParses??0);
+          canvas.dataset.preparedBuildingReused=String(!!prepared);
+          canvas.dataset.buildingRuntimeParses=String(runtimeParses);
+          canvas.dataset.buildingPreflightParses=String(propsRef.current.preflightBuildingParses??0);
+          if(disposed) {dropGltf(gltf);bundleLease.release();return;}
             building = gltf.scene;
             building.updateMatrixWorld(true);
             let baseMeshCount=0;
@@ -2285,9 +2302,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             canvas.dataset.mapStyledMaterials=String(artReport.changed);
             canvas.dataset.mapStyleMatches=JSON.stringify(artReport.matched);
             // Resolve internal furniture/interaction addresses in the active bundle.
-            let nodeIndex:MapPackIndex;
-            try{nodeIndex=new MapPackIndex(mapPlugin.id,building,mapPlugin.nodeGroups);mapPack=nodeIndex;}
-            catch(err){dropGltf(gltf);bundleLease.release();building=null;throw err;}
+            const nodeIndex=new MapPackIndex(mapPlugin.id,building,mapPlugin.nodeGroups);mapPack=nodeIndex;
             canvas.dataset.bundleAddresses=String(nodeIndex.summary().addresses);
             canvas.dataset.bundleGroups=JSON.stringify(nodeIndex.summary().groups);
             // The GLB carries 11 spot lights (KHR_lights_punctual);
@@ -2391,6 +2406,9 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           perf.mark("objects-mounted");
           if(!disposed)void activateRoles();
         } catch(err) {
+          if(bundleLease&&bundleLease.value.scene.parent!==scene){
+            try{dropGltf(bundleLease.value);}finally{bundleLease.release();building=null;}
+          }
           if(disposed)return;
           canvas.dataset.assetFailures="1";
           failWorld(err instanceof Error?err.message:String(err));

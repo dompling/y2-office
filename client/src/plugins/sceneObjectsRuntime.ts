@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import type { SceneObjectPlugin } from "../maps/sceneObjects";
-import type { AssetSession } from "./assetRuntime";
+import type { AssetSession,AssetLease } from "./assetRuntime";
+import type { GLTF } from "three/addons/loaders/GLTFLoader.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { disposeObjectTrees } from "./disposal";
 
@@ -8,6 +9,7 @@ export interface ObjectState{attentionCount:number;musicPlaying:boolean;time:num
 type Art=(w:number,h:number,paint:(ctx:CanvasRenderingContext2D)=>void)=>THREE.CanvasTexture;
 export interface SceneObjectContext{
   scene:THREE.Scene; floorHeight:number; targets:THREE.Object3D[]; art:Art; assets:AssetSession;
+  takePreparedModel?:(id:string)=>AssetLease<GLTF>|undefined;
   box:THREE.BufferGeometry;cylinder:THREE.BufferGeometry;
 }
 export interface MountedSceneObject {id:string;root:THREE.Object3D;update(state:ObjectState):void;unmount():void}
@@ -73,7 +75,7 @@ registerSceneObjectFactory("task-badge",async(def,ctx)=>{
  * without changing OfficeScene. No downloaded executable code is accepted. */
 registerSceneObjectFactory("model",async(def,ctx)=>{
   if(def.kind!=="model")throw new Error("Wrong model descriptor");
-  const lease=await ctx.assets.acquire(def.asset,b=>new GLTFLoader().parseAsync(b,""),{
+  const lease=ctx.takePreparedModel?.(def.id)??await ctx.assets.acquire(def.asset,b=>new GLTFLoader().parseAsync(b,""),{
     priority:def.asset.required?50:1,dispose:g=>disposeObjectTrees([g.scene])});
   const root=lease.value.scene;
   if(ctx.assets.signal.aborted){disposeObjectTrees([root]);lease.release();throw new Error("Map unloaded");}
