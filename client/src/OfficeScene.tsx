@@ -28,7 +28,7 @@
 // never replayed on open. Tapping a person greets first (turn, wave,
 // a line); tapping again opens their drawer. Everyone's spot is
 // saved in this browser, so reopening finds people where they were.
-import { useEffect, useId, useMemo, useRef, useState, type ComponentProps } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ComponentProps, type CSSProperties } from "react";
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { clone as cloneSkeleton } from "three/addons/utils/SkeletonUtils.js";
@@ -52,7 +52,7 @@ import { disposeObjectTrees } from "./plugins/disposal";
 import { qualityProfile, QUALITY_LABEL, readRenderQuality, saveRenderQuality, slowManualFrames, textureAnisotropy, type RenderQuality } from "./plugins/quality";
 import { MapPackIndex } from "./plugins/mapPack";
 import { relativeMotion, THIRD_PERSON, thirdPersonBasis, thirdPersonProjection, godElevation, godFitDistance, collisionDistance, isTap, viewFov } from "./engine/cameraInput";
-import { applyMapArtDirection } from "./engine/mapArtDirection";
+import { applyMapArtDirection,mapHudPalette } from "./engine/mapArtDirection";
 import { mountSceneObject, type MountedSceneObject } from "./plugins/sceneObjectsRuntime";
 
 const FIELDS = actionFields<typeof Actions>();
@@ -81,7 +81,7 @@ function SceneHudIcon({name}:{name:HudIconName}){
 }
 function SceneHudButton({icon,label,active=false,className="",...props}:ComponentProps<"button">&{icon:HudIconName;label:string;active?:boolean}){
   return <button type="button" title={label} aria-label={label} {...props}
-    className={"grid h-11 w-11 shrink-0 place-items-center rounded-xl border border-white/15 shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f4d47c] disabled:opacity-35 "+(active?"bg-[#e9c46a] text-[#2b2110]":"bg-[#264b3e] text-[#fff5df] hover:bg-[#386350]")+" "+className}>
+    className={"grid h-11 w-11 shrink-0 place-items-center rounded-xl border border-white/15 shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--scene-hud-focus)] disabled:opacity-35 "+(active?"bg-[var(--scene-hud-active)] text-[color:var(--scene-hud-active-ink)]":"bg-[var(--scene-hud-button)] text-[#fff5df] hover:bg-[var(--scene-hud-hover)]")+" "+className}>
     <SceneHudIcon name={icon}/>
   </button>;
 }
@@ -4266,6 +4266,13 @@ function OfficeSceneRuntime(props: RuntimeProps) {
   const safeBottom =
     "max(var(--bottom-padding, 0px), var(--twsa-safe-area-inset-bottom, 0px))";
   const safeTop="max(var(--top-padding, 0px), var(--twsa-safe-area-inset-top, env(safe-area-inset-top, 0px)))";
+  const hudPalette=mapHudPalette(map.artDirection);
+  const hudStyle={top:`calc(56px + ${safeTop})`,
+    "--scene-hud-button":hudPalette.button,"--scene-hud-hover":hudPalette.hover,
+    "--scene-hud-panel":hudPalette.panel+"f2","--scene-hud-active":hudPalette.active,
+    "--scene-hud-active-ink":hudPalette.activeInk,"--scene-hud-focus":hudPalette.focus,
+    "--scene-hud-ink":hudPalette.ink,"--scene-hud-notice":hudPalette.notice,"--scene-hud-link":hudPalette.link,
+  } as CSSProperties;
 
   const joystickHandlers = {
     onPointerDown: (e: React.PointerEvent<HTMLDivElement>) => {
@@ -4358,7 +4365,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       {/* All scene controls live under one gear. Important errors remain
           visible even with settings closed. No visible button captions. */}
       <div className="pointer-events-none absolute inset-x-3 z-10 flex max-h-[78dvh] flex-col items-end gap-1.5"
-        style={{top:`calc(56px + ${safeTop})`}}
+        style={hudStyle}
         onPointerDown={e=>e.stopPropagation()}
         onKeyDown={e=>{if(e.key==="Escape"&&settingsOpen){e.preventDefault();e.stopPropagation();if(hudPanel||mapMenuOpen||qualityMenuOpen)closeHud(true);else closeSettings();}}}>
         <div className="pointer-events-auto flex items-end flex-col gap-1.5 max-w-full" data-testid="scene-hud-toolbar">
@@ -4366,7 +4373,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             aria-expanded={settingsOpen} aria-controls={hudId+"-settings"}
             className="rounded-full shadow-lg backdrop-blur-md"
             onClick={()=>settingsOpen?closeSettings():setSettingsOpen(true)}/>
-          {settingsOpen&&<div id={hudId+"-settings"} role="region" aria-label="场景设置图标" className="max-w-full flex flex-col gap-1.5 rounded-2xl bg-[#173a30]/95 p-2 shadow-2xl ring-1 ring-white/15 backdrop-blur-md">
+          {settingsOpen&&<div id={hudId+"-settings"} role="region" aria-label="场景设置图标" className="max-w-full flex flex-col gap-1.5 rounded-2xl bg-[var(--scene-hud-panel)] p-2 shadow-2xl ring-1 ring-white/15 backdrop-blur-md">
             <div className="flex flex-wrap gap-1.5 justify-end" role="group" aria-label="场景选项">
               <SceneHudButton ref={infoButton} icon="info" label="地图信息 · 展开或收起" active={hudPanel==="info"} aria-expanded={hudPanel==="info"} aria-controls={hudId+"-info"} onClick={()=>toggleHud("info")}/>
               <SceneHudButton ref={helpButton} icon="help" label="操作与状态 · 展开或收起" active={hudPanel==="help"} aria-expanded={hudPanel==="help"} aria-controls={hudId+"-help"} onClick={()=>toggleHud("help")}/>
@@ -4384,16 +4391,16 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           </div>}
         </div>
         {settingsOpen&&hudPanel==="info"&&<section id={hudId+"-info"} role="region" aria-label="地图信息" className="pointer-events-auto max-h-[min(35dvh,320px)] w-72 max-w-full overflow-y-auto rounded-2xl bg-[#fffaf0]/97 p-3 shadow-2xl ring-1 ring-black/10">
-          <div className="flex items-start justify-between gap-2"><div><h3 className="text-sm font-black text-[#213c34]">{map.name}</h3><p className="text-xs text-[#7a6f5c]">{map.subtitle}</p></div>
+          <div className="flex items-start justify-between gap-2"><div><h3 className="text-sm font-black text-[color:var(--scene-hud-ink)]">{map.name}</h3><p className="text-xs text-[#7a6f5c]">{map.subtitle}</p></div>
             <SceneHudButton icon="close" label="收起地图信息" onClick={()=>closeHud(true)}/></div>
           {getMapFallbackReason()&&<p className="mt-2 text-xs font-medium text-[#a8432a]">地图不兼容，已返回默认地图</p>}
-          {zoneName&&<p className="mt-2 text-xs text-[#213c34]">当前区域：{zoneName}</p>}
+          {zoneName&&<p className="mt-2 text-xs text-[color:var(--scene-hud-ink)]">当前区域：{zoneName}</p>}
           <p className="mt-2 text-xs leading-relaxed text-[#5c5546]">{map.description}</p>
-          <div className="mt-1.5 flex flex-wrap gap-x-2 gap-y-0.5">{map.credits.map(credit=>credit.url?<a key={credit.label} href={credit.url} target="_blank" rel="noopener noreferrer" className="text-[11px] text-[#17453a] underline">{credit.label}</a>:<span key={credit.label} className="text-[11px] text-[#7a6f5c]">{credit.label}</span>)}</div>
+          <div className="mt-1.5 flex flex-wrap gap-x-2 gap-y-0.5">{map.credits.map(credit=>credit.url?<a key={credit.label} href={credit.url} target="_blank" rel="noopener noreferrer" className="text-[11px] text-[color:var(--scene-hud-link)] underline">{credit.label}</a>:<span key={credit.label} className="text-[11px] text-[#7a6f5c]">{credit.label}</span>)}</div>
         </section>}
         {settingsOpen&&hudPanel==="help"&&<section id={hudId+"-help"} role="region" aria-label="操作与状态" className="pointer-events-auto max-h-[min(35dvh,320px)] w-72 max-w-full overflow-y-auto rounded-2xl bg-[#fffaf0]/97 p-3 shadow-2xl ring-1 ring-black/10">
-          <div className="flex items-center justify-between gap-2"><h3 className="text-sm font-black text-[#213c34]">操作与状态</h3><SceneHudButton icon="close" label="收起操作与状态" onClick={()=>closeHud(true)}/></div>
-          <p role="status" className="mt-2 rounded-lg bg-[#e9e9d9] p-2 text-xs font-bold text-[#213c34]">{viewMode==="god"?"上帝视角 · 观察地图":!canControlBoss?"观察模式":controlledAuto?`${controlledPerson?.name??"安静"}自由活动巡逻中`:`你正在控制${controlledPerson?.name??"安静"} · 松手一会儿自己活动`}</p>
+          <div className="flex items-center justify-between gap-2"><h3 className="text-sm font-black text-[color:var(--scene-hud-ink)]">操作与状态</h3><SceneHudButton icon="close" label="收起操作与状态" onClick={()=>closeHud(true)}/></div>
+          <p role="status" className="mt-2 rounded-lg bg-[var(--scene-hud-notice)] p-2 text-xs font-bold text-[color:var(--scene-hud-ink)]">{viewMode==="god"?"上帝视角 · 观察地图":!canControlBoss?"观察模式":controlledAuto?`${controlledPerson?.name??"安静"}自由活动巡逻中`:`你正在控制${controlledPerson?.name??"安静"} · 松手一会儿自己活动`}</p>
           <ul className="mt-2 space-y-1.5 text-xs leading-relaxed text-[#5c5546]">
             <li><b>人物视角：</b>摇杆 / WASD / 方向键移动；FPS 可上下左右环视、滚轮或捏合调焦距；第三人称固定肩后俯角与距离，仅水平拖转（遇障碍自动缩短、近处收肩并扩大视野）。空格跳跃。</li>
             <li><b>上帝视角：</b>拖动平移，右键或双指环视与缩放，点区域圆环跳转，楼层图标切换。</li>
@@ -4402,18 +4409,18 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           </ul>
         </section>}
         {settingsOpen&&qualityMenuOpen&&<section id={hudId+"-quality"} role="region" aria-label="画质设置" className="pointer-events-auto max-h-[min(34dvh,260px)] overflow-y-auto w-64 max-w-full rounded-2xl bg-[#fffaf0]/97 p-3 shadow-2xl ring-1 ring-black/10">
-          <p className="text-xs font-black text-[#213c34]">渲染画质 · {QUALITY_LABEL[props.qualityMode]}</p><p className="text-[11px] text-[#7a6f5c]">{qualityInfo||"等待首帧"}</p>
+          <p className="text-xs font-black text-[color:var(--scene-hud-ink)]">渲染画质 · {QUALITY_LABEL[props.qualityMode]}</p><p className="text-[11px] text-[#7a6f5c]">{qualityInfo||"等待首帧"}</p>
           <div className="mt-2 flex gap-2 justify-center">{(["auto","balanced","hd"] as const).map(mode=><SceneHudButton key={mode} icon={mode} label={"画质 "+QUALITY_LABEL[mode]} active={props.qualityMode===mode} aria-pressed={props.qualityMode===mode} onClick={()=>{props.onQualityMode(mode);closeHud(true);}}/>)}</div>
           <p className="mt-2 text-[11px] leading-relaxed text-[#7a6f5c]">从左到右：自动 / 精细 / 高清。受设备与像素预算限制；严重卡顿会保护性切回自动。</p>
         </section>}
         {settingsOpen&&mapMenuOpen&&<section id={hudId+"-maps"} role="region" aria-label="地图插件" className="pointer-events-auto max-h-[min(34dvh,300px)] overflow-y-auto w-64 max-w-full rounded-2xl bg-[#fffaf0]/97 p-3 shadow-2xl ring-1 ring-black/10">
-          <p className="text-xs font-black text-[#213c34]">{map.name} · 当前地图</p>
+          <p className="text-xs font-black text-[color:var(--scene-hud-ink)]">{map.name} · 当前地图</p>
           <div className="mt-2 flex flex-wrap gap-2 justify-center">{MAP_PLUGINS.map(plugin=><SceneHudButton key={plugin.id} icon={plugin.id==="y2-office"?"office":plugin.id==="qingyu-island"?"island":plugin.id==="lumen-station"?"rocket":"map"} label={`切换到地图${plugin.name}`} active={plugin.id===mapId} aria-pressed={plugin.id===mapId} onClick={()=>{closeSettings();switchMap(plugin.id);}}/>)}</div>
           <p className="mt-2 text-[11px] leading-relaxed text-[#7a6f5c]">{MAP_PLUGINS.map(plugin=>plugin.name).join(" / ")}</p>
         </section>}
         {getMapFallbackReason()&&!mapSwitchNotice&&<div role="alert" className="pointer-events-auto self-end max-w-64 rounded-xl bg-[#fffaf0]/95 px-3 py-2 text-[11px] text-[#a8432a] shadow-lg">地图不兼容，已返回默认地图</div>}
-        {props.qualityNotice&&<div role="status" className="pointer-events-auto self-end max-w-64 rounded-xl bg-[#fffaf0]/95 px-3 py-2 text-[11px] text-[#213c34] shadow-lg">{props.qualityNotice}</div>}
-        {mapSwitchNotice&&<div role={mapSwitchNotice.failed?"alert":"status"} className="pointer-events-auto self-end max-w-64 rounded-xl bg-[#fffaf0]/95 px-3 py-2 text-[11px] font-medium text-[#213c34] shadow-lg">{mapSwitchNotice.text}</div>}
+        {props.qualityNotice&&<div role="status" className="pointer-events-auto self-end max-w-64 rounded-xl bg-[#fffaf0]/95 px-3 py-2 text-[11px] text-[color:var(--scene-hud-ink)] shadow-lg">{props.qualityNotice}</div>}
+        {mapSwitchNotice&&<div role={mapSwitchNotice.failed?"alert":"status"} className="pointer-events-auto self-end max-w-64 rounded-xl bg-[#fffaf0]/95 px-3 py-2 text-[11px] font-medium text-[color:var(--scene-hud-ink)] shadow-lg">{mapSwitchNotice.text}</div>}
       </div>
 
       {/* Joystick (boss view): thumb walks the boss, drag elsewhere

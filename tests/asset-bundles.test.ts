@@ -6,7 +6,7 @@ import * as THREE from "three";
 import { MAP_PLUGINS, mapDiagnostics } from "../client/src/maps";
 import { pluginRegistry } from "../client/src/plugins";
 import { mintTemplate, rolePlugins } from "../client/src/plugins/characters";
-import { applyMapArtDirection, validateMapArtDirection } from "../client/src/engine/mapArtDirection";
+import { applyMapArtDirection, DEFAULT_MAP_HUD_PALETTE, mapHudPalette, validateMapArtDirection } from "../client/src/engine/mapArtDirection";
 import { MapPackIndex } from "../client/src/plugins/mapPack";
 import { AssetSession, assetCacheStats, clearAssetCache } from "../client/src/plugins/assetRuntime";
 import { mountSceneObject } from "../client/src/plugins/sceneObjectsRuntime";
@@ -104,10 +104,24 @@ test("office map art profile matches original PBR names and never changes model 
   });
   const prior=mats.map((m:THREE.MeshStandardMaterial)=>({map:m.map,transparent:m.transparent,alphaTest:m.alphaTest,color:m.color.clone(),rough:m.roughness,metal:m.metalness}));
   const result=applyMapArtDirection(root,profile);
-  assert.equal(result.id,"y2-cozy-chibi-v1");
+  assert.equal(result.id,"y2-almond-slate-v2");
   assert.equal(result.matched.length,profile.materials.length);
   assert.equal(root.children.length,d.materials.length);
-  assert.ok(result.changed>=profile.materials.length);
+  assert.equal(profile.materials.length,42);
+  assert.equal(result.changed,49);
+  const colorOf=(prefix:string):THREE.Color=>{
+    const material=mats.find((m:THREE.MeshStandardMaterial)=>m.name.startsWith(prefix));
+    assert.ok(material,prefix+" absent");
+    return material.color;
+  };
+  for(const prefix of ["F04 /","F05 /","F09 /","Frame_Black","FU_Fabric_Charcoal","MR_Fabric_Grey","AR_Linen_Sage","OE_Folder_Green","Sign / Ground","lettering "]){
+    const c=colorOf(prefix);
+    assert.ok(c.b>c.g&&c.b>c.r,prefix+" office accent should read blue, not green");
+  }
+  for(const prefix of ["RL_Velvet_Green","RL_Rug","F14 /","F16 /","F17 /"]){
+    const c=colorOf(prefix);
+    assert.ok(c.r>c.g&&c.r>c.b,prefix+" office accent should read warm coral");
+  }
   for(let i=0;i<mats.length;i++){
     const m=mats[i]!,old=prior[i]!;
     assert.equal(m.map,old.map);assert.equal(m.transparent,old.transparent);assert.equal(m.alphaTest,old.alphaTest);
@@ -115,6 +129,19 @@ test("office map art profile matches original PBR names and never changes model 
       assert.ok(m.color.equals(old.color));assert.equal(m.roughness,old.rough);assert.equal(m.metalness,old.metal);}
   }
   assert.equal(applyMapArtDirection(root,undefined).changed,0);
+  const hud=mapHudPalette(profile);
+  assert.equal(hud.button,"#405875");
+  assert.equal(hud.active,"#e5b19e");
+  assert.ok(MAP_PLUGINS.filter(m=>m!==office).every(m=>mapHudPalette(m.artDirection)===DEFAULT_MAP_HUD_PALETTE));
+  assert.equal(validateMapArtDirection({...profile,hudPalette:{...hud,button:"green"}}),"Invalid map HUD palette");
+  // Contrast of icon, selected icon and informational text against their surfaces.
+  const lum=(hex:string)=>{
+    const [r,g,b]=[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16)/255).map(c=>c<=.04045?c/12.92:((c+.055)/1.055)**2.4);
+    return .2126*r!+.7152*g!+.0722*b!;
+  };
+  const contrast=(a:string,b:string)=>(Math.max(lum(a),lum(b))+.05)/(Math.min(lum(a),lum(b))+.05);
+  for(const [a,b] of [["#fff5df",hud.button],["#fff5df",hud.hover],[hud.activeInk,hud.active],[hud.ink,"#fffaf0"]])
+    assert.ok(contrast(a!,b!)>=4.5,"office HUD contrast is too low");
   assert.notEqual(validateMapArtDirection({id:"bad",materials:[{prefix:"x",gain:[2,1,1]}]}),null);
   console.log("OFFICE STYLE",result.changed,"materials",result.matched.length,"rules; original textures and alpha preserved");
   geometry.dispose();t.dispose();for(const m of mats)m.dispose();

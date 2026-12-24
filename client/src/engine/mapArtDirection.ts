@@ -11,13 +11,28 @@ export interface MapMaterialRule {
   roughness?:number;
   metalness?:number;
 }
+/** Optional map-scoped HUD colors. Defaults preserve the other maps' existing UI. */
+export interface MapHudPalette {
+  button:string;hover:string;panel:string;active:string;activeInk:string;
+  focus:string;ink:string;notice:string;link:string;
+}
+export const DEFAULT_MAP_HUD_PALETTE:Readonly<MapHudPalette>={
+  button:"#264b3e",hover:"#386350",panel:"#173a30",active:"#e9c46a",activeInk:"#2b2110",
+  focus:"#f4d47c",ink:"#213c34",notice:"#e9e9d9",link:"#17453a",
+};
 export interface MapArtDirection {
   id:string;
   materials:readonly MapMaterialRule[];
+  hudPalette?:Readonly<MapHudPalette>;
+}
+export function mapHudPalette(profile:MapArtDirection|undefined):Readonly<MapHudPalette>{
+  return profile?.hudPalette??DEFAULT_MAP_HUD_PALETTE;
 }
 export function validateMapArtDirection(profile:MapArtDirection|undefined):string|null {
   if(!profile)return null;
   if(!profile.id||!Array.isArray(profile.materials)||profile.materials.length>128)return "Invalid map art direction";
+  if(profile.hudPalette&&Object.keys(DEFAULT_MAP_HUD_PALETTE).some(key=>
+    !/^#[0-9a-f]{6}$/i.test(profile.hudPalette![key as keyof MapHudPalette])))return "Invalid map HUD palette";
   const unit=(n:number)=>Number.isFinite(n)&&n>=0&&n<=1;
   if(new Set(profile.materials.map(r=>r.prefix)).size!==profile.materials.length)return "Duplicate map art material prefix";
   for(const r of profile.materials){
