@@ -363,7 +363,105 @@ export function loadSavedSceneState(mapId: string): SavedSceneState {
   return {};
 }
 
+type WorldSlot={id:string;key:number;initialView?:ViewMode};
+interface RuntimeProps extends Props {
+  worldId:string;
+  worldActive:boolean;
+  worldHold:boolean;
+  initialView?:ViewMode;
+  mapNotice:{text:string;failed:boolean}|null;
+  onMapRequest(id:string):void;
+  onViewChange(mode:ViewMode):void;
+  onWorldReady():void;
+  onWorldFailure(reason:string):void;
+}
+
+/** A map switch is a transaction over two independently owned worlds.
+ * The current React runtime remains mounted until a hidden but nonzero-sized
+ * next world has loaded assets and submitted a real frame. At most one staged
+ * world is allowed, and its identity cannot reach persistent storage early. */
 export function OfficeScene(props: Props) {
+  const [active,setActive]=useState<WorldSlot>(()=>({id:loadSavedMapId(),key:0}));
+  const activeRef=useRef(active);
+  const [staging,setStaging]=useState<WorldSlot|null>(null);
+  const [notice,setNotice]=useState<{text:string;failed:boolean}|null>(null);
+  const seq=useRef(0),activeView=useRef<ViewMode|undefined>(undefined);
+  type Transition={slot:WorldSlot;session:AssetSession;timer?:number};
+  const transitionRef=useRef<Transition|null>(null);
+  function discard(reason?:string) {
+    const t=transitionRef.current;
+    transitionRef.current=null;
+    if(t){t.session.close();if(t.timer!==undefined)window.clearTimeout(t.timer);}
+    setStaging(null);
+    setNotice(reason?{text:"切换失败，保留当前地图："+reason,failed:true}:null);
+  }
+  useEffect(()=>()=>{
+    const t=transitionRef.current;transitionRef.current=null;
+    t?.session.close();if(t?.timer!==undefined)window.clearTimeout(t.timer);
+  },[]);
+  async function requestMap(id:string) {
+    discard();
+    if(id===activeRef.current.id)return;
+    const next=MAP_PLUGINS.find(m=>m.id===id);
+    if(!next||!pluginRegistry.get(id)){discard("地图版本或依赖不兼容");return;}
+    const session=new AssetSession(2);
+    const t:Transition={slot:{id,key:++seq.current,initialView:activeView.current},session};
+    transitionRef.current=t;
+    setNotice({text:"正在检查 "+next.name+" · 当前地图保持可用",failed:false});
+    const parse=(b:ArrayBuffer)=>new GLTFLoader().parseAsync(b,"");
+    const dispose=(g:Awaited<ReturnType<typeof parse>>)=>disposeObjectTrees([g.scene]);
+    try {
+      const lease=await session.acquire(next.modelAsset,parse,{attempts:2,priority:100,dispose});
+      try {new MapPackIndex(next.id,lease.value.scene,next.nodeGroups);}
+      finally {dispose(lease.value);lease.release();}
+      for(const item of next.sceneObjects)if(item.kind==="model"&&item.asset.required){
+        const object=await session.acquire(item.asset,parse,{priority:50,dispose});
+        dispose(object.value);object.release();
+      }
+      if(transitionRef.current!==t||session.signal.aborted)return;
+      session.close();
+      t.slot.initialView=activeView.current;
+      setNotice({text:"正在打开 "+next.name+" · 当前地图保持可用",failed:false});
+      setStaging(t.slot);
+      t.timer=window.setTimeout(()=>{if(transitionRef.current===t)discard("新场景首帧验证超时");},45_000);
+    }catch(err){
+      if(transitionRef.current===t)discard(err instanceof Error?err.message:String(err));
+    }
+  }
+  function publish(slot:WorldSlot) {
+    const t=transitionRef.current;
+    if(!t||t.slot.key!==slot.key)return;
+    transitionRef.current=null;
+    if(t.timer!==undefined)window.clearTimeout(t.timer);
+    t.session.close();
+    activeRef.current=slot;
+    // The next runtime is already mounted and rendered. React retains its
+    // keyed instance when moving it into the active slot.
+    saveMapId(slot.id);
+    setActive(slot);setStaging(null);setNotice(null);
+  }
+  function fail(slot:WorldSlot,reason:string) {
+    if(transitionRef.current?.slot.key===slot.key){discard(reason);return;}
+    // A two-context GPU can lose the original context under pressure. Stop
+    // staging immediately and let the active runtime's established retry
+    // recover it; never persist the uncommitted map.
+    if(activeRef.current.key===slot.key&&transitionRef.current)discard("设备无法同时准备新场景；"+reason);
+  }
+  const slots=staging?[active,staging]:[active];
+  return <div className="absolute inset-0 overflow-hidden">{slots.map(slot=>{
+    const isActive=slot.key===active.key;
+    return <div key={slot.key} className="absolute inset-0" aria-hidden={!isActive||undefined}
+      style={{visibility:isActive?"visible":"hidden",pointerEvents:isActive?"auto":"none"}}>
+      <OfficeSceneRuntime {...props} speeches={isActive?props.speeches:undefined} musicPlaying={isActive&&props.musicPlaying}
+        worldId={slot.id} worldActive={isActive} worldHold={isActive&&!!staging} initialView={slot.initialView}
+        mapNotice={isActive?notice:null} onMapRequest={requestMap}
+        onViewChange={mode=>{if(activeRef.current.key===slot.key)activeView.current=mode;}}
+        onWorldReady={()=>publish(slot)} onWorldFailure={reason=>fail(slot,reason)}/>
+    </div>;
+  })}</div>;
+}
+
+function OfficeSceneRuntime(props: RuntimeProps) {
   const {
     members,
     doingTitles,
@@ -413,24 +511,23 @@ export function OfficeScene(props: Props) {
   const peopleRef = useRef(people);
   peopleRef.current = people;
   const flagsRef = useRef({ bossDeveloping, discussing, musicPlaying: !!musicPlaying, paused: !!paused });
-  flagsRef.current = { bossDeveloping, discussing, musicPlaying: !!musicPlaying, paused: !!paused };
+  flagsRef.current = { bossDeveloping, discussing, musicPlaying: !!musicPlaying, paused: !!paused||!props.worldActive };
   const controlledIdRef = useRef(controlledId);
   controlledIdRef.current = controlledId;
   const controlledPerson = people.find((p) => p.id === controlledId) ?? people[0];
 
-  // Map plugin selection (persisted in this browser).
-  const [mapId, setMapId] = useState<string>(() => loadSavedMapId());
-  const map = getMapPlugin(mapId);
-  const [mapMenuOpen, setMapMenuOpen] = useState(false);
-  const pendingMapSwitch=useRef<{session:AssetSession;id:string}|null>(null);
-  const [mapSwitchNotice,setMapSwitchNotice]=useState<{text:string;failed:boolean}|null>(null);
-  useEffect(()=>()=>{pendingMapSwitch.current?.session.close();pendingMapSwitch.current=null;},[]);
+  // Each runtime owns exactly one world for its entire lifetime.
+  const mapId=props.worldId;
+  const map=getMapPlugin(mapId);
+  const [mapMenuOpen,setMapMenuOpen]=useState(false);
+  const mapSwitchNotice=props.mapNotice;
 
   // Camera mode: resume last time's view for this map; third-person
   // by default for the owner.
   const [viewMode, setViewMode] = useState<ViewMode>(() => {
     if (!canControlBoss) return "god";
-    const saved = loadSavedSceneState(loadSavedMapId());
+    if(props.initialView)return props.initialView;
+    const saved = loadSavedSceneState(mapId);
     // FPS is the person view now (owner: 要FPS视角，不要安静正面）;
     // pre-FPS saves that said third-person migrate to FPS once.
     if ((saved.viewVersion ?? 0) >= 2 && saved.viewMode) return saved.viewMode;
@@ -438,6 +535,7 @@ export function OfficeScene(props: Props) {
   });
   const viewModeRef = useRef(viewMode);
   viewModeRef.current = viewMode;
+  useEffect(()=>{if(props.worldActive)propsRef.current.onViewChange(viewMode);},[viewMode,props.worldActive]);
   const [floorFocus, setFloorFocus] = useState<FloorFocus>("all");
   const floorFocusRef = useRef(floorFocus);
   floorFocusRef.current = floorFocus;
@@ -614,50 +712,9 @@ export function OfficeScene(props: Props) {
     floorFocusRef.current = focus;
     sceneApiRef.current?.setFloorFocus(focus);
   };
-  const switchMap = async (id: string) => {
+  const switchMap = (id:string) => {
     setMapMenuOpen(false);
-    // Preflight the next pack while the current world remains mounted.
-    // A newer request cancels staging only; a failed/stale candidate can
-    // never tear down the last usable scene or overwrite the saved map.
-    pendingMapSwitch.current?.session.close();
-    pendingMapSwitch.current=null;
-    if(id===mapId){setMapSwitchNotice(null);return;}
-    const next=MAP_PLUGINS.find(m=>m.id===id);
-    if(!next||!pluginRegistry.get(id)){
-      setMapSwitchNotice({text:"地图版本或依赖不兼容，已保留当前地图",failed:true});return;
-    }
-    const stage=new AssetSession(2);
-    const transition={session:stage,id};
-    pendingMapSwitch.current=transition;
-    setMapSwitchNotice({text:"正在检查 "+next.name+" · 当前地图保持可用",failed:false});
-    const parser=(b:ArrayBuffer)=>new GLTFLoader().parseAsync(b,"");
-    const dispose=(g:Awaited<ReturnType<typeof parser>>)=>disposeObjectTrees([g.scene]);
-    try {
-      // Parse actual GLB and validate required address groups, not merely
-      // HTTP status. Staging has no renderer/GPU context of its own.
-      const lease=await stage.acquire(next.modelAsset,parser,{attempts:2,priority:100,dispose});
-      try {new MapPackIndex(next.id,lease.value.scene,next.nodeGroups);}
-      finally {dispose(lease.value);lease.release();}
-      const requiredModels=next.sceneObjects.filter(o=>o.kind==="model"&&o.asset.required);
-      for(const item of requiredModels) {
-        if(item.kind!=="model")continue;
-        const object=await stage.acquire(item.asset,parser,{priority:50,dispose});
-        dispose(object.value);object.release();
-      }
-      if(pendingMapSwitch.current!==transition||stage.signal.aborted)return;
-      saveMapId(id);
-      setFloorFocus("all");floorFocusRef.current="all";
-      closeDialogue();
-      setSceneReady(false);
-      setMapId(id);
-      setMapSwitchNotice(null);
-    }catch(err){
-      if(pendingMapSwitch.current!==transition||stage.signal.aborted)return;
-      setMapSwitchNotice({text:"切换失败，保留当前地图："+(err instanceof Error?err.message:String(err)),failed:true});
-    }finally {
-      stage.close();
-      if(pendingMapSwitch.current===transition)pendingMapSwitch.current=null;
-    }
+    if(propsRef.current.worldActive)propsRef.current.onMapRequest(id);
   };
 
   // UI callbacks the scene closure calls; kept in a ref so the scene
@@ -717,7 +774,9 @@ export function OfficeScene(props: Props) {
         // Context already gone; nothing to free.
       }
       live.canvas?.remove();
-      setWebglErrorDetail(err instanceof Error ? err.message : String(err));
+      const reason=err instanceof Error ? err.message : String(err);
+      propsRef.current.onWorldFailure(reason);
+      setWebglErrorDetail(reason);
       setWebglError(true);
       setSceneReady(true);
       return undefined;
@@ -727,6 +786,8 @@ export function OfficeScene(props: Props) {
       const wrap = wrapRef.current;
       if (!wrap) return undefined;
       let disposed = false;
+      let worldAssetsReady=false,worldReported=false;
+      const failWorld=(reason:string)=>{if(!disposed){worldAssetsReady=false;propsRef.current.onWorldFailure(reason);}};
       const mapPlugin: OfficeMapPlugin = getMapPlugin(mapId);
       const manifest = pluginRegistry.get(mapPlugin.id);
       if (!manifest || manifest.kind !== "map") throw new Error("地图插件未注册");
@@ -780,9 +841,8 @@ export function OfficeScene(props: Props) {
         }
       }
       if (!created) {
-        setWebglErrorDetail(
-          lastCreateError instanceof Error ? lastCreateError.message : "WebGL 上下文创建失败",
-        );
+        const reason=lastCreateError instanceof Error ? lastCreateError.message : "WebGL 上下文创建失败";
+        failWorld(reason);setWebglErrorDetail(reason);
         setWebglError(true);
         setSceneReady(true);
         return undefined;
@@ -798,6 +858,8 @@ export function OfficeScene(props: Props) {
       const onContextLost = (e: Event) => {
         e.preventDefault();
         if (disposed) return;
+        failWorld("WebGL 上下文丢失");
+        if(!propsRef.current.worldActive)return;
         const now = Date.now();
         const retry = contextRetryRef.current;
         if (now - retry.windowStart > 60_000) {
@@ -1586,7 +1648,7 @@ export function OfficeScene(props: Props) {
           const tex=await new THREE.TextureLoader().loadAsync(url);
           tex.flipY=false; tex.colorSpace=THREE.SRGBColorSpace;
           tex.wrapS=THREE.RepeatWrapping; tex.wrapT=THREE.RepeatWrapping;
-          tex.anisotropy=lightProfile?1:Math.min(4,renderer.capabilities.getMaxAnisotropy());
+          tex.anisotropy=Math.min(softwareRenderer?2:4,renderer.capabilities.getMaxAnisotropy());
           return tex;
         } finally { URL.revokeObjectURL(url); }
       }
@@ -1753,6 +1815,7 @@ export function OfficeScene(props: Props) {
         if(!disposed) {
           canvas.dataset.roleModels=String(actors.filter(a=>a.model).length);
           canvas.dataset.assetFailures=String(assetErrors.length);
+          if(assetErrors.length)failWorld(assetErrors.join("；"));else worldAssetsReady=true;
           uiRef.current.setLoadStatus({
             stage:assetErrors.length?"degraded":"ready",loaded:actors.filter(a=>a.model).length,total:rolesTotal,attempt:1,
             detail:assetErrors.join("；"),
@@ -2076,7 +2139,7 @@ export function OfficeScene(props: Props) {
                       std.envMap = envTex;
                   }
                   if (std.map)
-                    std.map.anisotropy = lightProfile ? 1 : Math.min(8, renderer.capabilities.getMaxAnisotropy());
+                    std.map.anisotropy = Math.min(softwareRenderer?2:smallScreen?4:8, renderer.capabilities.getMaxAnisotropy());
                   o.receiveShadow = !std.transparent;
                   o.castShadow = !std.transparent && !hide;
                 }
@@ -2099,6 +2162,7 @@ export function OfficeScene(props: Props) {
         } catch(err) {
           if(disposed)return;
           canvas.dataset.assetFailures="1";
+          failWorld(err instanceof Error?err.message:String(err));
           uiRef.current.setLoadStatus({stage:"failed",loaded:0,total:0,attempt:3,
             detail:err instanceof Error?err.message:String(err)});
         }
@@ -2259,6 +2323,7 @@ export function OfficeScene(props: Props) {
         godDist: savedScene.god?.dist ?? 0,
       };
       function savePositions() {
+        if(!propsRef.current.worldActive)return;
         try {
           const existing = loadSavedSceneState(mapPlugin.id);
           const people: Record<string, SavedSpot> = { ...(existing.people ?? {}) };
@@ -3760,8 +3825,8 @@ export function OfficeScene(props: Props) {
         cam.updateProjectionMatrix();
         profile=qualityProfile(w,h,window.devicePixelRatio,softwareRenderer,mapPlugin.environment.pixelRatioCap??1.4);
         basePixelRatio=profile.ratio;
-        pixelRatio=Math.min(pixelRatio,basePixelRatio);
-        renderer.setPixelRatio(pixelRatio);
+        pixelRatio=Math.max(profile.minRatio,Math.min(pixelRatio,basePixelRatio));
+        if(renderer.getPixelRatio()!==pixelRatio)renderer.setPixelRatio(pixelRatio);
         renderer.setSize(w, h, false);
       }
       const ro = new ResizeObserver(resize);
@@ -3895,11 +3960,9 @@ export function OfficeScene(props: Props) {
         } else if (qualityEma > profile.targetMs*1.28 && pixelRatio > profile.minRatio) {
           pixelRatio = Math.max(profile.minRatio, pixelRatio - 0.12);
           renderer.setPixelRatio(pixelRatio);
-          resize();
         } else if (qualityEma < profile.targetMs*1.02 && pixelRatio < basePixelRatio) {
           pixelRatio = Math.min(basePixelRatio, pixelRatio + 0.1);
           renderer.setPixelRatio(pixelRatio);
-          resize();
         }
       }
       let firstFrame = true;
@@ -3914,7 +3977,9 @@ export function OfficeScene(props: Props) {
       const animate = (ms: number) => {
         raf = requestAnimationFrame(animate);
         if(document.visibilityState==="hidden") {last=ms;return;}
-        const minFrameMs=softwareRenderer?50:profile.phone?33:0;
+        // While a second context prepares, keep the current view and controls
+        // alive at a lower frame rate, rather than doubling full GPU load.
+        const minFrameMs=propsRef.current.worldHold?120:softwareRenderer?50:profile.phone?33:0;
         if (minFrameMs && ms - last < minFrameMs) return;
         const frameMs = ms - last;
         const dt = Math.min(0.16, Math.max(0, frameMs / 1000));
@@ -3949,8 +4014,19 @@ export function OfficeScene(props: Props) {
           if (a.model) a.model.visible = !hide;
         }
         applyCamera(dt);
-        renderer.render(scene, cam);
-        adaptQuality(frameMs);
+        // Resize the drawing buffer BEFORE drawing the same frame. A post-
+        // render setPixelRatio clears it, which previously exposed blank frames.
+        if(!propsRef.current.worldHold)adaptQuality(frameMs);
+        try {renderer.render(scene, cam);}catch(err){
+          const reason=err instanceof Error?err.message:String(err);
+          failWorld(reason);setWebglErrorDetail(reason);setWebglError(true);
+          cancelAnimationFrame(raf);return;
+        }
+        if(worldAssetsReady&&!worldReported&&renderer.info.render.calls>0&&
+           canvas.width>0&&canvas.height>0&&!renderer.getContext().isContextLost()) {
+          worldReported=true;canvas.dataset.worldReady="true";
+          propsRef.current.onWorldReady();
+        }
         if(ms-telemetryAt>1000) {
           telemetryAt=ms;
           canvas.dataset.renderCalls=String(renderer.info.render.calls);
@@ -3958,6 +4034,10 @@ export function OfficeScene(props: Props) {
           canvas.dataset.frameMs=qualityEma.toFixed(1);canvas.dataset.actualFrameMs=frameMs.toFixed(1);
           const cacheStats=assetCacheStats();canvas.dataset.cacheBytes=String(cacheStats.bytes);canvas.dataset.cacheLeases=String(cacheStats.leases);
           canvas.dataset.pixelRatio=renderer.getPixelRatio().toFixed(2);
+          canvas.dataset.devicePixelRatio=String(window.devicePixelRatio||1);
+          canvas.dataset.bufferSize=canvas.width+"x"+canvas.height;
+          canvas.dataset.cssSize=canvas.clientWidth+"x"+canvas.clientHeight;
+          canvas.dataset.qualityFloor=profile.minRatio.toFixed(2);
         }
         projectOverlays();
         if (firstFrame) {
