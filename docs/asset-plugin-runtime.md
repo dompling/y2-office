@@ -68,3 +68,7 @@ The optional `interactions` array addresses real station IDs (work/meeting/coffe
 ### Y2 圆角家具与任务电视机
 
 办公室插件的可选 `artDirection.furniture` 数据仅用于原始 GLB 精确局部尺寸兼容的家具，核心不按地图 ID 分支。利用本项目已有 MIT 许可 Three.js r161 RoundedBoxGeometry 生成真正柔边轮廓，而非仅调整材质颜色。七条规则经 GLTFLoader 对原资产的 44 个网格 primitive 应用：工位桌面和支架、显示器壳/支架、键盘底板、工位椅软垫/靠背及会议椅座/靠背。保留原始模型节点名称、矩阵、材质纹理资源、屏幕显示内容及所有导航/碰撞配置。每项局部包围盒与原资产差异 <3mm；会客组合椅保留原圆角几何，通过原GLB光线检测两个锚点的座面高度在重塑前后同为 0.552960m。圆桌本身已有圆形倒角，不替换为方盒；原休息椅亦保持原形状和精确座位。被替换的原网格资源在不再被引用时释放，新网格随地图生命周期释放。原任务板的任务纹理平面与交互锚点不动，在其后增加圆角电视外壳与状态灯（额外2个 draw mesh），不另设假的任务数据。原模型文件不变，局部家具增加 25,152 个三角面，电视壳/灯另加 600 个面；不新增外部模型资产或贴图下载。源节点数量、顶点数、局部尺寸不匹配明确拒绝，避免套错家具。运行指标 `data-map-furniture=44`、`data-map-task-tv=1`。实际画风和帧率由真实 WebGL Actions 截图及回归核定。
+
+### 原生抗锯齿与高画质采样
+
+在每个正常创建或恢复的 WebGL context 上请求原生抗锯齿，并实际读取默认帧缓冲的 `getContextAttributes().antialias`、`SAMPLES`。不因画质档变化重建 context；仅对原生 MSAA ≥2 的非透明、有深度写入的 GLB alpha-mask 材质启用 Three r161 的 alpha-to-coverage，保持原材质贴图、碰撞、透明材质与几何。Auto 仍按真实帧时间动态降低分辨率；精细/高清仍受像素预算（手机高清 150 万、桌面高清 260 万）、最大渲染缓冲尺寸及连续慢帧/设备丢失保护。低物理 DPR (≤1.25) 的 PC 高清档可在预算内使用 1.25 倍物理采样（物理 DPR 1 时 backing DPR 1.25）；明确没有原生 MSAA 的手机高清档可在预算内小幅增加采样至最多 DPR 2.15。只有实际 backing pixels 超过物理显示像素时才标记超采样，借浏览器正常 canvas 缩小显示，不使用模糊滤镜、图片后处理或额外渲染通道。画质菜单与 canvas `data-aa-context`、`data-aa-samples`、`data-aa-drawing-buffer`、`data-aa-mode`、`data-aa-supersample`（实际 backing / 物理显示像素比例）及 `data-aa-coverage-materials` 如实显示状态。硬件未提供 MSAA 或超采样受预算限制时，不声称启用了原生抗锯齿。

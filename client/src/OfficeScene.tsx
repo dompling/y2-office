@@ -49,7 +49,7 @@ import { getRolePlugin, mintTemplate, type RolePlugin } from "./plugins/characte
 import { pluginRegistry } from "./plugins";
 import { AssetSession, assetCacheStats, type AssetStatus, type AssetLease } from "./plugins/assetRuntime";
 import { disposeObjectTrees } from "./plugins/disposal";
-import { qualityProfile, QUALITY_LABEL, readRenderQuality, saveRenderQuality, slowManualFrames, textureAnisotropy, type RenderQuality } from "./plugins/quality";
+import { qualityProfile, QUALITY_LABEL, readRenderQuality, saveRenderQuality, slowManualFrames, textureAnisotropy, readNativeAA, alphaCoverageAllowed, aaDisplaySampling, hasNativeMsaa, knownNoMsaa, type RenderQuality } from "./plugins/quality";
 import { MapPackIndex } from "./plugins/mapPack";
 import { relativeMotion, THIRD_PERSON, thirdPersonBasis, thirdPersonProjection, godElevation, godFitDistance, collisionDistance, isTap, viewFov, stairCameraYaw } from "./engine/cameraInput";
 import { applyMapArtDirection,applyMapFurniture,mapHudPalette } from "./engine/mapArtDirection";
@@ -980,9 +980,14 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       }
       const lightProfile = smallScreen || softwareRenderer;
       const gl=renderer.getContext();
+      const nativeAA=readNativeAA(gl);
+      const coverageMaterials=new Set<THREE.Material>();
+      canvas.dataset.aaContext=nativeAA.antialias===null?"unknown":String(nativeAA.antialias);
+      canvas.dataset.aaSamples=nativeAA.samples===null?"unknown":String(nativeAA.samples);
+      canvas.dataset.aaCoverageMaterials="0";
       const maxBufferDimension=Math.min(renderer.capabilities.maxTextureSize,gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) as number);
       let appliedQuality=propsRef.current.worldActive?propsRef.current.qualityMode:"auto";
-      const makeProfile=(w:number,h:number)=>qualityProfile(w,h,window.devicePixelRatio,softwareRenderer,mapPlugin.environment.pixelRatioCap??1.4,appliedQuality,maxBufferDimension);
+      const makeProfile=(w:number,h:number)=>qualityProfile(w,h,window.devicePixelRatio,softwareRenderer,mapPlugin.environment.pixelRatioCap??1.4,appliedQuality,maxBufferDimension,nativeAA);
       const anisotropy=()=>textureAnisotropy(appliedQuality,softwareRenderer,smallScreen,renderer.capabilities.getMaxAnisotropy());
       let profile = makeProfile(wrap.clientWidth,wrap.clientHeight);
       let basePixelRatio = profile.ratio;
@@ -2291,6 +2296,12 @@ function OfficeSceneRuntime(props: RuntimeProps) {
                     if (envTex && ((std.metalness ?? 0) > 0.15 || (std.roughness ?? 1) < 0.55))
                       std.envMap = envTex;
                   }
+                  // r161's alpha-to-coverage uses the real native sample
+                  // mask; never enable it on blended/opaque non-mask
+                  // materials or a context without verified MSAA.
+                  if(alphaCoverageAllowed(nativeAA,std)){
+                    std.alphaToCoverage=true;std.needsUpdate=true;coverageMaterials.add(std);
+                  }
                   if (std.map)
                     std.map.anisotropy = anisotropy();
                   o.receiveShadow = !std.transparent;
@@ -2316,6 +2327,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             scene.add(building);
           let meshCount=0;
           building.traverse(o=>{ if(o instanceof THREE.Mesh)meshCount++; });
+          canvas.dataset.aaCoverageMaterials=String(coverageMaterials.size);
           canvas.dataset.mapPlugin=mapPlugin.id;
           canvas.dataset.mapMeshes=String(meshCount);
           canvas.dataset.cameraCollisionMeshes=String(cameraBlockers.length);
@@ -4280,6 +4292,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       window.addEventListener("pagehide", savePositions);
       window.addEventListener("beforeunload", savePositions);
       let telemetryAt=0;
+      let measuredAA=nativeAA,aaBufferKey="";
       const animate = (ms: number) => {
         raf = requestAnimationFrame(animate);
         if(document.visibilityState==="hidden") {last=ms;return;}
@@ -4352,13 +4365,24 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           canvas.dataset.cssSize=canvas.clientWidth+"x"+canvas.clientHeight;
           canvas.dataset.qualityFloor=profile.minRatio.toFixed(2);
           canvas.dataset.qualityMode=appliedQuality;
+          // Recheck the actual default framebuffer at each new backing size
+          // (not every frame). No render targets/postprocess/context rebuild.
+          const bufferKey=gl.drawingBufferWidth+"x"+gl.drawingBufferHeight;
+          if(bufferKey!==aaBufferKey){aaBufferKey=bufferKey;measuredAA=readNativeAA(gl);}
+          const sample=aaDisplaySampling(measuredAA,gl.drawingBufferWidth,gl.drawingBufferHeight,canvas.clientWidth,canvas.clientHeight,window.devicePixelRatio||1);
+          canvas.dataset.aaContext=measuredAA.antialias===null?"unknown":String(measuredAA.antialias);
+          canvas.dataset.aaSamples=measuredAA.samples===null?"unknown":String(measuredAA.samples);
+          canvas.dataset.aaDrawingBuffer=bufferKey;
+          canvas.dataset.aaMode=sample.mode;
+          canvas.dataset.aaSupersample=sample.factor.toFixed(3);
           canvas.dataset.hdTextures=String(roleTextures.filter(b=>!!b.hd).length);
           canvas.dataset.hdFailed=String(roleTextures.filter(b=>b.failed).length);
           canvas.dataset.anisotropy=String(anisotropy());
           if(propsRef.current.worldActive){
             const dimensions=canvas.width+"×"+canvas.height+" · DPR "+renderer.getPixelRatio().toFixed(2);
             const hd=appliedQuality==="hd"?" · 高清贴图 "+canvas.dataset.hdTextures+"/"+roleTextures.length+(canvas.dataset.hdFailed!=="0"?"（部分使用标准贴图）":""):"";
-            setQualityInfo(dimensions+hd);
+            const aa=hasNativeMsaa(measuredAA)?"原生 MSAA "+measuredAA.samples+"×":knownNoMsaa(measuredAA)?"无原生 MSAA":"原生 MSAA 未确认";
+            setQualityInfo(dimensions+" · "+aa+(sample.superSampling?" · 超采样 "+sample.factor.toFixed(2)+"×":"")+hd);
           }
         }
         projectOverlays();
