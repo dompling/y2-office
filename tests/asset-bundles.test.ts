@@ -160,3 +160,35 @@ test("authored office stair clearance matches the original GLB 20 continuous tre
   assert.ok(office.interactions!.every(s=>ids.has(s.stationId)));
   assert.ok(office.interactions!.length>=16);
 });
+
+test("office lounge rest anchors contact the two real armchair cushions instead of floating",()=>{
+  const office=MAP_PLUGINS.find(m=>m.id==="y2-office")!,blob=zlib.gunzipSync(readResource(office.modelAsset));
+  const d=doc(office.modelAsset),binary=28+blob.readUInt32LE(12);
+  const node=d.nodes.find((n:any)=>n.name==="Source / Lounge_Set_107");
+  const prim=d.meshes[node.mesh].primitives.find((p:any)=>d.materials[p.material].name==="RL_Velvet_Green");
+  function values(id:number,components:number){
+    const a=d.accessors[id],v=d.bufferViews[a.bufferView],start=binary+(v.byteOffset??0)+(a.byteOffset??0);
+    const stride=v.byteStride??(a.componentType===5123?2:4)*components,rows=[];
+    for(let i=0;i<a.count;i++)for(let k=0;k<components;k++){const p=start+i*stride+k*(a.componentType===5123?2:4);rows.push(a.componentType===5126?blob.readFloatLE(p):a.componentType===5123?blob.readUInt16LE(p):blob.readUInt32LE(p));}
+    return rows;
+  }
+  const geom=new THREE.BufferGeometry();geom.setAttribute("position",new THREE.Float32BufferAttribute(values(prim.attributes.POSITION,3),3));geom.setIndex(values(prim.indices,1));
+  const mat=new THREE.MeshBasicMaterial({side:THREE.DoubleSide}),mesh=new THREE.Mesh(geom,mat);
+  mesh.position.fromArray(node.translation);mesh.quaternion.fromArray(node.rotation);mesh.scale.fromArray(node.scale);mesh.updateMatrixWorld(true);
+  assert.equal(office.stations.sofa.length,2);
+  for(const seat of office.stations.sofa){
+    const x=seat.x+Math.sin(seat.yaw)*.15,z=seat.z+Math.cos(seat.yaw)*.15;
+    const ray=new THREE.Raycaster(new THREE.Vector3(x,2,z),new THREE.Vector3(0,-1,0),0,2),h=ray.intersectObject(mesh,false)[0];
+    assert.ok(h,seat.id+" must actually have a cushion beneath the animated pelvis");
+    assert.equal(seat.restPose,"sit");assert.ok(Math.abs(h.point.y-.553)<.02);
+    // The measured 5th percentile of the pelvis-weighted seated mesh
+    // at the existing .78 actor scale is .200m (SitDown final frame).
+    assert.ok(Math.abs((seat.seatLift??0)+.200-h.point.y)<.025);
+    console.log("SEAT",seat.id,"physical surface",h.point.y.toFixed(3),"animated pelvis support",((seat.seatLift??0)+.200).toFixed(3));
+  }
+  for(const [x,z] of [[-5.85,2.05],[-5.85,3.35],[-4.05,4.15]] as const){
+    const ray=new THREE.Raycaster(new THREE.Vector3(x,2,z),new THREE.Vector3(0,-1,0),0,2);
+    assert.equal(ray.intersectObject(mesh,false).length,0,"old seat had no actual chair under it");
+  }
+  geom.dispose();mat.dispose();
+});

@@ -97,9 +97,11 @@ export const y2OfficeMap: OfficeMapPlugin = {
       st("meet-5", 1, -3.25, -2.05, -2.2, "stand", "meeting"),
     ],
     sofa: [
-      st("sofa-0", 0, -5.85, 2.05, PI / 2, "rest", "lounge", 0.24),
-      st("sofa-1", 0, -5.85, 3.35, PI / 2, "rest", "lounge", 0.24),
-      st("sofa-2", 0, -4.05, 4.15, PI, "rest", "lounge", 0.24),
+      // The original Lounge_Set_107 contains two actual armchairs, not
+      // a continuous three-seat sofa. Cushion top measured at y=.553m;
+      // SitDown's pelvis-weighted support surface is .200m at scale .78.
+      {...st("sofa-0", 0, -4.86, 1.88, .42, "rest", "lounge", .35),restPose:"sit"},
+      {...st("sofa-1", 0, -4.86, 4.18, PI-.42, "rest", "lounge", .35),restPose:"sit"},
     ],
     coffeeStools: [
       st("coffee-stool-0", 0, 2.25, -1.82, PI, "sip", "coffee", 0.4),
@@ -136,7 +138,8 @@ export const y2OfficeMap: OfficeMapPlugin = {
     { floor: 0, x0: -7.49, z0: -6.27, x1: -6.81, z1: -5.55, label: "planter" },
     { floor: 0, x0: -2.72, z0: -6.27, x1: -2.04, z1: -5.55, label: "planter" },
     { floor: 0, x0: -7.85, z0: -6.15, x1: -5.95, z1: -5.45, label: "filing cabinets" },
-    { floor: 0, x0: -6.51, z0: 1.39, x1: -3.03, z1: 4.67, seat: true, label: "lounge sofa" },
+    { floor: 0, x0: -5.45, z0: 1.19, x1: -4.20, z1: 2.37, seat: true, label: "lounge chair north" },
+    { floor: 0, x0: -5.45, z0: 3.70, x1: -4.20, z1: 4.87, seat: true, label: "lounge chair south" },
     { floor: 0, x0: -7.75, z0: 0.14, x1: -5.05, z1: 0.34, label: "screen" },
     { floor: 0, x0: 0.575, z0: -6.47, x1: 6.445, z1: -5.51, label: "kitchen counter" },
     { floor: 0, x0: 1.57, z0: -3.21, x1: 5.27, z1: -2.29, label: "cafe island" },
@@ -161,6 +164,7 @@ export const y2OfficeMap: OfficeMapPlugin = {
     { floor: 1, x0: -6.6, z0: -6.05, x1: -5.2, z1: -5.5, label: "video display" },
   ],
   circles: [
+    { floor: 0, x: -4.77, z: 3.03, r: .56, label: "lounge marble table" },
     { floor: 0, x: -6.91, z: 4.89, r: 0.38, label: "plant" },
     { floor: 0, x: -2.4, z: 4.64, r: 0.34, label: "plant" },
     { floor: 1, x: 4.86, z: -5.7, r: 0.36, label: "plant" },
@@ -201,7 +205,7 @@ export const y2OfficeMap: OfficeMapPlugin = {
   interactions:[
     ...Array.from({length:6},(_,i)=>({stationId:`desk-seat-${i}`,label:"坐下办公",kind:"work" as const})),
     ...Array.from({length:5},(_,i)=>({stationId:`meet-${i}`,label:"坐下开会",kind:"sit" as const})),
-    ...Array.from({length:3},(_,i)=>({stationId:`sofa-${i}`,label:"沙发休息",kind:"rest" as const})),
+    ...Array.from({length:2},(_,i)=>({stationId:`sofa-${i}`,label:"坐下休息",kind:"rest" as const})),
     {stationId:"boss-seat",label:"坐下办公",kind:"work"},
     {stationId:"coffee-stool-0",label:"坐下喝咖啡",kind:"coffee"},
     {stationId:"coffee-stool-1",label:"坐下喝咖啡",kind:"coffee"},

@@ -2635,13 +2635,17 @@ function OfficeSceneRuntime(props: RuntimeProps) {
               ([px, py, pz]) =>
                 Math.abs(py - (spot.y ?? 0)) < 1 && Math.hypot(px - spot.x, pz - spot.z) < 0.42,
             );
-            if (!clash && seat && Math.hypot(seat.x - spot.x, seat.z - spot.z) < 0.6) {
+            // Saved seated positions refer to authored station IDs, not stale
+            // XZ/pose data from an older furniture layout.
+            const savedSeated=!spot.walking&&validAction(spot.action)!=="stand";
+            const seatClear=!!seat&&placed.every(([px,py,pz])=>Math.abs(py-seat.floor*FH)>=1||Math.hypot(px-seat.x,pz-seat.z)>=.5)&&free(seat.floor,seat.x,seat.z,BODY_R,[[seat.x,seat.z]]);
+            if (seatClear&&seat&&(savedSeated||!clash&&Math.hypot(seat.x - spot.x, seat.z - spot.z) < 0.6)) {
               enter(a, seat);
               a.action = validAction(spot.action ?? seat.action);
-              a.heading = Number.isFinite(spot.yaw) ? spot.yaw : seat.yaw;
+              a.heading = savedSeated?seat.yaw:Number.isFinite(spot.yaw)?spot.yaw:seat.yaw;
               a.root.rotation.y = a.heading;
               restored = true;
-            } else if (!clash) {
+            } else if (!clash&&!savedSeated) {
               // Standing/walking spot: honour it even if it grazes a
               // collider (they were really there; the old free()
               // check silently reset people standing near furniture).
@@ -3118,7 +3122,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           } else if (sit) {
             // Sofa/hammock/beach rest uses the V4 lounge pose;
             // meeting chairs keep SitDown.
-            const lounge = a.action === "rest" && (a.dest?.id.startsWith("sofa-") ?? false);
+            const lounge = a.action === "rest" && (a.dest?.restPose==="recline"||(a.dest?.restPose!== "sit" && (a.dest?.id.startsWith("sofa-") ?? false)));
             clip = lounge ? "LoungeIdle" : "SitDown";
             lift = a.dest?.seatLift ?? 0.29;
             // Chibi shins are short: seated at the chair centre they

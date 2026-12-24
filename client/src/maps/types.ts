@@ -48,6 +48,8 @@ export interface MapStation {
   zone: string;
   /** Extra lift (m) for seated clips on tall stools; default by action. */
   seatLift?: number;
+  /** Authored support pose, not inferred from station IDs; absent keeps legacy behaviour. */
+  restPose?: "sit" | "recline";
 }
 
 /** Axis-aligned footprint people walk around. */
