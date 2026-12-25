@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {relativeMotion,THIRD_PERSON,thirdPersonBasis,thirdPersonProjection,thirdPersonMovementYaw,godElevation,godFitDistance,collisionDistance,isTap,viewFov,stairCameraYaw,CAMERA_ZOOM,zoomLimit,wheelZoom,scaleZoom,smoothZoom,classifyGesture} from "../client/src/engine/cameraInput";
+import * as THREE from "three";
+import {RearAvatarFade} from "../client/src/engine/rearAvatarFade";
+import {relativeMotion,THIRD_PERSON,thirdPersonBasis,thirdPersonProjection,thirdPersonMovementYaw,rearAvatarOpacity,godElevation,godFitDistance,collisionDistance,isTap,viewFov,stairCameraYaw,CAMERA_ZOOM,zoomLimit,wheelZoom,scaleZoom,smoothZoom,classifyGesture} from "../client/src/engine/cameraInput";
 test("WASD is relative to displayed heading, diagonals normalized",()=>{
   assert.deepEqual(relativeMotion(0,0,1),{x:0,z:1});
   assert.deepEqual(relativeMotion(0,1,0),{x:-1,z:0});
@@ -131,4 +133,25 @@ test("stair camera remains forward/backwards along the safe corridor rather than
   }
   assert.ok(Math.abs(stairCameraYaw(.3,.55)-.3)<1e-8);
   assert.ok(Math.abs(stairCameraYaw(Math.PI/2,.55)-.55)<1e-8);
+});
+
+test("only collision-limited sub-1.35m rear distances fade and normal zoom remains opaque",()=>{
+ assert.equal(rearAvatarOpacity(.7,8),.16);
+ assert.equal(rearAvatarOpacity(.08,1.55),.16);
+ assert.ok(rearAvatarOpacity(1.1,4.15)>.16&&rearAvatarOpacity(1.1,4.15)<1);
+ for(const d of [1.35,1.55,4.15,8])assert.equal(rearAvatarOpacity(d,8),1);
+ assert.equal(rearAvatarOpacity(.7,.7),1);assert.equal(rearAvatarOpacity(NaN,4),1);
+});
+test("rear avatar fade owns only material copies and restores original masked/lit materials",()=>{
+ const tex=new THREE.Texture(),next=new THREE.Texture(),mat=new THREE.MeshStandardMaterial({map:tex,opacity:.8,transparent:true,depthWrite:true,alphaTest:.4,color:0x338855});
+ const geom=new THREE.BoxGeometry(),one=new THREE.Mesh(geom,mat),two=new THREE.Mesh(geom,mat),root=new THREE.Group();
+ root.add(one);const fade=new RearAvatarFade();fade.apply(root,.16);
+ const clone=one.material;assert.notEqual(clone,mat);assert.equal(two.material,mat);assert.equal(mat.opacity,.8);
+ assert.ok(Math.abs(clone.opacity-.128)<1e-9);assert.ok(Math.abs(clone.alphaTest-.064)<1e-9);assert.equal(clone.map,tex);assert.equal(clone.depthWrite,false);
+ assert.equal(clone.color.getHex(),mat.color.getHex());
+ mat.map=next;fade.apply(root,.5);assert.equal(one.material,clone);assert.equal(clone.map,next);assert.equal(clone.opacity,.4);assert.equal(two.material.opacity,.8);
+ let released=0;clone.addEventListener("dispose",()=>released++);
+ fade.apply(root,1);assert.equal(one.material,mat);assert.equal(released,1);assert.equal(mat.map,next);assert.equal(mat.opacity,.8);assert.equal(mat.depthWrite,true);assert.equal(mat.alphaTest,.4);
+ fade.apply(root,.16);fade.apply(undefined,1);assert.equal(one.material,mat);
+ tex.dispose();next.dispose();mat.dispose();geom.dispose();
 });

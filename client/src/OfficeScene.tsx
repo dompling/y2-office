@@ -56,11 +56,12 @@ import { RuntimeClock } from "./engine/runtimeClock";
 import { VirtualJoystick } from "./VirtualJoystick";
 import { combineMovement, interpolateMotion, locomotionCue, type MotionPose, type MotionVector } from "./engine/motionPresentation";
 import { WorldManager } from "./engine/worldManager";
+import { RearAvatarFade } from "./engine/rearAvatarFade";
 import { disposeObjectTrees } from "./plugins/disposal";
 import { decodeEmbeddedTexture,disposeDecodedTexture,parseEmbeddedGltf } from "./plugins/embeddedTextures";
 import { qualityProfile, QUALITY_LABEL, readRenderQuality, saveRenderQuality, slowManualFrames, textureAnisotropy, readNativeAA, alphaCoverageAllowed, aaDisplaySampling, hasNativeMsaa, knownNoMsaa, type RenderQuality } from "./plugins/quality";
 import { MapPackIndex } from "./plugins/mapPack";
-import { relativeMotion, THIRD_PERSON, thirdPersonBasis, thirdPersonProjection, thirdPersonMovementYaw, godElevation, godFitDistance, collisionDistance, isTap, viewFov, CAMERA_ZOOM, zoomLimit, wheelZoom, scaleZoom, smoothZoom, classifyGesture } from "./engine/cameraInput";
+import { relativeMotion, THIRD_PERSON, thirdPersonBasis, thirdPersonProjection, thirdPersonMovementYaw, rearAvatarOpacity, godElevation, godFitDistance, collisionDistance, isTap, viewFov, CAMERA_ZOOM, zoomLimit, wheelZoom, scaleZoom, smoothZoom, classifyGesture } from "./engine/cameraInput";
 import { applyMapArtDirection,applyMapFurniture,mapHudPalette } from "./engine/mapArtDirection";
 import { nextWalkSurface, stairBlockedOnFloor, stairEnvelope, stairHeight, stairInterior, stairLane, stairBodyHeading, stairTreadCenter } from "./engine/navigationSurface";
 import { furthestDirectionalGround,projectedGroundIntent,stairClickTarget } from "./engine/directionalNavigation";
@@ -3396,6 +3397,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       let camYawT = camYaw;
       let camElT = camEl;
       let thirdMoveYaw:number|null=null;
+      const rearFade=new RearAvatarFade();
       // God view: dollhouse orbit around a floor target.
       const godTarget = new THREE.Vector3(camState.godX, camState.godY, camState.godZ);
       let godYaw = camState.godYaw;
@@ -3549,6 +3551,12 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const fov=viewModeRef.current==="boss"?thirdPersonProjection(camDist,cam.aspect).fov:viewFov(cam.aspect,viewModeRef.current,fpsZoom);
         if(cam.fov!==fov){cam.fov=fov;cam.updateProjectionMatrix();}
         cam.updateMatrixWorld();
+        // A real wall may shorten a fixed rear view so much that the
+        // chibi fills a portrait screen. Fade only that avatar's local
+        // display materials; never alter collision or zoom preference.
+        const opacity=viewModeRef.current==="boss"?rearAvatarOpacity(camDist,camZoomDist):1;
+        rearFade.apply(viewModeRef.current==="boss"?controlledActor().model:undefined,opacity);
+        canvas.dataset.thirdPersonAvatarOpacity=opacity.toFixed(4);
       }
       function setMode(mode: ViewMode) {
         held.clear();stickRef.current={right:0,forward:0};thirdMoveYaw=null;
@@ -4726,6 +4734,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         }
         for(const object of mountedObjects.splice(0))object.unmount();
         staticBatches?.dispose();
+        rearFade.clear();
         disposeObjectTrees(templateGltf?[scene,templateGltf.scene]:[scene]);
         envTarget?.dispose();
         renderer.dispose();

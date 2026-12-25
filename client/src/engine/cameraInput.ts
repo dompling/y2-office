@@ -57,6 +57,13 @@ export function thirdPersonBasis(yaw:number) {
 export function thirdPersonProjection(_distance:number,_aspect:number) {
   return {fov:THIRD_PERSON.fov,shoulder:THIRD_PERSON.shoulder};
 }
+/** Only a collision-limited close rig fades its own avatar. Manual
+ * distance/FOV/pitch stay unchanged; restore before the 1.55m user min. */
+export function rearAvatarOpacity(actual:number,requested:number) {
+  if(!Number.isFinite(actual)||!Number.isFinite(requested)||actual>=1.35||actual>=requested-.05)return 1;
+  const t=Math.max(0,Math.min(1,(actual-.78)/.57));
+  return .16+.84*t*t*(3-2*t);
+}
 export const GOD_ELEVATION={min:.48,max:1.17} as const;
 export function godElevation(value:number) {
   return Math.min(GOD_ELEVATION.max,Math.max(GOD_ELEVATION.min,value));
