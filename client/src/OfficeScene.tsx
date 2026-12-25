@@ -4330,9 +4330,44 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       let tap: { i: number; x: number; y: number; t: number; moved: boolean; button: number; modified: boolean } | null = null;
       let gesture: { dist:number; cx:number; cy:number; kind:"zoom"|"orbit"|null } | null=null;
       let gestureFrame:number|null=null, multiTouch=false;
+      // Transient speech bubbles are real buttons. A second finger may
+      // otherwise land on one that appeared after the first canvas touch,
+      // leaving the scene with only one pointer and a false camera pan.
+      const sceneTouches=new Set<number>(),speechTouches=new Map<number,Element>();
+      let mixedSpeechTouch=false,blockedSpeechClicks=new WeakSet<Element>();
+      const speechTarget=(target:EventTarget|null)=>{
+        const el=target instanceof Element?target.closest("[data-scene-speech]"):null;
+        return el&&wrap.contains(el)?el:null;
+      };
+      function onAnySceneTouchDown(e:PointerEvent){
+        if(!propsRef.current.worldActive||!worldReported)return;
+        const speech=speechTarget(e.target);
+        if(e.pointerType!=="touch"){if(speech)blockedSpeechClicks.delete(speech);return;}
+        if(e.target===canvas)sceneTouches.add(e.pointerId);
+        else if(speech){if(!sceneTouches.size)blockedSpeechClicks.delete(speech);speechTouches.set(e.pointerId,speech);}
+        if(sceneTouches.size&&speechTouches.size){
+          // Speech-first mixed contact belongs to neither a click nor a
+          // camera movement. Keep the latch until all touches release.
+          mixedSpeechTouch=true;multiTouch=true;tap=null;gesture=null;
+          for(const el of speechTouches.values())blockedSpeechClicks.add(el);
+          if(gestureFrame!==null)cancelAnimationFrame(gestureFrame);
+          gestureFrame=null;
+        }
+      }
+      function onAnySceneTouchEnd(e:PointerEvent){
+        if(e.pointerType!=="touch")return;
+        sceneTouches.delete(e.pointerId);speechTouches.delete(e.pointerId);
+        if(!sceneTouches.size&&!speechTouches.size)mixedSpeechTouch=false;
+      }
+      function onSpeechClickCapture(e:MouseEvent){
+        const el=speechTarget(e.target);
+        if(el&&e.detail!==0&&blockedSpeechClicks.has(el)){
+          blockedSpeechClicks.delete(el);e.preventDefault();e.stopImmediatePropagation();
+        }
+      }
       function flushGesture(){
         if(gestureFrame!==null){cancelAnimationFrame(gestureFrame);gestureFrame=null;}
-        if(flagsRef.current.paused||pointers.size!==2||!gesture)return;
+        if(flagsRef.current.paused||mixedSpeechTouch||pointers.size!==2||!gesture)return;
         const [a,b]=[...pointers.values()];
         if(!a||!b)return;
         const dist=Math.hypot(b.x-a.x,b.y-a.y),cx=(a.x+b.x)/2,cy=(a.y+b.y)/2;
@@ -4351,6 +4386,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       function clearGesture(){
         if(gestureFrame!==null)cancelAnimationFrame(gestureFrame);
         gestureFrame=null;gesture=null;multiTouch=false;
+        delete wrap.dataset.sceneTouchActive;
       }
       let lookDrag = false;
       const onPointerDown = (e: PointerEvent) => {
@@ -4358,6 +4394,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         if (e.pointerType === "mouse" && e.button !== 0 && e.button !== 2) return;
         canvas.setPointerCapture(e.pointerId);
         pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if(e.pointerType==="touch")wrap.dataset.sceneTouchActive="true";
+        if(mixedSpeechTouch){tap=null;multiTouch=true;return;}
         canvas.style.cursor = "grabbing";
         canvas.focus({ preventScroll: true });
         if (pointers.size === 1) {
@@ -4393,7 +4431,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           }
           return;
         }
-        if(flagsRef.current.paused)return;
+        if(flagsRef.current.paused||mixedSpeechTouch)return;
         const dx = e.clientX - prev.x;
         const dy = e.clientY - prev.y;
         pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -4414,7 +4452,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       }
       const endPointer = (e: PointerEvent, pick: boolean) => {
         const wasTap =
-          pick && !multiTouch &&
+          pick && !multiTouch && !mixedSpeechTouch &&
           tap !== null &&
           tap.i === e.pointerId &&
           isTap(tap.button,tap.modified,tap.moved,Math.hypot(e.clientX-tap.x,e.clientY-tap.y),performance.now()-tap.t);
@@ -4452,6 +4490,10 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         zoomBy(wheelZoom(e.deltaY,e.deltaMode,canvas.clientHeight));
       };
       const onContextMenu = (e: Event) => e.preventDefault();
+      window.addEventListener("pointerdown",onAnySceneTouchDown,true);
+      window.addEventListener("pointerup",onAnySceneTouchEnd,true);
+      window.addEventListener("pointercancel",onAnySceneTouchEnd,true);
+      window.addEventListener("click",onSpeechClickCapture,true);
       canvas.addEventListener("pointerdown", onPointerDown);
       canvas.addEventListener("pointermove", onPointerMove);
       canvas.addEventListener("pointerup", onPointerUp);
@@ -4556,7 +4598,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       const onKeyUp = (e: KeyboardEvent) => held.delete(e.code);
       const onBlur = () => {
         held.clear();stickRef.current={right:0,forward:0};thirdMoveYaw=null;
-        pointers.clear();
+        pointers.clear();sceneTouches.clear();speechTouches.clear();
+        mixedSpeechTouch=false;blockedSpeechClicks=new WeakSet<Element>();
         tap = null;
         clearGesture();
         lookDrag=false;
@@ -5149,6 +5192,11 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         window.clearTimeout(contextRetryTimer);
         ro.disconnect();
         canvas.removeEventListener("webglcontextlost", onContextLost);
+        window.removeEventListener("pointerdown",onAnySceneTouchDown,true);
+        window.removeEventListener("pointerup",onAnySceneTouchEnd,true);
+        window.removeEventListener("pointercancel",onAnySceneTouchEnd,true);
+        window.removeEventListener("click",onSpeechClickCapture,true);
+        delete wrap.dataset.sceneTouchActive;
         canvas.removeEventListener("pointerdown", onPointerDown);
         canvas.removeEventListener("pointermove", onPointerMove);
         canvas.removeEventListener("pointerup", onPointerUp);
@@ -5201,7 +5249,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
   return (
     <div
       ref={wrapRef}
-      className="absolute inset-0 overflow-hidden select-none"
+      className="group/scene absolute inset-0 overflow-hidden select-none"
       style={{ background: "#c9dbd4" }}
       role="group"
       aria-label={`${map.name}办公室场景`}
@@ -5228,11 +5276,12 @@ function OfficeSceneRuntime(props: RuntimeProps) {
               else bubbleRefs.current.delete(speech.id);
             }}
             type="button"
+            data-scene-speech=""
             aria-label={`${person.name}说：${speech.text}`}
             onClick={() =>
               react ? openPersonDetail(personId) : props.onSpeechClick?.(personId, speech)
             }
-            className="absolute left-0 top-0 z-[6] max-w-[148px] rounded-xl rounded-bl-[4px] border bg-[rgba(255,251,236,0.46)] px-2 py-1 text-left text-[11px] font-medium leading-[1.35] text-[#1d352a] shadow-sm backdrop-blur-[3px] will-change-transform"
+            className="group-data-[scene-touch-active=true]/scene:pointer-events-none! absolute left-0 top-0 z-[6] max-w-[148px] rounded-xl rounded-bl-[4px] border bg-[rgba(255,251,236,0.46)] px-2 py-1 text-left text-[11px] font-medium leading-[1.35] text-[#1d352a] shadow-sm backdrop-blur-[3px] will-change-transform"
             style={{
               opacity: 0,
               display: "none",
