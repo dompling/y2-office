@@ -33,6 +33,7 @@ import type { MapArtDirection } from "../engine/mapArtDirection";
 // Facing +Z (south) θ=0, +X (east) θ=π/2, −Z (north) θ=π, −X θ=−π/2.
 // ---------------------------------------------------------------------------
 
+import type { LoungerPlan } from "../engine/loungerMotion";
 import type { AssetResource } from "../plugins/types";
 import type { SceneObjectPlugin } from "./sceneObjects";
 import type { NodeAddressGroup } from "../plugins/mapPack";
@@ -56,6 +57,11 @@ export interface MapStation {
   seatForward?:number;
   seatApproach?:readonly [number,number];
   tailLift?:number;
+  /** A calibrated high lounger uses a separate motion plan, never
+   * a normal seat collision exemption. Station x,z are its approach. */
+  lounger?:LoungerPlan;
+  /** Only role geometries measured against this furniture and approach. */
+  loungerRoleIds?:readonly string[];
   /** Explicit player-only arrival at a real coffee dispenser. */
   coffeePickup?:true;
 }

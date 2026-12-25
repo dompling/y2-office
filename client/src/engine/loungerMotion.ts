@@ -64,7 +64,7 @@ export interface LoungerSample {
 
 // Calibrated high-lounger role clips (not the unrelated low-chair StandUp).
 // Other models with missing/mismatched clips must not enter this mode.
-const EXPECTED_HIGH = {LoungeSeat:3,LieDown:2.2,LoungeIdle:4,LoungeSitUp:2.2} as const;
+export const LOUNGER_REFERENCE_CLIP_LENGTHS = Object.freeze({Idle:2,LoungeSeat:3,LieDown:2.2,LoungeIdle:4,LoungeSitUp:2.2});
 const EPS=1e-5;
 const MAX_DELTA=.10;
 // Conservative limits on a special non-nav path; these are safety ceilings,
@@ -74,21 +74,21 @@ const MAX_Y_FROM_FLOOR=.8;
 const MAX_KEYS=24;
 const distance=(a:Readonly<MotionPose>,b:Readonly<MotionPose>)=>Math.hypot(a.x-b.x,a.y-b.y,a.z-b.z);
 const deltaAngle=(a:number,b:number)=>Math.atan2(Math.sin(b-a),Math.cos(b-a));
-const validPose=(p:Readonly<MotionPose>)=>Number.isFinite(p.x)&&Number.isFinite(p.y)&&Number.isFinite(p.z)&&Number.isFinite(p.heading);
+const validPose=(p:Readonly<MotionPose>)=>!!p&&Number.isFinite(p.x)&&Number.isFinite(p.y)&&Number.isFinite(p.z)&&Number.isFinite(p.heading);
 const nearPose=(a:Readonly<MotionPose>,b:Readonly<MotionPose>)=>distance(a,b)<=EPS&&Math.abs(deltaAngle(a.heading,b.heading))<=EPS;
 const copyPose=(p:Readonly<MotionPose>):MotionPose=>({x:p.x,y:p.y,z:p.z,heading:p.heading});
 const unit=(n:number)=>Math.max(0,Math.min(1,n));
 
 function validatePath(keys:readonly LoungerKey[],from:Readonly<MotionPose>,to:Readonly<MotionPose>,
   fromWeight:number,toWeight:number,floor:Readonly<MotionPose>):boolean{
-  if(keys.length<2||keys.length>MAX_KEYS)return false;
+  if(!Array.isArray(keys)||keys.length<2||keys.length>MAX_KEYS)return false;
   const first=keys[0]!,last=keys[keys.length-1]!;
-  if(Math.abs(first.t)>EPS||Math.abs(last.t-1)>EPS||!nearPose(first.pose,from)||!nearPose(last.pose,to)||
+  if(!first||!last||!validPose(first.pose)||!validPose(last.pose)||Math.abs(first.t)>EPS||Math.abs(last.t-1)>EPS||!nearPose(first.pose,from)||!nearPose(last.pose,to)||
     Math.abs(first.seatedWeight-fromWeight)>EPS||Math.abs(last.seatedWeight-toWeight)>EPS)return false;
   let travelled=0;
   for(let i=0;i<keys.length;i++){
     const key=keys[i]!;
-    if(!Number.isFinite(key.t)||key.t<0||key.t>1||!Number.isFinite(key.seatedWeight)||key.seatedWeight<0||key.seatedWeight>1||
+    if(!key||!Number.isFinite(key.t)||key.t<0||key.t>1||!Number.isFinite(key.seatedWeight)||key.seatedWeight<0||key.seatedWeight>1||
       !validPose(key.pose)||Math.abs(key.pose.y-floor.y)>MAX_Y_FROM_FLOOR||distance(key.pose,floor)>MAX_PATH_METRES)return false;
     if(i===0)continue;
     const prev=keys[i-1]!;
@@ -99,7 +99,7 @@ function validatePath(keys:readonly LoungerKey[],from:Readonly<MotionPose>,to:Re
   return true;
 }
 export function validateLoungerPlan(plan:LoungerPlan,actual:LoungerClipLengths):boolean{
-  if(!plan.id||!validPose(plan.approach)||!validPose(plan.mounted)||!validPose(plan.exit)||
+  if(!plan||typeof plan.id!=="string"||!plan.id||!validPose(plan.approach)||!validPose(plan.mounted)||!validPose(plan.exit)||
     distance(plan.approach,plan.exit)>EPS||distance(plan.approach,plan.mounted)<.05||
     !Number.isFinite(plan.mountSeconds)||plan.mountSeconds<.25||plan.mountSeconds>10||
     !Number.isFinite(plan.dismountSeconds)||plan.dismountSeconds<.25||plan.dismountSeconds>10||
@@ -107,7 +107,7 @@ export function validateLoungerPlan(plan:LoungerPlan,actual:LoungerClipLengths):
   for(const name of LOUNGER_CLIPS){
     const duration=actual[name];
     if(duration===undefined||!Number.isFinite(duration)||duration<=0)return false;
-    if(name!=="Idle"&&Math.abs(duration-EXPECTED_HIGH[name])>.035)return false;
+    if(name!=="Idle"&&Math.abs(duration-LOUNGER_REFERENCE_CLIP_LENGTHS[name])>.035)return false;
   }
   if(!Number.isFinite(plan.standSample)||plan.standSample<0||plan.standSample>actual.Idle!||
      !Number.isFinite(plan.seatSample)||plan.seatSample<0||plan.seatSample>actual.LoungeSeat!)return false;

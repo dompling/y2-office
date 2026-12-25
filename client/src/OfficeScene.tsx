@@ -1,3 +1,4 @@
+import { beginLounger,advanceLounger,requestLoungerExit,sampleLounger,validateLoungerPlan,LOUNGER_CLIPS,type LoungerPlan,type LoungerState,type LoungerClip,type LoungerPhase } from "./engine/loungerMotion";
 import { supportedStationAction } from "./engine/stationPose";
 import type { AutonomyCommand, AutonomyMap, AutonomyReceipt, AutonomyScene } from "./AutonomyPanel";
 // Y2 事务所 scene engine — game-style, map-plugin driven.
@@ -634,6 +635,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
   // Controlled person free-roaming (nobody driving) vs under the hand.
   const [controlledAuto, setControlledAuto] = useState(true);
   const [navigationNotice,setNavigationNotice]=useState<{text:string;at:number}|null>(null);
+  const [loungerUi,setLoungerUi]=useState<{phase:LoungerPhase|"approaching";exiting:boolean}|null>(null);
   useEffect(()=>{
     if(!navigationNotice)return;
     const timer=window.setTimeout(()=>setNavigationNotice(null),3000);
@@ -672,6 +674,9 @@ function OfficeSceneRuntime(props: RuntimeProps) {
     overview: () => void;
     focusPerson: () => void;
     resumePatrol:()=>void;
+    changeMap:(id:string)=>void;
+    leaveLounger:()=>void;
+    deferLoungerDialogue:(id:number)=>boolean;
     openDialogue: (memberId: number) => void;
     closeDialogue: () => void;
     showBubble: (personId: number, text: string) => void;
@@ -737,6 +742,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
   };
 
   const openDialogue = (memberId: number) => {
+    if(sceneApiRef.current?.deferLoungerDialogue(memberId))return;
     setDialogue((prev) =>
       prev?.memberId === memberId
         ? prev
@@ -811,7 +817,9 @@ function OfficeSceneRuntime(props: RuntimeProps) {
   };
   const switchMap = (id:string) => {
     setMapMenuOpen(false);
-    if(propsRef.current.worldActive)propsRef.current.onMapRequest(id);
+    if(!propsRef.current.worldActive)return;
+    if(sceneApiRef.current)sceneApiRef.current.changeMap(id);
+    else propsRef.current.onMapRequest(id);
   };
 
   // UI callbacks the scene closure calls; kept in a ref so the scene
@@ -819,6 +827,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
   const uiRef = useRef({
     setControlledAuto,
     setNavigationNotice,
+    setLoungerUi,
     setNearMemberId,
     setZoneName,
     setLoadStatus,
@@ -831,6 +840,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
   uiRef.current = {
     setControlledAuto,
     setNavigationNotice,
+    setLoungerUi,
     setNearMemberId,
     setZoneName,
     setLoadStatus,
@@ -882,6 +892,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       const wrap = wrapRef.current;
       if (!wrap) return undefined;
       let disposed = false;
+      setLoungerUi(null);
       const perf=new PerformanceProbe(gamePerfEnabled(window.location.search));
       let worldAssetsReady=false,worldReported=false;
       const failWorld=(reason:string)=>{if(!disposed){worldAssetsReady=false;propsRef.current.onWorldFailure(reason);}};
@@ -1344,7 +1355,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const toY=stationY(to);
         const fromFloor=clamp(Math.round(from.y/FH),0,mapPlugin.floors-1);
         const strictToRamp=Math.abs(toY-to.floor*FH)>.035;
-        const ignore: Pt[] = [
+        const ignore: Pt[] = to.lounger ? [] : [
           [from.x, from.z],
           [to.x, to.z],
         ];
@@ -1565,6 +1576,16 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         nextIdleAt: number;
       }
       const actors: Actor[] = [];
+      interface LoungerRuntime {
+        actor:Actor;
+        station:MapStation;
+        plan:LoungerPlan;
+        state:LoungerState|null;
+        afterExit?:()=>void;
+        clipsActive:Set<string>;
+        samplerOwned:boolean;
+      }
+      let loungerRun:LoungerRuntime|null=null;
       const tailAxis=new THREE.Vector3(1,0,0),tailOffset=new THREE.Quaternion();
 
       function part(
@@ -2138,6 +2159,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         ["Talk", 2450],
       ];
       function triggerReaction(a: Actor, faceTarget?: { x: number; z: number }): boolean {
+        if(loungerRun?.actor===a&&loungerRun.state)return false;
         const now = performance.now();
         if (now < a.reactUntil) return false;
         const person = peopleRef.current.find((p) => p.id === a.person.id) ?? a.person;
@@ -2507,7 +2529,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         if(!station)continue;
         const root=new THREE.Group();
         root.name="action:"+station.id;
-        root.position.set(station.x,station.floor*FH+(def.markerHeight??Math.max(.52,(station.seatLift??.29)+.28)),station.z);
+        root.position.set(station.lounger?.mounted.x??station.x,station.floor*FH+(def.markerHeight??Math.max(.52,(station.seatLift??.29)+.28)),station.lounger?.mounted.z??station.z);
         root.visible=false;
         const ring=new THREE.Mesh(actionRingGeometry,actionRingMaterial);
         ring.rotation.x=-PI/2;root.add(ring);
@@ -2571,7 +2593,44 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         }
         return map;
       }
+      function loungerClipLengths(a:Actor){
+        const clips:Partial<Record<LoungerClip,number>>={};
+        for(const name of LOUNGER_CLIPS){const clip=a.clips?.get(name)?.getClip();if(clip)clips[name]=clip.duration;}
+        return clips;
+      }
+      function loungerSupported(a:Actor,station:MapStation){
+        const p=station.lounger,role=getRolePlugin(a.person);
+        if(!p||propsRef.current.canControlBoss!==true||propsRef.current.autonomyOwner!==true||
+          !role||!a.model||!a.mixer||!station.loungerRoleIds?.includes(role.id))return false;
+        // Validate against the actual loaded role clips and the actual
+        // authored approach station, rather than assuming arbitrary model support.
+        return station.action==="stand"&&!station.seatApproach&&
+          Math.hypot(p.approach.x-station.x,p.approach.z-station.z,p.approach.y-stationY(station))<1e-5&&
+          Math.abs(Math.atan2(Math.sin(p.approach.heading-station.yaw),Math.cos(p.approach.heading-station.yaw)))<1e-5&&
+          free(station.floor,p.approach.x,p.approach.z,BODY_R)&&validateLoungerPlan(p,loungerClipLengths(a));
+      }
+      function inLoungerReservation(plan:LoungerPlan,x:number,y:number,z:number){
+        if(Math.abs(y-plan.approach.y)>1.05)return false;
+        for(const path of [plan.mountPath,plan.exitPath]){
+          for(let i=1;i<path.length;i++){
+            const a=path[i-1]!.pose,b=path[i]!.pose,dx=b.x-a.x,dz=b.z-a.z,den=dx*dx+dz*dz;
+            const t=den>1e-10?clamp(((x-a.x)*dx+(z-a.z)*dz)/den,0,1):0;
+            if(Math.hypot(x-a.x-dx*t,z-a.z-dz*t)<.58)return true;
+          }
+        }
+        return false;
+      }
+      function reservedLoungerBlocks(a:Actor,x:number,y:number,z:number){
+        return !!loungerRun&&loungerRun.actor!==a&&inLoungerReservation(loungerRun.plan,x,y,z);
+      }
+      function loungerClear(a:Actor,p:LoungerPlan){
+        return !actors.some(other=>other!==a&&(
+          inLoungerReservation(p,other.root.position.x,other.root.position.y,other.root.position.z)||
+          !!other.dest&&inLoungerReservation(p,other.dest.x,stationY(other.dest),other.dest.z)));
+      }
       function stationBlocked(a: Actor, st: MapStation): boolean {
+        if(reservedLoungerBlocks(a,st.x,stationY(st),st.z))return true;
+        if(st.lounger&&(!loungerSupported(a,st)||!loungerClear(a,st.lounger)))return true;
         const desired = desiredStations();
         for (const other of actors) {
           if (other === a) continue;
@@ -2831,12 +2890,13 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           for (const a of actors) {
             const person =
               peopleRef.current.find((q) => q.id === a.person.id) ?? a.person;
+            const safe=loungerRun?.actor===a&&loungerRun.state?sampleLounger(loungerRun.state).restoreRoot:null;
             const spot:SavedSpot={
-              x:a.root.position.x,y:a.root.position.y,z:a.root.position.z,yaw:a.heading,
-              dest: a.dest?.id ?? null,
-              action: a.walking ? "stand" : a.action,
+              x:safe?.x??a.root.position.x,y:safe?.y??a.root.position.y,z:safe?.z??a.root.position.z,yaw:safe?.heading??a.heading,
+              dest: safe?null:a.dest?.id??null,
+              action: safe||a.walking ? "stand" : a.action,
               status: person.status,
-              walking:a.walking||(control.active&&control.actorId===a.person.id&&control.moving),
+              walking:!safe&&(a.walking||(control.active&&control.actorId===a.person.id&&control.moving)),
             };
             people[a.person.name]=spot;peopleById[String(a.person.id)]=spot;
           }
@@ -2885,9 +2945,133 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       const notifyNavigation=(text:string)=>{
         if(propsRef.current.worldActive)uiRef.current.setNavigationNotice({text,at:performance.now()});
       };
-      function clearManualDestination(){
+      function clearManualDestination(keepPendingLounger=false){
+        if(!keepPendingLounger&&loungerRun&&!loungerRun.state){loungerRun=null;publishLounger();}
         control.path=[];control.destination=null;control.blockedFor=0;control.targetLabel="";
         control.pose=false;control.seatTransition=false;control.locomotion={grace:0,speed:0};goalMarker.visible=false;canvas.dataset.navigationState="idle";
+      }
+      function publishLounger(completed?:LoungerRuntime){
+        const run=loungerRun??completed;
+        if(!run){
+          uiRef.current.setLoungerUi(null);
+          canvas.dataset.loungerPhase="idle";canvas.dataset.loungerOccupied="false";
+          delete canvas.dataset.loungerPhysical;delete canvas.dataset.loungerPresentation;delete canvas.dataset.loungerRestore;delete canvas.dataset.loungerClips;return;
+        }
+        const state=run.state,frame=state?sampleLounger(state):null;
+        const phase=frame?.phase??"approaching",exiting=frame?.exitRequested??false;
+        uiRef.current.setLoungerUi(old=>phase==="done"?null:old?.phase===phase&&old.exiting===exiting?old:{phase,exiting});
+        canvas.dataset.loungerChair=run.station.id;
+        canvas.dataset.loungerPhase=phase;
+        canvas.dataset.loungerOccupied=String(phase!=="done");
+        if(frame){
+          canvas.dataset.loungerPhysical=JSON.stringify(frame.physicalRoot);
+          canvas.dataset.loungerPresentation=JSON.stringify(frame.presentationRoot);
+          canvas.dataset.loungerRestore=JSON.stringify(frame.restoreRoot);
+          canvas.dataset.loungerClips=JSON.stringify(frame.clips);
+        }else{
+          delete canvas.dataset.loungerPhysical;delete canvas.dataset.loungerPresentation;delete canvas.dataset.loungerRestore;delete canvas.dataset.loungerClips;
+        }
+      }
+      function queueLoungerExit(after?:()=>void,replace=false){
+        const run=loungerRun;
+        if(!run?.state)return false;
+        if(after||replace)run.afterExit=after;
+        if(!run.state.exitRequested){run.state=requestLoungerExit(run.state);notifyNavigation("正在安全下椅，完成后再移动");}
+        publishLounger();return true;
+      }
+      function beginLoungerAtAnchor(a:Actor,station:MapStation){
+        const run=loungerRun,p=station.lounger;
+        if(!p||!run||run.actor!==a||run.station.id!==station.id||run.state||
+          propsRef.current.canControlBoss!==true||propsRef.current.autonomyOwner!==true||!propsRef.current.worldActive||controlledIdRef.current!==a.person.id||
+          !loungerSupported(a,station)||!loungerClear(a,p)||!free(station.floor,a.root.position.x,a.root.position.z,BODY_R)){
+          loungerRun=null;publishLounger();return false;
+        }
+        // Ordinary navigation has already accepted the exact last floor
+        // microstep. Orient at the authored interaction yaw, as for other
+        // explicit interactions; never move the physical root to the chair.
+        a.heading=station.yaw;a.root.rotation.y=a.heading;
+        const state=beginLounger(p,motionPose(a),{owner:true,arrived:true,reserved:true,clips:loungerClipLengths(a)});
+        if(!state){loungerRun=null;publishLounger();return false;}
+        run.state=state;
+        a.walking=false;a.path=[];a.dest=null;a.action="stand";a.departureAnchor=null;
+        a.graceUntil=0;a.reactUntil=0;a.actionUntil=0;a.chatUntil=0;a.greetUntil=undefined;
+        a.modelLift=0;a.seatFwd=0;a.stairVisualLift=0;
+        control.moving=false;control.running=false;control.pose=false;control.seatTransition=false;
+        control.persistent=true;control.destination=null;
+        previousMotion.delete(a.person.id);
+        canvas.dataset.navigationState="interacting";
+        publishLounger();notifyNavigation("上椅后可点击安全下椅");savePositions();return true;
+      }
+      function clearLoungerMixer(run:LoungerRuntime){
+        const a=run.actor;
+        if(!a.mixer||!a.clips)return;
+        // Reset the exact-sampled actions so ordinary role animation can
+        // continue from a stable standing frame instead of a held clip.
+        a.mixer.stopAllAction();run.clipsActive.clear();run.samplerOwned=false;
+        const idle=a.clips.get("Idle");
+        if(idle){idle.reset().setLoop(THREE.LoopRepeat,Infinity).setEffectiveWeight(1).setEffectiveTimeScale(1).play();a.clipName="Idle";}
+        else a.clipName=undefined;
+      }
+      function stepLounger(dt:number){
+        const run=loungerRun;
+        if(!run)return;
+        if(!run.state){if(propsRef.current.canControlBoss!==true||propsRef.current.autonomyOwner!==true||!propsRef.current.worldActive)clearManualDestination();return;}
+        if(propsRef.current.canControlBoss!==true||propsRef.current.autonomyOwner!==true||!propsRef.current.worldActive||controlledIdRef.current!==run.actor.person.id)queueLoungerExit();
+        const prior=run.state.phase;
+        run.state=advanceLounger(run.state,dt);
+        const frame=sampleLounger(run.state),a=run.actor;
+        a.root.position.set(frame.physicalRoot.x,frame.physicalRoot.y,frame.physicalRoot.z);
+        a.heading=frame.physicalRoot.heading;a.root.rotation.y=a.heading;
+        if(frame.phase!=="done"){
+          if(prior!==frame.phase)publishLounger();
+          return;
+        }
+        a.visualPose=frame.presentationRoot;
+        a.walking=false;a.path=[];a.dest=null;a.action="stand";a.hold=2;
+        a.modelLift=0;a.seatFwd=0;a.tailLiftCurrent=0;a.stairVisualLift=0;
+        previousMotion.delete(a.person.id);
+        if(run.samplerOwned)clearLoungerMixer(run);
+        if(a.model){a.model.position.set(frame.presentationRoot.x,frame.presentationRoot.y,frame.presentationRoot.z);a.model.rotation.y=frame.presentationRoot.heading;}
+        loungerRun=null;
+        clearManualDestination();control.moving=false;control.running=false;
+        canvas.dataset.navigationState="arrived";
+        publishLounger(run);savePositions();notifyNavigation("已安全下椅");
+        const after=run.afterExit;
+        if(after&&propsRef.current.worldActive&&propsRef.current.canControlBoss===true&&propsRef.current.autonomyOwner===true)after();
+        else if(control.active&&control.actorId!==controlledIdRef.current)releaseControl();
+      }
+      function renderLounger(run:LoungerRuntime){
+        const state=run.state,a=run.actor;
+        if(!state||!a.model||!a.mixer||!a.clips)return;
+        const frame=sampleLounger(state);
+        if(perf.enabled){poseUpdates++;mixerUpdates++;}
+        const tail=a.model.getObjectByName("Tail1");
+        if(tail&&a.tailUnadjusted)tail.quaternion.copy(a.tailUnadjusted);
+        a.tailUnadjusted=undefined;a.tailLiftCurrent=0;
+        if(!run.samplerOwned){a.mixer.stopAllAction();run.samplerOwned=true;}
+        const nextNames=new Set<string>(frame.clips.map(clip=>clip.clip));
+        for(const name of run.clipsActive)if(!nextNames.has(name))a.clips.get(name)?.stop();
+        for(const sample of frame.clips){
+          const action=a.clips.get(sample.clip);
+          if(!action)continue; // all verified before state can start
+          if(!run.clipsActive.has(sample.clip))action.reset().play();
+          action.stopFading().stopWarping();
+          action.enabled=true;action.paused=true;action.clampWhenFinished=true;
+          action.setLoop(THREE.LoopOnce,1);action.setEffectiveTimeScale(0);action.setEffectiveWeight(sample.weight);
+          action.time=sample.time;
+        }
+        run.clipsActive=nextNames;
+        // Explicit frames and exact mixer weights, no dynamic fade and
+        // no generic modelLift/seatFwd or extra GLB Root translation.
+        a.model.position.set(frame.presentationRoot.x,frame.presentationRoot.y,frame.presentationRoot.z);
+        a.model.rotation.y=frame.presentationRoot.heading;
+        a.modelLift=0;a.seatFwd=0;a.visualPose=frame.presentationRoot;
+        a.rig.visible=false;a.cup.visible=false;a.ringMat.opacity=0;
+        if(a.coffeeMug)a.coffeeMug.visible=false; // high-lounger poses need both arms; expiry remains unchanged.
+        a.clipName=frame.clips.reduce((winner,v)=>v.weight>winner.weight?v:winner).clip;
+        a.mixer.update(0);
+        canvas.dataset.loungerPresentation=JSON.stringify(frame.presentationRoot);
+        canvas.dataset.loungerClips=JSON.stringify(frame.clips);
       }
       const IDLE_RELEASE_MS = 14_000;
       function controlledActor(): Actor {
@@ -2915,6 +3099,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         a.forcedKey = "__controlled";
       }
       function releaseControl() {
+        if(loungerRun?.state){queueLoungerExit(()=>releaseControl());return;}
         if (!control.active) return;
         clearManualDestination();
         control.persistent=false;control.startAnchor=null;
@@ -3066,7 +3251,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             const ang = (k / 10) * PI * 2 + a.person.id;
             const x = pos.x + Math.cos(ang) * r;
             const z = pos.z + Math.sin(ang) * r;
-            if (!free(floor, x, z, 0.26, ignore)) continue;
+            if (reservedLoungerBlocks(a,x,pos.y,z)||!free(floor, x, z, 0.26, ignore)) continue;
             if (!clearLine(floor, pos.x, pos.z, x, z, ignore, 0.24)) continue;
             if (
               actors.some(
@@ -3098,6 +3283,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       // Skeleton evaluation, badge drawing and visual offsets run once per
       // rendered frame below, regardless of the number of simulation steps.
       function stepActorMotion(a: Actor, dt: number, desiredMap: ReadonlyMap<number, MapStation | null>, nowMs: number) {
+        if(loungerRun?.state&&loungerRun.actor===a){a.idleClockMs=nowMs;return;}
         const idleElapsed=a.idleClockMs>0?Math.min(.5,Math.max(0,(nowMs-a.idleClockMs)/1000)):dt;
         a.idleClockMs=nowMs;
         const person = peopleRef.current.find((p) => p.id === a.person.id) ?? a.person;
@@ -3273,12 +3459,12 @@ function OfficeSceneRuntime(props: RuntimeProps) {
               const s = Math.min(1, dt * 6);
               const nx = pos.x + pushX * s;
               const nz = pos.z + pushZ * s;
-              if (free(floor, nx, nz, BODY_R, npcMotionIgnore(a,nx,nz))) {
+              if (!reservedLoungerBlocks(a,nx,pos.y,nz)&&free(floor, nx, nz, BODY_R, npcMotionIgnore(a,nx,nz))) {
                 pos.x = nx;
                 pos.z = nz;
-              } else if (free(floor, pos.x + pushX * s, pos.z, BODY_R, npcMotionIgnore(a,pos.x+pushX*s,pos.z))) {
+              } else if (!reservedLoungerBlocks(a,pos.x+pushX*s,pos.y,pos.z)&&free(floor, pos.x + pushX * s, pos.z, BODY_R, npcMotionIgnore(a,pos.x+pushX*s,pos.z))) {
                 pos.x += pushX * s;
-              } else if (free(floor, pos.x, pos.z + pushZ * s, BODY_R, npcMotionIgnore(a,pos.x,pos.z+pushZ*s))) {
+              } else if (!reservedLoungerBlocks(a,pos.x,pos.y,pos.z+pushZ*s)&&free(floor, pos.x, pos.z + pushZ * s, BODY_R, npcMotionIgnore(a,pos.x,pos.z+pushZ*s))) {
                 pos.z += pushZ * s;
               }
             }
@@ -3303,7 +3489,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
               const tryStep=(x:number,z:number)=>{
                 if(Math.hypot(x-pos.x,z-pos.z)<1e-6)return false;
                 const y=groundFor(x,z,pos,npcMotionIgnore(a,x,z));
-                if(y===null||Math.abs(y-expectedY)>.29)return false;
+                if(y===null||Math.abs(y-expectedY)>.29||reservedLoungerBlocks(a,x,y,z))return false;
                 pos.set(x,y,z);return true;
               };
               // Always validate the actual floor or authored tread at
@@ -3333,7 +3519,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           if (a.walking&&!a.path.length && a.dest) {
             const dest = a.dest;
             const away = Math.hypot(pos.x - dest.x, pos.z - dest.z);
-            const occupant = actors.some(
+            const occupant = reservedLoungerBlocks(a,dest.x,stationY(dest),dest.z)||actors.some(
               (o) =>
                 o !== a &&
                 !o.walking &&
@@ -3385,6 +3571,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       function updateActorPose(a: Actor, dt: number, nowMs: number, alpha=1) {
         const person=peopleRef.current.find(p=>p.id===a.person.id)??a.person;
         if(person.status!==a.badgeStatus){a.badgeStatus=person.status;a.drawBadgeCard(person.status);}
+        if(loungerRun?.state&&loungerRun.actor===a){renderLounger(loungerRun);return;}
         const isControlled=control.active&&control.actorId===a.person.id;
         const inDialogue=dialogueMemberId===a.person.id;
         const reacting=nowMs<a.reactUntil;
@@ -3822,6 +4009,9 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       // Selecting another person changes control and nothing in the view.
       function switchPerson(personId:number){
         const a=actors.find(q=>q.person.id===personId);if(!a)return;
+        if(loungerRun?.state&&loungerRun.actor.person.id!==personId){
+          queueLoungerExit(()=>switchPerson(personId));held.clear();stickRef.current={right:0,forward:0};return;
+        }
         held.clear();stickRef.current={right:0,forward:0};thirdMoveYaw=null;
         previousMotion.clear();
         if(control.active&&control.actorId!==personId)releaseControl();
@@ -3867,7 +4057,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const material=Array.isArray(mesh.material)?mesh.material[bh.face?.materialIndex??0]:mesh.material;
         if(!material||!material.visible||material.transparent)return undefined;
         const p=bh.point;
-        const matches=actionAnchors.filter(a=>a.meshHits?.some(rule=>{
+        const matches=actionAnchors.filter(a=>(!a.station.lounger||loungerSupported(controlledActor(),a.station))&&a.meshHits?.some(rule=>{
           const box=rule.bounds;
           if(p.x<box[0]||p.y<box[1]||p.z<box[2]||p.x>box[3]||p.y>box[4]||p.z>box[5]||
              rule.material&&material.name!==rule.material)return false;
@@ -3990,12 +4180,21 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       function requestWalk(target:WalkStation,label="",quiet=false){
         if(propsRef.current.canControlBoss===false||flagsRef.current.paused||dialogueRef.current||!propsRef.current.worldActive)return false;
         const a=controlledActor(),pos=a.root.position;
+        if(loungerRun?.state){
+          if(target.id===loungerRun.station.id){queueLoungerExit(undefined,true);return true;}
+          queueLoungerExit(()=>requestWalk(target,label,quiet));return true;
+        }
+        if(target.lounger&&!loungerSupported(a,target)){notifyNavigation("当前角色未通过该高躺椅安全校准");return false;}
         if(target.id!=="ground"&&stationBlocked(a,target)){notifyNavigation("这个位置有人或已被预留");return false;}
         if(control.seatTransition&&control.path.length){notifyNavigation("先完成当前座椅进出动作");return false;}
         const leaving=!a.walking?a.dest:null;
         const path=routeWithSeatAccess(pos,target,leaving);
         if(!path.length){if(!quiet){notifyNavigation("这里暂时走不过去");canvas.dataset.navigationRejected="unreachable";}return false;}
-        return commitWalk(a,target,path,leaving,label,"direct");
+        const started=commitWalk(a,target,path,leaving,label,"direct");
+        if(started&&target.lounger){
+          loungerRun={actor:a,station:target,plan:target.lounger,state:null,clipsActive:new Set(),samplerOwned:false};publishLounger();
+        }
+        return started;
       }
       function commitWalk(a:Actor,target:WalkStation,path:PathPt[],leaving:MapStation|null,label:string,mode:"direct"|"clamped"){
         const pos=a.root.position;
@@ -4020,6 +4219,11 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         if(!building||propsRef.current.canControlBoss===false||flagsRef.current.paused||dialogueRef.current||!propsRef.current.worldActive)return;
         if(control.seatTransition&&control.path.length)return;
         const hit=groundHit(screenX,screenY),exact=exactGround(hit);
+        if(loungerRun?.state){
+          if(exact)queueLoungerExit(()=>requestWalk(exact,"",true));
+          else queueLoungerExit(()=>requestGroundWalk(screenX,screenY));
+          return;
+        }
         // Always prefer a genuine clicked destination, including the
         // authored staircase and the selected visible floor.
         if(exact&&requestWalk(exact,"",true))return;
@@ -4071,11 +4275,11 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const permitted=propsRef.current.worldActive&&propsRef.current.canControlBoss!==false&&!flagsRef.current.paused&&!dialogueRef.current;
         // A dispenser grants a cup only when its actual machine mesh is
         // clicked, never by tapping a pickup-position ground hint.
-        const nearby=actionAnchors.filter(o=>permitted&&!o.station.coffeePickup&&o.station.floor===floor&&
+        const nearby=actionAnchors.filter(o=>permitted&&!loungerRun?.state&&!o.station.coffeePickup&&(!o.station.lounger||loungerSupported(a,o.station))&&o.station.floor===floor&&
           (viewModeRef.current!=="god"||floorFocusRef.current==="all"||Number(floorFocusRef.current)===floor)&&
           Math.abs(p.y-floor*FH)<.05&&Math.hypot(o.station.x-p.x,o.station.z-p.z)<4.3&&
           !stationBlocked(a,o.station)&&!(control.pose&&a.dest?.id===o.station.id)&&
-          (o.station.seatApproach?!!seatAccess(o.station)&&clearLine(floor,p.x,p.z,o.station.seatApproach[0],o.station.seatApproach[1],[[p.x,p.z]],BODY_R):clearLine(floor,p.x,p.z,o.station.x,o.station.z,[[p.x,p.z],[o.station.x,o.station.z]],BODY_R)));
+          (o.station.lounger?clearLine(floor,p.x,p.z,o.station.x,o.station.z,[],BODY_R):o.station.seatApproach?!!seatAccess(o.station)&&clearLine(floor,p.x,p.z,o.station.seatApproach[0],o.station.seatApproach[1],[[p.x,p.z]],BODY_R):clearLine(floor,p.x,p.z,o.station.x,o.station.z,[[p.x,p.z],[o.station.x,o.station.z]],BODY_R)));
         const selected=new Set(nearby.sort((x,y)=>Math.hypot(x.station.x-p.x,x.station.z-p.z)-Math.hypot(y.station.x-p.x,y.station.z-p.z)).slice(0,5));
         for(const o of actionAnchors)o.root.visible=selected.has(o);
         goalMarker.visible=control.active&&control.path.length>0&&!!control.destination&&
@@ -4274,6 +4478,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         if(t?.closest("button,a,[role='button']")&&["Space","Enter","ArrowUp","ArrowDown","ArrowLeft","ArrowRight"].includes(e.code))return;
         if (flagsRef.current.paused) return;
         if (e.code === "Escape") {
+          if(loungerRun){if(loungerRun.state)queueLoungerExit(undefined,true);else clearManualDestination();return;}
           if (dialogueRef.current) uiRef.current.closeDialogue();
           return;
         }
@@ -4298,6 +4503,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           !dialogueRef.current
         ) {
           e.preventDefault();
+          if(loungerRun){if(loungerRun.state)queueLoungerExit();else clearManualDestination();return;}
           const me = controlledActor();
           const now = performance.now();
           if (now >= me.actionUntil && !me.walking) {
@@ -4393,20 +4599,23 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const usingStick=Math.hypot(stick.right,stick.forward)>.001;
         const motion=combineMovement(keys,stick);
         const ix=motion.right,iz=motion.forward,mag=Math.hypot(ix,iz),a=controlledActor(),pos=a.root.position;
+        if(loungerRun?.state){if(mag>=.001)queueLoungerExit();control.locomotion={grace:0,speed:0};return;}
         thirdMoveYaw=thirdPersonMovementYaw(thirdMoveYaw,mag>=.001,manualPose.yaw);
         if(control.active&&control.destination&&control.path.length&&(mag<.001||control.seatTransition)){
           let rem=2.05*dt,travelled=0,blocked=false;
           const startX=pos.x,startZ=pos.z,dest=control.destination;
-          const ignore:Pt[]=[control.startAnchor??[pos.x,pos.z],[dest.x,dest.z]];
+          const ignore:Pt[]=dest.lounger?(control.seatTransition&&control.startAnchor?[control.startAnchor]:[]):[control.startAnchor??[pos.x,pos.z],[dest.x,dest.z]];
           while(rem>1e-6&&control.path.length){
             const p=control.path[0]!,dx=p[0]-pos.x,dz=p[2]-pos.z,dd=Math.hypot(dx,dz);
-            if(dd<.015){
-              if(Math.abs(pos.y-p[1])>.25){blocked=true;break;}
+            const exactSide=!!dest.lounger&&control.path.length===1;
+            if(dd<.015&&(!exactSide||dd<1e-8)){
+              if(Math.abs(pos.y-p[1])>(exactSide?1e-5:.25)||exactSide&&!free(dest.floor,p[0],p[2],BODY_R)){blocked=true;break;}
               control.path.shift();continue;
             }
-            const move=Math.min(rem,.06,dd),nx=pos.x+dx/dd*move,nz=pos.z+dz/dd*move;
-            const y=groundFor(nx,nz,pos,ignore);
-            if(y===null||actors.some(o=>o!==a&&Math.abs(o.root.position.y-y)<1.05&&Math.hypot(o.root.position.x-nx,o.root.position.z-nz)<.48)){
+            const move=Math.min(rem,.06,dd);
+            const nx=exactSide&&move===dd?p[0]:pos.x+dx/dd*move,nz=exactSide&&move===dd?p[2]:pos.z+dz/dd*move;
+            const y=groundFor(nx,nz,pos,exactSide?[]:ignore);
+            if(y===null||reservedLoungerBlocks(a,nx,y,nz)||actors.some(o=>o!==a&&Math.abs(o.root.position.y-y)<1.05&&Math.hypot(o.root.position.x-nx,o.root.position.z-nz)<.48)){
               blocked=true;break;
             }
             pos.set(nx,y,nz);
@@ -4435,10 +4644,14 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             }
           }else if(travelled>.001)control.blockedFor=0;
           if(!control.path.length&&control.destination){
-            if(Math.hypot(pos.x-dest.x,pos.z-dest.z)<=.08&&Math.abs(pos.y-stationY(dest))<.25){
+            if(Math.hypot(pos.x-dest.x,pos.z-dest.z)<=(dest.lounger?1e-5:.08)&&Math.abs(pos.y-stationY(dest))<(dest.lounger?1e-5:.25)){
               const label=control.targetLabel;const interaction=dest.id!=="ground";
               if(interaction&&stationBlocked(a,dest)){
                 clearManualDestination();canvas.dataset.navigationState="blocked";notifyNavigation("这个位置已被占用");
+              }else if(dest.lounger){
+                clearManualDestination(true);control.moving=false;
+                if(beginLoungerAtAnchor(a,dest))canvas.dataset.navigationArrived=JSON.stringify({x:pos.x,y:pos.y,z:pos.z,id:dest.id});
+                else{canvas.dataset.navigationState="blocked";notifyNavigation("安全上椅条件已变化，暂不能使用这把躺椅");}
               }else{
                 clearManualDestination();control.moving=false;control.pose=interaction;
                 const pickup=dest.coffeePickup===true&&dest.action==="stand"&&propsRef.current.worldActive&&worldReported;
@@ -4484,7 +4697,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const stepZ = mz * speed * dt;
         const tryMove = (nx: number, nz: number): boolean => {
           const y=groundFor(nx,nz,pos,[control.startAnchor??[pos.x,pos.z]]);
-          if (y === null) return false;
+          if (y === null||reservedLoungerBlocks(me,nx,y,nz)) return false;
           for (const other of actors) {
             if (other === me) continue;
             if (Math.abs(other.root.position.y - y) > 1.2) continue;
@@ -4517,6 +4730,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       let lastNearId: number | null = null;
       function stepEncounter() {
         if (
+          loungerRun?.state||
           viewModeRef.current === "god" ||
           propsRef.current.canControlBoss === false ||
           dialogueRef.current
@@ -4585,6 +4799,17 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         overview: () => overview(),
         focusPerson,
         resumePatrol:()=>releaseControl(),
+        changeMap:(id)=>{
+          if(id===mapPlugin.id)return;
+          if(loungerRun?.state)queueLoungerExit(()=>propsRef.current.onMapRequest(id));
+          else{if(loungerRun)clearManualDestination();propsRef.current.onMapRequest(id);}
+        },
+        leaveLounger:()=>{if(loungerRun?.state)queueLoungerExit(undefined,true);else if(loungerRun)clearManualDestination();},
+        deferLoungerDialogue:(id)=>{
+          if(loungerRun?.state){queueLoungerExit(()=>uiRef.current.openDialogue(id));return true;}
+          if(loungerRun)clearManualDestination();
+          return false;
+        },
         openDialogue: (memberId) => {
           dialogueMemberId = memberId;
           const a = actors.find((actor) => actor.person.id === memberId);
@@ -4761,6 +4986,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         globalT += dt;
         for(let step=0;step<tick.steps;step++){
           for(const actor of actors)previousMotion.set(actor.person.id,motionPose(actor));
+          stepLounger(runtimeClock.stepSeconds);
           stepBossControl(runtimeClock.stepSeconds);
           const desired=desiredStations();
           for(const a of actors)stepActorMotion(a,runtimeClock.stepSeconds,desired,ms);
@@ -5098,6 +5324,11 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         <VirtualJoystick key={mapId+":"+controlledId+":"+viewMode}
           onChange={motion=>{stickRef.current=motion;}}
           style={{left:"max(14px, env(safe-area-inset-left, 0px))",bottom:`calc(${safeBottom} + 82px)`}}/>}
+      {canControlBoss&&props.autonomyOwner===true&&props.worldActive&&loungerUi&&!dialogue&&!paused&&!webglError&&
+        <button type="button" aria-label={loungerUi.exiting?"正在安全下椅":loungerUi.phase==="approaching"?"取消前往躺椅":"安全下椅"}
+          disabled={loungerUi.exiting} onClick={()=>sceneApiRef.current?.leaveLounger()}
+          className="absolute right-3 z-10 min-h-11 rounded-full bg-[#1f2d38]/90 px-4 py-2 text-sm font-bold text-white shadow-xl disabled:opacity-75"
+          style={{bottom:`calc(${safeBottom} + 84px)`}}>{loungerUi.exiting?"正在安全下椅…":loungerUi.phase==="approaching"?"取消":"安全下椅"}</button>}
       {navigationNotice&&<div role="status" className="pointer-events-none absolute z-10 max-w-[80%] rounded-full bg-black/55 px-3 py-2 text-xs text-white shadow-lg" style={{left:"50%",transform:"translateX(-50%)",bottom:`calc(${safeBottom} + 78px)`}}>{navigationNotice.text}</div>}
 
       {/* Encounter prompt: the boss walked up to a member. */}

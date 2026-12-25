@@ -17,6 +17,7 @@
 // show in third-person only, hidden in god view, like the HTML's
 // panorama + skyGroup.
 import type { OfficeMapPlugin } from "./types";
+import { islandLoungerInteractions,islandLoungerStations } from "./islandLoungers";
 import islandUrl from "../assets/qingyu-island.glb.gz";
 import { glbResource, MiB } from "../plugins/types";
 
@@ -54,6 +55,8 @@ export const qingyuIslandMap: OfficeMapPlugin = {
   staticBatchGroupIds:["grove"],
   staticBatchCellMeters:8,
   sceneObjects: [],
+  interactionStations:islandLoungerStations,
+  interactions:islandLoungerInteractions,
   modelYOffset: -0.17,
   walkArea: { radius: 7.0, dock: [-1.3, 3.5, 0.85, 9.1] },
   floors: 1,
@@ -87,8 +90,8 @@ export const qingyuIslandMap: OfficeMapPlugin = {
     // These four destinations are scenery overlooks, not furniture.
     // Keep them in the leisure patrol pool, but never pose a character
     // as seated or reclining at an unsupported world-space point.
-    // The five raised loungers and hammock need validated mount/dismount
-    // motion before they may become interactive seats.
+    // Four geometry-calibrated loungers use separate player-only interactions.
+    // The fifth lounger and hammock remain noninteractive until clearance is proven.
     sofa: [
       {"id": "sofa-0", "floor": 0, "x": -2.46, "z": 1.7, "yaw": -1.0442, "action": "stand", "zone": "hammock"},
       {"id": "sofa-1", "floor": 0, "x": 0.15, "z": 0.9, "yaw": 1.238, "action": "stand", "zone": "beach"},
