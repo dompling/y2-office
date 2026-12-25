@@ -9,6 +9,7 @@ type Node={bounds:THREE.Box3;entries?:Entry[];left?:Node;right?:Node};
 export class CameraBlockerIndex {
   private readonly root:Node|null;
   private readonly fallback:THREE.Mesh[]=[];
+  private readonly stack:(Node|null|undefined)[]=[];
   readonly size:number;
   constructor(meshes:readonly THREE.Mesh[]){
     this.size=meshes.length;
@@ -42,11 +43,30 @@ export class CameraBlockerIndex {
     }
     return true;
   }
+  /** Zero-allocation iterative traversal into a caller-owned array. */
+  candidatesInto(origin:THREE.Vector3,direction:THREE.Vector3,maxDistance:number,out:THREE.Mesh[]):THREE.Mesh[]{
+    out.length=0;
+    for(let i=0;i<this.fallback.length;i++){const m=this.fallback[i];if(m)out.push(m);}
+    if(!this.root)return out;
+    const stack=this.stack;
+    stack.length=0;
+    stack.push(this.root);
+    while(stack.length>0){
+      const node=stack.pop();
+      if(!node||!this.segmentHits(node.bounds,origin,direction,maxDistance))continue;
+      if(node.entries){
+        for(let i=0;i<node.entries.length;i++){
+          const e=node.entries[i];
+          if(e&&this.segmentHits(e.bounds,origin,direction,maxDistance))out.push(e.mesh);
+        }
+      }else{
+        if(node.left)stack.push(node.left);
+        if(node.right)stack.push(node.right);
+      }
+    }
+    return out;
+  }
   candidates(origin:THREE.Vector3,direction:THREE.Vector3,maxDistance:number):THREE.Mesh[]{
-    const result=this.fallback.slice(),visit=(node:Node|null|undefined)=>{
-      if(!node||!this.segmentHits(node.bounds,origin,direction,maxDistance))return;
-      if(node.entries){for(const e of node.entries)if(this.segmentHits(e.bounds,origin,direction,maxDistance))result.push(e.mesh);}
-      else{visit(node.left);visit(node.right);}
-    };visit(this.root);return result;
+    return this.candidatesInto(origin,direction,maxDistance,[]);
   }
 }

@@ -66,6 +66,7 @@ import type {TaskBoardRow} from "./engine/taskBoardData";
 import { applyMapArtDirection,applyMapFurniture,mapHudPalette } from "./engine/mapArtDirection";
 import { CAMERA_LOCK_KEY,readCameraLock,cameraFollowActive,followCameraTarget,followCameraDistance,pointDistance,stairFollowLimit } from "./engine/cameraFollow";
 import { CameraBlockerIndex } from "./engine/cameraBlockerIndex";
+import { OcclusionFadeController } from "./engine/occlusionFade";
 import {actorFloor,godActorVisible,godFloorBounds,centerGodFloor,fitGodFloor,type FloorFocus,type ActorFloor} from "./engine/godFloorView";
 import { nextWalkSurface, walkSurfaceHeight, walkSupportContains, raisedWalkingHeight, stairBlockedOnFloor, stairEnvelope, stairHeight, stairInterior, stairLane, stairBodyHeading, stairTravelHeading, stairTreadCenter } from "./engine/navigationSurface";
 import { furthestDirectionalGround,projectedGroundIntent,stairClickTarget } from "./engine/directionalNavigation";
@@ -2219,6 +2220,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       const cameraBlockers:THREE.Mesh[]=[];
       const openMapFollowBlockers:THREE.Mesh[]=[];
       let cameraBlockerIndex:CameraBlockerIndex|undefined,openFollowIndex:CameraBlockerIndex|undefined;
+      const occlusionFade=new OcclusionFadeController();
+      const _occCamPos=new THREE.Vector3(),_occTargetPos=new THREE.Vector3();
       let exactCameraQueries=0,cameraMeshTests=0,cameraMaxCandidates=0;
       const collisionRay=new THREE.Raycaster();
       collisionRay.layers.enable(STATIC_PICK_LAYER);
@@ -3906,7 +3909,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       // God cutaway deliberately views the building from outside; the
       // interior modes only query static occlusion for user camera input.
       function safeCameraDistance(pose:ManualCameraPose,mode:ViewMode=cameraMode){
-        if(mode==="god")return pose.distance;
+        // Fixed-view rule: never auto-shrink distance on occlusion; fade blockers instead.
+        if(mode==="god"||followsMode(mode))return pose.distance;
         cameraChecks++;
         const origin=new THREE.Vector3(...pose.target),dir=new THREE.Vector3(...cameraDirection(pose.yaw,pose.elevation));
         let want=geometryClearance(origin,dir,pose.distance,followsMode(mode));
@@ -4096,38 +4100,14 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           const old=manualPose;
           const key=followCache;
           const same=!!key&&pointDistance(key.target,target)<1e-8&&key.yaw===yaw&&key.elevation===elevation&&key.desired===desired;
-          const wanted={...old,target,distance:desired};
-          const safe=same?key!.safe:safeCameraDistance(wanted);
-          if(!same){followChecks++;followCache={target,yaw,elevation,desired,safe};}
-          const distance=followCameraDistance(old.distance,desired,safe,dt);
+          // Fixed-view rule: lock distance strictly to user's zoomDistance.
+          // Obstacles between camera and avatar fade via OcclusionFadeController.
+          const distance=followCameraDistance(old.distance,desired,desired,dt);
           if(pointDistance(target,old.target)<1e-8&&Math.abs(distance-old.distance)<.001){followIdle++;return;}
-          const oldPosition=new THREE.Vector3(...cameraPosition(old));
-          const targetSame=pointDistance(old.target,target)<1e-8;
-          const permitted=(d:number)=>{
-            if(d<.14||d>safe+.001)return null;
-            const next={...old,target,distance:d};
-            if(!cameraEndpointAllowed(next))return null;
-            if(!targetSame){
-              const delta=new THREE.Vector3(...cameraPosition(next)).sub(oldPosition),length=delta.length();
-              if(length>.005){
-                followSweeps++;cameraChecks++;
-                if(geometryClearance(oldPosition,delta.normalize(),length,true)<length-.012)return null;
-              }
-            }
-            return next;
-          };
-          // Moving safely along a previously validated ray needs no world
-          // sweep. For a displaced rig, test its actual swept endpoint. A
-          // tighter safe pose can get round the corner without teleporting.
-          let next=permitted(distance);
-          if(!next&&distance>=.14){
-            for(const d of [Math.min(distance,old.distance)*.8,Math.min(distance,old.distance)*.55,
-              Math.min(distance,old.distance)*.3,.14]){
-              if(d>=.14&&d<distance-.005&&(next=permitted(d)))break;
-            }
-          }
-          if(!next){followBlocked++;noteFollowBlocked(true);return;}
-          noteFollowBlocked(false);manualPose=next;cameraChanged("locked-follow");
+          if(!same){followChecks++;followCache={target,yaw,elevation,desired,safe:desired};}
+          noteFollowBlocked(false);
+          manualPose={...old,target,distance};
+          cameraChanged("locked-follow");
         }finally{followCpuMs+=performance.now()-started;}
       }
       function setMode(mode:ViewMode){
@@ -5207,6 +5187,22 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           canvas.dataset.taskBoards=JSON.stringify(taskBoards.snapshot());
         const simEnd=sampleCpu?performance.now():0;
         if(!stepCameraTransition(dt))stepLockedCamera(dt);
+        {const occActor=controlledActor();
+          const occEnabled=cameraMode!=="god"&&!!occActor&&!!cameraBlockerIndex&&worldPlayable;
+          if(occEnabled&&occActor){
+            const visualY=(occActor.model?.position.y??occActor.root.position.y)+.9;
+            _occCamPos.copy(cam.position);
+            _occTargetPos.set(occActor.root.position.x,visualY,occActor.root.position.z);
+          }
+          occlusionFade.update({
+            index:mapPlugin.cameraOcclusion?cameraBlockerIndex:(openFollowIndex??cameraBlockerIndex),
+            cameraPos:_occCamPos,targetPos:_occTargetPos,dt,nowMs:performance.now(),
+            enabled:occEnabled,isNight:document.documentElement.dataset.officeTheme==="dark",isMobile:smallScreen,
+          });
+          const occStats=occlusionFade.getStats();
+          canvas.dataset.occlusionFadeActive=String(occStats.activeFadedCount);
+          canvas.dataset.occlusionDetectP95Ms=occStats.p95DetectMs.toFixed(3);
+        }
         // Use the committed layer, including on the covered-cut frame.
         // Authoritative tread positions remain observable from either level.
         const selected=controlledActor();
@@ -5369,7 +5365,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           if(actor.mixer) actor.mixer.uncacheRoot(actor.mixer.getRoot());
         }
         for(const object of mountedObjects.splice(0))object.unmount();
-        staticBatches?.dispose();
+        occlusionFade.dispose();staticBatches?.dispose();
         officeDisplays?.dispose();
         taskBoards?.dispose();
         disposeObjectTrees(templateGltf?[scene,templateGltf.scene]:[scene]);

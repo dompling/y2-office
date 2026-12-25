@@ -18,25 +18,15 @@ export function followCameraTarget(previous:CameraPoint,visual:CameraPoint,dt:nu
   return [previous[0]+(visual[0]-previous[0])*f,previous[1]+(visual[1]-previous[1])*f,
     previous[2]+(visual[2]-previous[2])*f];
 }
-/** Contract for actual safety immediately, never alter the owner's
- * requested zoom. Extend gradually, without a snap after passing walls. */
-export function followCameraDistance(previous:number,desired:number,safe:number,dt:number) {
-  const available=Math.max(0,Math.min(desired,safe));
-  if(available<=previous)return available;
-  const elapsed=Number.isFinite(dt)?Math.max(0,Math.min(.20,dt)):0;
-  const next=previous+Math.min((available-previous)*(-Math.expm1(-5*elapsed)),4.0*elapsed);
-  return available-next<.003?available:next;
+/** Fixed-view rule: never automatically zoom in, pull back, or contract
+ * the camera distance on occlusion. Only user manual zoom changes desired
+ * distance; blocking geometry is handled exclusively by occlusion fading. */
+export function followCameraDistance(_previous:number,desired:number,_safe:number,_dt:number) {
+  return Math.max(0,Number.isFinite(desired)?desired:0);
 }
 
-/** Keep an automatically translating indoor camera inside the staircase
- * opening, rather than allowing a long rig to run ahead onto the upper
- * slab and then becoming physically unable to descend. This is only an
- * actual clearance limit; it does not rewrite the chosen zoom or yaw.
- * The supported staircase/landings get a compact rig, with a continuous
- * approach margin rather than a hard switch at the first tread. */
-export function stairFollowLimit(target:CameraPoint,available:number,stair:{x0:number;x1:number;zBottom:number;zTop:number}){
-  const outsideX=Math.max(0,stair.x0-target[0],target[0]-stair.x1);
-  const outsideZ=Math.max(0,stair.zTop-target[2],target[2]-stair.zBottom);
-  const outside=Math.max(0,Math.hypot(outsideX,outsideZ)-.9);
-  return Math.min(available,1.45+outside*2.1);
+/** Fixed-view rule: staircase proximity never contracts or clamps the
+ * user's requested follow distance. Occluding rails/edges fade instead. */
+export function stairFollowLimit(_target:CameraPoint,available:number,_stair:{x0:number;x1:number;zBottom:number;zTop:number}){
+  return available;
 }
