@@ -323,6 +323,7 @@ export function App() {
   // while the office is open), only the banner shows, so nobody
   // loses text they are typing to a surprise reload.
   const [refreshingVersion, setRefreshingVersion] = useState(false);
+  const [versionOpen,setVersionOpen]=useState(false);
   const serverBuildTag = office.data?.buildTag;
   useEffect(() => {
     if (!serverBuildTag || serverBuildTag <= OFFICE_BUILD_TAG) return;
@@ -2836,6 +2837,13 @@ export function App() {
     return null;
   }
 
+  const newerBuild=data.buildTag>OFFICE_BUILD_TAG;
+  const buildMismatch=data.buildTag===OFFICE_BUILD_TAG&&!!data.buildId&&data.buildId!==OFFICE_BUILD_ID;
+  const versionStatus=office.isError?"unknown":newerBuild?"new":buildMismatch?"mismatch":
+    data.buildTag===OFFICE_BUILD_TAG&&data.buildId===OFFICE_BUILD_ID?"latest":"unknown";
+  const versionLabel=versionStatus==="latest"?"已是最新版本":versionStatus==="new"?"有新版本":
+    versionStatus==="mismatch"?"客户端/服务端构建不一致":"未能确认当前是否为最新版本";
+
   return (
     <OneScreen maxWidth="none" className="bg-[#cabda6] text-[var(--text)]">
       <SafeAreaTopScrim backgroundColor="#f2e5cc" />
@@ -2856,13 +2864,29 @@ export function App() {
         >
           <div
             data-testid="office-build-version"
-            className="pointer-events-none absolute left-3 z-10 rounded-md bg-black/55 px-2 py-1 text-[10px] leading-tight text-white"
-            style={{top:"calc(max(var(--top-padding, 0px), var(--twsa-safe-area-inset-top, 0px)) + 8px)"}}
+            data-version-status={versionStatus}
+            className="absolute left-2 z-20"
+            style={{top:"calc(max(var(--top-padding, 0px), var(--twsa-safe-area-inset-top, 0px)) + 4px)"}}
             title={"客户端 "+OFFICE_BUILD_TAG+" · "+OFFICE_BUILD_ID+(data.buildId?" · 服务端 "+data.buildTag+" · "+data.buildId:"")}
+            onKeyDown={e=>{if(e.key==="Escape"&&versionOpen){e.stopPropagation();setVersionOpen(false);}}}
           >
-            版本 {OFFICE_BUILD_TAG} · {OFFICE_BUILD_ID.slice(0,8)}
-            {data.buildTag === OFFICE_BUILD_TAG && data.buildId && data.buildId !== OFFICE_BUILD_ID &&
-              <span className="block">客户端/服务端构建不一致</span>}
+            <button type="button" aria-label={"版本状态："+versionLabel} aria-expanded={versionOpen}
+              aria-controls="office-version-details" onClick={()=>setVersionOpen(v=>!v)}
+              className="grid h-11 w-11 place-items-center rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-white">
+              <span aria-hidden="true" className={"h-3 w-3 rounded-full ring-2 ring-black/35 shadow-md "+
+                (versionStatus==="latest"?"bg-emerald-400":versionStatus==="unknown"?"bg-slate-400":"bg-red-500")}/>
+            </button>
+            {versionOpen&&<div id="office-version-details" className="ml-1 w-72 max-w-[calc(100vw-1.5rem)] rounded-xl bg-black/85 p-3 text-xs leading-relaxed text-white shadow-lg backdrop-blur-sm">
+              <p className="font-bold">{versionLabel}</p>
+              <p className="mt-1 break-all">版本 {OFFICE_BUILD_TAG} · {OFFICE_BUILD_ID.slice(0,8)}</p>
+              <p className="break-all text-white/80">服务端 {data.buildTag} · {data.buildId?.slice(0,8)??"未提供构建标识"}</p>
+              {office.isError&&<p className="mt-1">版本检查失败，当前展示最近一次收到的数据。</p>}
+              {newerBuild&&<button type="button" aria-label="办公室有新版本，点击刷新页面" disabled={refreshingVersion}
+                className="mt-2 rounded-lg bg-[#c2502e] px-3 py-2 text-xs font-bold text-white disabled:opacity-80"
+                onClick={()=>{setRefreshingVersion(true);void refreshToNewVersion();}}>
+                {refreshingVersion?"正在刷新到新版本…":"刷新到新版本"}
+              </button>}
+            </div>}
           </div>
           {SceneComp ? (
             <SceneComp
@@ -2961,27 +2985,6 @@ export function App() {
                   </button>
                 ))}
               </div>
-            </div>
-          )}
-
-          {/* This page is an old cached copy (server build is newer):
-              offer the refresh that fetches the current office. */}
-          {data.buildTag > OFFICE_BUILD_TAG && (
-            <div className="absolute inset-x-0 top-16 z-10 flex justify-center px-4">
-              <button
-                type="button"
-                aria-label="办公室有新版本，点击刷新页面"
-                disabled={refreshingVersion}
-                className="pop-in rounded-full bg-[#c2502e]/95 px-4 py-2 text-sm font-bold text-white shadow-2xl ring-1 ring-white/40 backdrop-blur-md transition-transform active:scale-95 disabled:opacity-80"
-                onClick={() => {
-                  setRefreshingVersion(true);
-                  void refreshToNewVersion();
-                }}
-              >
-                {refreshingVersion
-                  ? "正在刷新到新版本…"
-                  : "办公室有新版本（人物和任务都是新的），点这里刷新"}
-              </button>
             </div>
           )}
 
