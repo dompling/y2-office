@@ -64,6 +64,7 @@ export const y2OfficeMap: OfficeMapPlugin = {
   // Exact source geometry/material instances only; exclude room cutaways,
   // camera blockers and transparent/animated parts at runtime.
   staticBatchGroupIds:["workstations","meeting"],
+  officeDisplays:{material:"Custom / studio screens",expectedCount:7},
   taskBoards:[
     {floor:0,meshName:"custom_Sign__Ground",material:"Sign / Ground"},
     {floor:1,meshName:"custom_Board__studio_tasks",material:"Board / studio tasks"},

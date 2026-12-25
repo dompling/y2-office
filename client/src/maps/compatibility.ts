@@ -20,6 +20,7 @@ export function mapCompatibility(map:OfficeMapPlugin):string|null{
   if(map.taskBoards&&(!Array.isArray(map.taskBoards)||map.taskBoards.length>8||
     new Set(map.taskBoards.map(b=>b.meshName)).size!==map.taskBoards.length||
     map.taskBoards.some(b=>!b.meshName||!b.material||!Number.isInteger(b.floor)||b.floor<0||b.floor>=map.floors)))return "Invalid task board surfaces";
+  if(map.officeDisplays&&(!map.officeDisplays.material?.trim()||!Number.isInteger(map.officeDisplays.expectedCount)||map.officeDisplays.expectedCount<1||map.officeDisplays.expectedCount>32))return "Invalid office displays";
   for(const h of map.hotspots) if(!h.id||!finite(h.x,h.y,h.z,h.w,h.h,h.d,h.floor)||h.w<=0||h.h<=0||h.d<=0||h.floor<0||h.floor>=map.floors)return "Invalid interaction anchor";
   if(new Set(map.nodeGroups.map(g=>g.id)).size!==map.nodeGroups.length)return "Duplicate node addresses";
   const treadPick=map.stair?.pickTreads;

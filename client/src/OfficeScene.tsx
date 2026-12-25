@@ -62,7 +62,8 @@ import { disposeObjectTrees } from "./plugins/disposal";
 import { decodeEmbeddedTexture,disposeDecodedTexture,parseEmbeddedGltf } from "./plugins/embeddedTextures";
 import { qualityProfile, QUALITY_LABEL, readRenderQuality, saveRenderQuality, slowManualFrames, textureAnisotropy, readNativeAA, alphaCoverageAllowed, aaDisplaySampling, hasNativeMsaa, knownNoMsaa, type RenderQuality } from "./plugins/quality";
 import { MapPackIndex } from "./plugins/mapPack";
-import { relativeMotion, THIRD_PERSON, thirdPersonBasis, thirdPersonProjection, thirdPersonMovementYaw, rearTravelHold, rearFollowYaw, rearAvatarOpacity, godElevation, godFitDistance, collisionDistance, isTap, viewFov, CAMERA_ZOOM, zoomLimit, wheelZoom, scaleZoom, smoothZoom, classifyGesture } from "./engine/cameraInput";
+import {initialCameraMode, relativeMotion, THIRD_PERSON, thirdPersonBasis, thirdPersonProjection, thirdPersonMovementYaw, rearTravelHold, rearFollowYaw, rearAvatarOpacity, godElevation, godFitDistance, collisionDistance, isTap, viewFov, CAMERA_ZOOM, zoomLimit, wheelZoom, scaleZoom, smoothZoom, classifyGesture } from "./engine/cameraInput";
+import {OfficeDisplays} from "./engine/officeDisplays";
 import {TaskBoardDisplay} from "./engine/taskBoardDisplay";
 import type {TaskBoardRow} from "./engine/taskBoardData";
 import { applyMapArtDirection,applyMapFurniture,mapHudPalette } from "./engine/mapArtDirection";
@@ -623,13 +624,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
   // Camera mode: resume last time's view for this map; third-person
   // by default for the owner.
   const [viewMode, setViewMode] = useState<ViewMode>(() => {
-    if (!canControlBoss) return "god";
-    if(props.initialView)return props.initialView;
     const saved = loadSavedSceneState(mapId);
-    // FPS is the person view now (owner: 要FPS视角，不要安静正面）;
-    // pre-FPS saves that said third-person migrate to FPS once.
-    if ((saved.viewVersion ?? 0) >= 2 && saved.viewMode) return saved.viewMode;
-    return saved.viewMode === "god" ? "god" : "fps";
+    return initialCameraMode(canControlBoss,props.initialView,saved.viewMode,saved.viewVersion);
   });
   const viewModeRef = useRef(viewMode);
   viewModeRef.current = viewMode;
@@ -2317,6 +2313,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       }
 
       let taskBoards:TaskBoardDisplay|undefined;
+      let officeDisplays:OfficeDisplays|undefined;
       const mountedObjects:MountedSceneObject[]=[];
       async function mountObjects() {
         // Required map props are mounted before opening character assets;
@@ -2358,6 +2355,10 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             building.traverse(o=>{if(o instanceof THREE.Mesh)baseMeshCount++;});
             const artReport=applyMapArtDirection(building,mapPlugin.artDirection);
             const furnitureReport=applyMapFurniture(building,mapPlugin.artDirection);
+            if(mapPlugin.officeDisplays){
+              officeDisplays=new OfficeDisplays(building,mapPlugin.officeDisplays);
+              canvas.dataset.officeDisplays=JSON.stringify(officeDisplays.snapshot());
+            }
             if(mapPlugin.taskBoards?.length){
               taskBoards=new TaskBoardDisplay(building,mapPlugin.taskBoards);
               taskBoards.update(propsRef.current.taskBoardRows);
@@ -2453,7 +2454,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
               // A render-only proxy outside the addressed source tree.
               // The original GLB/mesh names, picking, transforms, collision
               // and visible floor hierarchy are never replaced.
-              staticBatches=new StaticMapBatches(scene,mapPlugin.staticBatchGroupIds.flatMap(id=>mapPack!.group(id)),new Set([...cameraBlockers,...godHidden,...(taskBoards?.meshes??[])]),mapPlugin.staticBatchCellMeters);
+              staticBatches=new StaticMapBatches(scene,mapPlugin.staticBatchGroupIds.flatMap(id=>mapPack!.group(id)),new Set([...cameraBlockers,...godHidden,...(taskBoards?.meshes??[]),...(officeDisplays?.meshes??[])]),mapPlugin.staticBatchCellMeters);
             }
             canvas.dataset.staticBatches=JSON.stringify(staticBatches?.report??{batches:0,sources:0,savedSubmissions:0});
           let meshCount=0;
@@ -2474,6 +2475,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           if(!disposed)void activateRoles();
         } catch(err) {
           if(bundleLease&&bundleLease.value.scene.parent!==scene){
+            officeDisplays?.dispose();officeDisplays=undefined;
             taskBoards?.dispose();taskBoards=undefined;
             try{dropGltf(bundleLease.value);}finally{bundleLease.release();building=null;}
           }
@@ -2601,8 +2603,11 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         }
         return [[anchor.x,anchor.z]];
       }
-      function npcMotionIgnore(a:Actor):Pt[]{
-        const p=a.root.position,ignore:Pt[]=npcDepartureIgnore(a);
+      function npcMotionIgnore(a:Actor,proposedX=a.root.position.x,proposedZ=a.root.position.z):Pt[]{
+        const p=a.root.position,departure=npcDepartureIgnore(a),anchor=a.departureAnchor;
+        // Bounds apply to the proposed step as well as its origin. A fixed
+        // seat exemption cannot carry a character beyond the departure radius.
+        const ignore:Pt[]=anchor&&Math.hypot(proposedX-anchor.x,proposedZ-anchor.z)>.95?[]:departure;
         if(a.dest&&Math.abs(p.y-a.dest.floor*FH)<.1)ignore.push([a.dest.x,a.dest.z]);
         return ignore;
       }
@@ -3274,13 +3279,12 @@ function OfficeSceneRuntime(props: RuntimeProps) {
               const s = Math.min(1, dt * 6);
               const nx = pos.x + pushX * s;
               const nz = pos.z + pushZ * s;
-              const ignore=npcMotionIgnore(a);
-              if (free(floor, nx, nz, BODY_R, ignore)) {
+              if (free(floor, nx, nz, BODY_R, npcMotionIgnore(a,nx,nz))) {
                 pos.x = nx;
                 pos.z = nz;
-              } else if (free(floor, pos.x + pushX * s, pos.z, BODY_R, ignore)) {
+              } else if (free(floor, pos.x + pushX * s, pos.z, BODY_R, npcMotionIgnore(a,pos.x+pushX*s,pos.z))) {
                 pos.x += pushX * s;
-              } else if (free(floor, pos.x, pos.z + pushZ * s, BODY_R, ignore)) {
+              } else if (free(floor, pos.x, pos.z + pushZ * s, BODY_R, npcMotionIgnore(a,pos.x,pos.z+pushZ*s))) {
                 pos.z += pushZ * s;
               }
             }
@@ -3302,10 +3306,9 @@ function OfficeSceneRuntime(props: RuntimeProps) {
               const nx = pos.x + (dx / dd) * take;
               const nz = pos.z + (dz / dd) * take;
               const expectedY=pos.y+dy*(take/dd);
-              const ignore=npcMotionIgnore(a);
               const tryStep=(x:number,z:number)=>{
                 if(Math.hypot(x-pos.x,z-pos.z)<1e-6)return false;
-                const y=groundFor(x,z,pos,ignore);
+                const y=groundFor(x,z,pos,npcMotionIgnore(a,x,z));
                 if(y===null||Math.abs(y-expectedY)>.29)return false;
                 pos.set(x,y,z);return true;
               };
@@ -3370,6 +3373,9 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           a.hold-=idleElapsed;
           if (a.hold <= 0 && !inGrace) nextWander(a);
         }
+        // Release the departure exemption in the tick that exits its
+        // seat radius or floor, not on a later collision query.
+        if(a.departureAnchor)npcDepartureIgnore(a);
         // Constrain immediately within every motion tick, not only on
         // the next render: traffic separation sees the physical heading.
         const st=mapPlugin.stair;
@@ -4931,6 +4937,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           canvas.dataset.taskBoards=JSON.stringify(taskBoards.snapshot());
         const simEnd=sampleCpu?performance.now():0;
         applyCamera(dt);
+        if(officeDisplays?.update(cam,ms,reduced||flagsRef.current.paused||propsRef.current.worldHold||!propsRef.current.worldActive))
+          canvas.dataset.officeDisplays=JSON.stringify(officeDisplays.snapshot());
         // Resize the drawing buffer BEFORE drawing the same frame. A post-
         // render setPixelRatio clears it, which previously exposed blank frames.
         changeQuality();syncHD();
@@ -5056,6 +5064,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         for(const object of mountedObjects.splice(0))object.unmount();
         staticBatches?.dispose();
         rearFade.clear();
+        officeDisplays?.dispose();
         taskBoards?.dispose();
         disposeObjectTrees(templateGltf?[scene,templateGltf.scene]:[scene]);
         envTarget?.dispose();

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import * as THREE from "three";
 import {RearAvatarFade} from "../client/src/engine/rearAvatarFade";
-import {relativeMotion,THIRD_PERSON,thirdPersonBasis,thirdPersonProjection,thirdPersonMovementYaw,rearTravelHold,rearFollowYaw,rearAvatarOpacity,godElevation,godFitDistance,collisionDistance,isTap,viewFov,stairCameraYaw,CAMERA_ZOOM,zoomLimit,wheelZoom,scaleZoom,smoothZoom,classifyGesture} from "../client/src/engine/cameraInput";
+import {initialCameraMode,relativeMotion,THIRD_PERSON,thirdPersonBasis,thirdPersonProjection,thirdPersonMovementYaw,rearTravelHold,rearFollowYaw,rearAvatarOpacity,godElevation,godFitDistance,collisionDistance,isTap,viewFov,stairCameraYaw,CAMERA_ZOOM,zoomLimit,wheelZoom,scaleZoom,smoothZoom,classifyGesture} from "../client/src/engine/cameraInput";
 test("WASD is relative to displayed heading, diagonals normalized",()=>{
   assert.deepEqual(relativeMotion(0,0,1),{x:0,z:1});
   assert.deepEqual(relativeMotion(0,1,0),{x:-1,z:0});
@@ -176,4 +176,14 @@ test("consecutive destination clicks keep a short camera hold through brief gaps
  hold=rearTravelHold(hold,false,.06);assert.ok(hold>.13);
  hold=rearTravelHold(hold,true,.03);assert.equal(hold,.20);
  hold=rearTravelHold(hold,false,.20);assert.equal(hold,0);
+});
+
+test("new owner defaults to rear third-person and valid prior views survive reopen",()=>{
+  for(const mode of [undefined,null,"bad",{}])assert.equal(initialCameraMode(true,undefined,mode,undefined),"boss");
+  assert.equal(initialCameraMode(true,undefined,"fps",1),"boss");
+  assert.equal(initialCameraMode(true,undefined,"god",1),"god");
+  for(const mode of ["boss","fps","god"])assert.equal(initialCameraMode(true,undefined,mode,3),mode);
+  assert.equal(initialCameraMode(true,undefined,"bad",3),"boss");
+  assert.equal(initialCameraMode(true,"fps","god",3),"fps");
+  assert.equal(initialCameraMode(false,"fps","boss",3),"god");
 });

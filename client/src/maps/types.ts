@@ -1,3 +1,4 @@
+import type {OfficeDisplayProfile} from "../engine/officeDisplays";
 import type {TaskBoardSurface} from "../engine/taskBoardData";
 import type { MapArtDirection } from "../engine/mapArtDirection";
 // ---------------------------------------------------------------------------
@@ -165,6 +166,7 @@ export interface OfficeMapPlugin {
   nodeGroups: readonly NodeAddressGroup[];
   /** Optional existing GLB screen surfaces; maps without them stay unchanged. */
   taskBoards?:readonly TaskBoardSurface[];
+  officeDisplays?:OfficeDisplayProfile;
   /** Required, static room groups eligible for render-only instance batches. */
   staticBatchGroupIds?:readonly string[];
   /** Optional meter-sized spatial cells within a static outdoor group. */

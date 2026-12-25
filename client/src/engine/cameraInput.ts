@@ -1,3 +1,13 @@
+/** Initial owner view is rear third-person; only valid explicit current
+ * preferences (or a retained God view from an old save) override it.
+ * Read-only visitors retain the existing God-view boundary. */
+export function initialCameraMode(canControl:boolean,transition:unknown,savedMode:unknown,savedVersion:unknown):"fps"|"boss"|"god"{
+  if(!canControl)return "god";
+  const valid=(mode:unknown):mode is "fps"|"boss"|"god"=>mode==="fps"||mode==="boss"||mode==="god";
+  if(valid(transition))return transition;
+  if(typeof savedVersion==="number"&&Number.isFinite(savedVersion)&&savedVersion>=2&&valid(savedMode))return savedMode;
+  return savedMode==="god"?"god":"boss";
+}
 /** Camera-relative motion using the displayed heading, not a future target. */
 export function relativeMotion(yaw:number,right:number,forward:number) {
   const d=Math.max(1,Math.hypot(right,forward));
