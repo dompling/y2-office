@@ -6,5 +6,7 @@
 // define, asset naming, tailwind plugin).
 
 import { buildClient } from "@hatch/space-sdk/build";
+import { generateBuildIdentity } from "../scripts/generate-build-identity.mjs";
 
+generateBuildIdentity();
 await buildClient();

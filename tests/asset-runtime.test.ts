@@ -2,8 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { gzipSync } from "node:zlib";
 import { createHash } from "node:crypto";
-import { AssetSession, assetCacheStats, clearAssetCache, sameOriginUrl, type AssetStatus } from "../client/src/plugins/assetRuntime.ts";
-import { compiledAsset, PluginRegistry, glbResource, type AssetPlugin } from "../client/src/plugins/types.ts";
+import { AssetSession, assetCacheStats, clearAssetCache, sameOriginUrl, compiledAssetUrls, type AssetStatus } from "../client/src/plugins/assetRuntime.ts";
+import { compiledAsset, PluginRegistry, glbResource, textureResource, type AssetPlugin } from "../client/src/plugins/types.ts";
 import { mapCompatibility } from "../client/src/maps/compatibility.ts";
 import type { OfficeMapPlugin } from "../client/src/maps/types.ts";
 
@@ -230,4 +230,84 @@ test("compiled fallback rejects a stale but structurally valid GLB and reaches c
   lease.release();assert.equal(parsed,1);
   assert.deepEqual(seen,["https://gateway.local/build/assets/rig.glb.gz","https://preview.local/assets/rig.glb.gz"]);
  }finally{s.close();if(old)Object.defineProperty(globalThis,"document",old);else delete (globalThis as {document?:unknown}).document;clearAssetCache();}
+});
+
+
+test("compiled address planning uses actual deploy mount, entry directory and blob origin without query leakage",()=>{
+ const urls=compiledAssetUrls("./assets/rig-x.glb.gz",{
+   pageHref:"about:srcdoc",baseHref:"about:srcdoc",moduleHref:"blob:https://office.example/opaque-id",
+   effectiveOrigin:"https://office.example",entryHref:"https://static.example/spaces/v2/abc/assets/app-1.js?private=secret",
+   assetBaseHref:"https://gateway.example/site/abc/assets/?ticket=private",secureContext:true});
+ assert.deepEqual(urls,[
+  "https://gateway.example/site/abc/assets/rig-x.glb.gz",
+  "https://static.example/spaces/v2/abc/assets/rig-x.glb.gz",
+  "https://office.example/assets/rig-x.glb.gz",
+  "https://static.example/assets/rig-x.glb.gz",
+  "https://gateway.example/assets/rig-x.glb.gz"]);
+ assert.ok(urls.every(x=>!x.includes("private")&&!x.includes("secret")));
+ assert.deepEqual(compiledAssetUrls("assets/rig-x.glb.gz",{pageHref:"https://office.example/space/abc",baseHref:"https://office.example/space/abc"}),[
+  "https://office.example/space/assets/rig-x.glb.gz","https://office.example/space/abc/assets/rig-x.glb.gz","https://office.example/assets/rig-x.glb.gz"]);
+ assert.deepEqual(compiledAssetUrls("./assets/rig-x.glb.gz",{pageHref:"about:srcdoc",moduleHref:"https://office.example/space/abc/app.js"}),[
+  "https://office.example/space/abc/assets/rig-x.glb.gz","https://office.example/assets/rig-x.glb.gz"]);
+ assert.deepEqual(compiledAssetUrls("./assets/rig-x.glb.gz",{pageHref:"blob:https://office.example/blob-id"}),["https://office.example/assets/rig-x.glb.gz"]);
+ assert.deepEqual(compiledAssetUrls("./assets/rig-x.glb.gz",{pageHref:"about:srcdoc",effectiveOrigin:"https://office.example"}),["https://office.example/assets/rig-x.glb.gz"]);
+});
+test("compiled candidates reject loopback, mixed content, bogus authorities and opaque contexts",()=>{
+ for(const s of ["http://localhost:80/","http://dev.localhost/","http://127.1/","http://127.0.0.2/","http://0.0.0.0/","http://[::1]/","http://[::ffff:127.0.0.1]/","file:///tmp/artifact/","about:srcdoc","blob:null/xyz","https://user:secret@unknown.example/","https://unknown.example/a%2fb/"]){
+  assert.deepEqual(compiledAssetUrls("./assets/x",{pageHref:s,baseHref:s,moduleHref:s,effectiveOrigin:s,entryHref:s,assetBaseHref:s}),[],s);
+ }
+ assert.deepEqual(compiledAssetUrls("./assets/x",{pageHref:"https://office.example/mount/",baseHref:"http://cdn.example/mount/",entryHref:"http://cdn.example/assets/app.js"}),[
+  "https://office.example/mount/assets/x","https://office.example/assets/x"]);
+ for(const raw of ["https://evil.example/assets/x","//evil.example/assets/x","./assets/../x","./assets/x?auth=secret","/assets/x","file:///assets/x","./assets/%2e%2e","./assets/x/y"]){
+  assert.deepEqual(compiledAssetUrls(raw,{baseHref:"https://office.example/"}),[],raw);
+ }
+ assert.deepEqual(compiledAssetUrls("./assets/x",{pageHref:"http://192.168.50.12:8080/preview/",baseHref:"http://192.168.50.12:8080/preview/"}),[
+  "http://192.168.50.12:8080/preview/assets/x","http://192.168.50.12:8080/assets/x"]);
+});
+test("opaque browser runtime uses only observed app entry or explicit host assets base and leaves data packs locked",async()=>{
+ const keys=["document","location","origin","isSecureContext"] as const;
+ const old=keys.map(k=>[k,Object.getOwnPropertyDescriptor(globalThis,k)] as const);
+ clearAssetCache();const s=new AssetSession(1),seen:string[]=[];
+ const set=(key:typeof keys[number],value:unknown)=>Object.defineProperty(globalThis,key,{configurable:true,value});
+ const asset=glbResource("opaque-entry","./assets/x.glb.gz",10000,10000);
+ const entry={type:"module",src:"https://office.example/actual/assets/index-xyz.js?session=private",hasAttribute:(key:string)=>key==="data-y2-entry"};
+ const data=JSON.parse(JSON.stringify(asset));
+ try{
+  set("location",new URL("about:srcdoc"));set("origin","null");set("isSecureContext",true);
+  set("document",{baseURI:"about:srcdoc",querySelectorAll:()=>[entry],querySelector:()=>null,referrer:"https://outside.example/session?secret=y"});
+  mock(async(url,init)=>{seen.push(url);assert.equal(init?.mode,"cors");assert.equal(init?.credentials,"same-origin");return new Response(bytes,{headers:{"content-type":"model/gltf-binary"}});});
+  await assert.rejects(s.acquire(data,parse,{attempts:1}),/current origin/);
+  const first=await s.acquire(asset,parse,{attempts:1});first.release();
+  assert.deepEqual(seen,["https://office.example/actual/assets/x.glb.gz"]);
+  // Host base comes from an explicit trusted HTML meta tag; ordinary
+  // referrer and a JSON resource cannot confer the same authority.
+  set("document",{baseURI:"about:srcdoc",querySelectorAll:()=>[],querySelector:(selector:string)=>selector.includes("y2-compiled-assets-base")?{content:"https://gateway.example/real/mount/assets/"}:null});
+  const second=await s.acquire(asset,parse,{attempts:1});second.release();
+  assert.deepEqual(seen,["https://office.example/actual/assets/x.glb.gz","https://gateway.example/real/mount/assets/x.glb.gz"]);
+  assert.equal(assetCacheStats().leases,0);
+  set("document",{baseURI:"about:srcdoc",querySelectorAll:()=>[],querySelector:()=>null,referrer:"https://outside.example/?secret=y"});
+  await assert.rejects(s.acquire(asset,parse,{attempts:1}),(e:Error)=>/no usable HTTP\(S\) address/.test(e.message)&&e.message.includes("page=about:")&&!e.message.includes("outside")&&!e.message.includes("secret"));
+  assert.equal(seen.length,2);
+ }finally{s.close();for(const [key,descriptor] of old){if(descriptor)Object.defineProperty(globalThis,key,descriptor);else Reflect.deleteProperty(globalThis,key);}clearAssetCache();}
+});
+test("compiled fetch requires full HTTP200, rejects wrong MIME/unsafe final URLs and preserves binary magic checks",async()=>{
+ const s=new AssetSession(1);let parsed=0;const read=async(b:ArrayBuffer)=>{parsed++;return b.byteLength;};
+ const make=(id:string)=>glbResource(id,"./assets/"+id+".glb.gz",10000,10000);
+ try{
+  mock(async()=>new Response(bytes,{status:206,headers:{"content-type":"model/gltf-binary"}}));
+  await assert.rejects(s.acquire(make("partial"),read,{attempts:1}),/HTTP 206/);
+  mock(async()=>new Response(bytes,{headers:{"content-type":"text/html; charset=utf-8"}}));
+  await assert.rejects(s.acquire(make("wrong-mime"),read,{attempts:1}),/unexpected resource MIME text\/html/);
+  mock(async()=>{const r=new Response(bytes,{headers:{"content-type":"application/octet-stream"}});Object.defineProperty(r,"url",{value:"http://127.0.0.1/assets/x.glb.gz"});return r;});
+  await assert.rejects(s.acquire(make("bad-final"),read,{attempts:1}),/response has no usable HTTP/);
+  mock(async()=>new Response(new TextEncoder().encode("<html>not a GLB</html>"),{headers:{"content-type":"application/octet-stream"}}));
+  await assert.rejects(s.acquire(make("fake-binary"),read,{attempts:1}),/Expected complete GLB/);
+  assert.equal(parsed,0);
+  mock(async()=>new Response(gzipSync(bytes),{headers:{"content-type":"application/gzip"}}));
+  const ok=await s.acquire(make("valid-gzip"),read,{attempts:1});assert.equal(ok.value,bytes.length);ok.release();
+  const jpeg=new Uint8Array([0xff,0xd8,0xff,0xd9]);
+  mock(async()=>new Response(jpeg,{headers:{"content-type":"image/jpeg"}}));
+  const tex=await s.acquire(textureResource("valid-jpeg","./assets/photo.jpg"),read,{attempts:1});assert.equal(tex.value,4);tex.release();
+  assert.equal(parsed,2);
+ }finally{s.close();clearAssetCache();}
 });

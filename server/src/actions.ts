@@ -2,10 +2,10 @@ import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk"
 import { and, asc, desc, eq } from "drizzle-orm";
 import * as schema from "./schema";
 
-// Both builds share the legacy tag and inline the deterministic source ID.
+// Both builds share the legacy tag and prepared deterministic source ID.
+// SDK actionFields may load this module during client compilation.
 import { OFFICE_BUILD_TAG } from "./buildTag";
-import { officeBuildId } from "./buildIdentity.macro" with { type: "macro" };
-const OFFICE_BUILD_ID = officeBuildId();
+import { OFFICE_BUILD_ID } from "./buildIdentity.generated";
 
 const memberStatus = z.enum(["idle", "busy", "meeting", "slacking", "offline"]);
 // Workflow: 新任务先开会讨论（discussing），员工按岗位提意见，得出结论

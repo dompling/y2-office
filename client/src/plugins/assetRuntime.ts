@@ -86,28 +86,142 @@ export function sameOriginUrl(raw: string, pageHref=globalThis.location.href,
   resolved.hash="";
   return resolved;
 }
-/** Bundler-emitted asset path, e.g. "./assets/y2-office.glb-an3f1978.gz". */
-const COMPILED_ASSET=/^\.\/assets\/[A-Za-z0-9][A-Za-z0-9._-]*$/;
+/** Only the flat filenames emitted by the bundled application.
+ * Root-relative and arbitrary absolute content URLs retain the
+ * existing same-origin behavior. */
+const COMPILED_ASSET=/^(?:\.\/)?assets\/([A-Za-z0-9][A-Za-z0-9._-]*)$/;
 
-/** Fetch targets for one resource, best first. A compiled asset is
- * tried (1) relative, exactly as the browser resolved the bundle
- * script/style/img URLs against the document base; (2) against the
- * page URL, for shells whose base points at an asset gateway that
- * needs the page origin's cookies; (3) beside the bundle script
- * itself (import.meta.url lives in the same assets/ folder), for
- * srcdoc-style documents with no usable base. Non-compiled resources
- * were already validated to one absolute URL. */
+export type CompiledAddressContext={
+  pageHref?:string;
+  baseHref?:string;
+  moduleHref?:string;
+  effectiveOrigin?:string;
+  secureContext?:boolean;
+  /** Browser-observed app entry script, not a query parameter or referrer. */
+  entryHref?:string;
+  /** Optional absolute HTTP(S) directory of emitted assets, supplied by
+   * trusted host HTML, not a downloadable manifest. */
+  assetBaseHref?:string;
+};
+
+function safeHttpAddress(value:string|undefined,secure=false):URL|null{
+  if(!value||/[\\\x00-\x20\x7f]/.test(value))return null;
+  try{
+    const u=new URL(value);
+    if(!/^https?:$/.test(u.protocol)||secure&&u.protocol!=="https:"||u.username||u.password)return null;
+    const host=u.hostname.toLowerCase().replace(/\.$/,"");
+    // URL normalizes alternate IPv4 spellings (e.g. 127.1). A phone
+    // cannot reach the build machine through its own loopback address.
+    if(host==="localhost"||host.endsWith(".localhost")||host==="0.0.0.0"||
+      /^127\./.test(host)||/^\[(?:::|::1|::ffff:(?:7f[0-9a-f]{2}:[0-9a-f]{1,4}|0:0))\]$/.test(host))return null;
+    if(/%(?:0[0-9a-f]|1[0-9a-f]|7f|2f|5c)/i.test(u.pathname))return null;
+    u.hash="";
+    return u;
+  }catch{return null;}
+}
+function observedOrigin(href:string|undefined):string|undefined{
+  try{
+    if(!href||/[\\\x00-\x20\x7f]/.test(href))return;
+    const u=new URL(href);
+    // A blob URL retains its creator's actual origin, but cannot
+    // itself be a base for resolving relative assets.
+    const source=u.protocol==="blob:"?href.slice(5):href;
+    if(!safeHttpAddress(source))return;
+    return safeHttpAddress(u.origin)?.origin;
+  }catch{return undefined;}
+}
+function directory(u:URL):URL{
+  const result=new URL(u.href);result.search="";result.hash="";
+  if(!result.pathname.endsWith("/"))result.pathname+="/";
+  return result;
+}
+/** Pure address planning for trusted compiled imports. Candidates are
+ * frozen before queue/cache acquisition. Only HTTP(S) origins observed
+ * on this document, its application scripts or explicit host HTML
+ * can extend the search. An opaque shell without such a source fails
+ * closed. The actual fetch must still validate response bytes. */
+export function compiledAssetUrls(raw:string,ctx:CompiledAddressContext):string[]{
+  const match=COMPILED_ASSET.exec(raw);
+  if(!match)return [];
+  const file=match[1]!,relative="./assets/"+file;
+  const origin=observedOrigin(ctx.effectiveOrigin);
+  const secure=ctx.secureContext===true||
+    observedOrigin(ctx.pageHref)?.startsWith("https:")===true||origin?.startsWith("https:")===true||
+    observedOrigin(ctx.moduleHref)?.startsWith("https:")===true;
+  const out:string[]=[],origins:string[]=[];
+  const push=(u:URL|null)=>{
+    if(!u)return;
+    const safe=safeHttpAddress(u.href,secure);
+    if(safe&&!out.includes(safe.href))out.push(safe.href);
+  };
+  const from=(target:string,base:URL|null)=>{
+    if(base)try{push(new URL(target,base));}catch{/* unsupported base */}
+  };
+  const originFrom=(href:string|undefined)=>{
+    const value=observedOrigin(href);
+    if(value&&safeHttpAddress(value,secure)&&!origins.includes(value))origins.push(value);
+  };
+  const base=safeHttpAddress(ctx.baseHref,secure),page=safeHttpAddress(ctx.pageHref,secure);
+  // Relative-first, just as the browser loads its app entry.
+  from(relative,base);
+  // Explicit host contract for opaque srcdoc/blob-based webviews.
+  const declared=safeHttpAddress(ctx.assetBaseHref,secure);
+  if(declared)from(file,directory(declared));
+  from(relative,page);
+  // The actual fetched module may itself be in the emitted assets/
+  // directory. Otherwise resolve relative to its deployment root.
+  const scriptBase=(href:string|undefined)=>{
+    const u=safeHttpAddress(href,secure);
+    if(!u)return;
+    const folder=new URL("./",u);
+    from(folder.pathname.endsWith("/assets/")?file:relative,folder);
+  };
+  scriptBase(ctx.moduleHref);
+  scriptBase(ctx.entryHref);
+  // Some hosts mount their web app at a route without a trailing slash.
+  // Try the entire observed route as a directory after normal resolution.
+  for(const u of [base,page]){
+    if(u&&!u.pathname.endsWith("/")&&!u.pathname.split("/").pop()?.includes("."))from(relative,directory(u));
+  }
+  for(const href of [ctx.pageHref,ctx.effectiveOrigin,ctx.baseHref,ctx.moduleHref,ctx.entryHref,ctx.assetBaseHref])originFrom(href);
+  for(const o of origins)from(relative,safeHttpAddress(o+"/",secure));
+  return out;
+}
+
+function actualCompiledContext():CompiledAddressContext{
+  const doc=typeof document==="undefined"?undefined:document;
+  const loc=globalThis.location;
+  const pageHref=loc?.href,baseHref=doc?.baseURI;
+  let entryHref:string|undefined,assetBaseHref:string|undefined;
+  // Never authorize network access from arbitrary referrers, parent
+  // pages, query parameters, analytics scripts or downloaded manifests.
+  // A marked entry is authored in index.html. An SDK that removes the
+  // marker may still expose one primary module with an emitted filename.
+  if(doc&&typeof doc.querySelectorAll==="function"){
+    const scripts=Array.from(doc.querySelectorAll<HTMLScriptElement>("script[src]"));
+    const marked=scripts.filter(el=>el.hasAttribute("data-y2-entry"));
+    const modules=scripts.filter(el=>el.type==="module"&&
+      /(?:\/assets\/[^/]+|\/(?:index|main|app)(?:[-.][A-Za-z0-9_-]+)?)\.m?js(?:[?#]|$)/i.test(el.src));
+    entryHref=marked.length===1?marked[0]?.src:marked.length===0&&modules.length===1?modules[0]?.src:undefined;
+    assetBaseHref=doc.querySelector<HTMLMetaElement>('meta[name="y2-compiled-assets-base"]')?.content||undefined;
+  }
+  return {pageHref,baseHref,moduleHref:import.meta.url,effectiveOrigin:globalThis.origin??loc?.origin,
+    secureContext:globalThis.isSecureContext,entryHref,assetBaseHref};
+}
+function addressLabel(value:string|undefined):string{
+  if(!value)return "missing";
+  try{const u=new URL(value);return /^https?:$/.test(u.protocol)?u.origin:u.protocol;}catch{return "invalid";}
+}
 function candidateUrls(r:AssetResource):string[]{
-  const pageHref=globalThis.location.href;
-  const baseHref=typeof document!=="undefined"?document.baseURI:pageHref;
-  const out:string[]=[];
-  const push=(u:URL)=>{if(/^https?:$/.test(u.protocol)&&!u.username&&!u.password&&!out.includes(u.href))out.push(u.href);};
-  // Snapshot the browser-equivalent relative target before entering the queue.
-  // A moving <base> cannot redirect an already authorized acquisition/retry.
-  try{push(sameOriginUrl(r.url,pageHref,baseHref,{allowBaseOrigin:true}));}catch{/* non-HTTP base */}
-  try{push(sameOriginUrl(r.url,pageHref,pageHref));}catch{/* non-HTTP page */}
-  try{push(new URL(r.url.slice("./assets/".length),import.meta.url));}catch{/* no script URL */}
-  if(!out.length)throw new Error("Compiled asset has no usable HTTP(S) address");
+  const ctx=actualCompiledContext(),out=compiledAssetUrls(r.url,ctx);
+  if(!out.length){
+    // No paths, credentials, query tokens or fragments in a user-visible
+    // error. The host must expose a real base/origin/script address.
+    const hints=[["page",ctx.pageHref],["base",ctx.baseHref],["module",ctx.moduleHref],
+      ["entry",ctx.entryHref],["origin",ctx.effectiveOrigin],["host assets base",ctx.assetBaseHref]]
+      .map(([k,v])=>k+"="+addressLabel(v)).join(", ");
+    throw new Error("Compiled asset has no usable HTTP(S) address ("+hints+"; supply the hosted assets directory)");
+  }
   return out;
 }
 
@@ -343,7 +457,19 @@ export class AssetSession {
                 throw new Error("Asset redirects and opaque responses are not permitted");
               if(!compiled&&response.url&&new URL(response.url).origin!==targetOrigin)
                 throw new Error("Asset URL must remain on the current origin");
-              if (!response.ok) throw new Error("HTTP " + response.status);
+              if (!response.ok||compiled&&response.status!==200) throw new Error("HTTP " + response.status);
+              if(compiled&&response.url&&!safeHttpAddress(response.url,new URL(target).protocol==="https:"))
+                throw new Error("Compiled asset response has no usable HTTP(S) address");
+              // A successful status can still be a gateway sign-in
+              // page. Generic binary remains valid with the existing
+              // magic/byte budget/hash validation. Never feed an
+              // explicitly incompatible media type into the decoder.
+              if(compiled){
+                const mime=response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
+                const generic=mime==="application/octet-stream"||mime==="binary/octet-stream";
+                const valid=r.kind==="glb"?mime==="model/gltf-binary"||mime==="application/gzip"||mime==="application/x-gzip":mime==="image/jpeg"||mime==="image/jpg";
+                if(mime&&!generic&&!valid)throw new Error((r.kind==="glb"?"Expected complete GLB":"Expected JPEG texture")+"; unexpected resource MIME "+mime);
+              }
               total = Number(response.headers.get("content-length")) || 0;
               if (total > Math.max(r.maxTransferBytes,r.maxDecodedBytes)) throw new Error("Declared transfer exceeds asset budget");
               if (!response.body) throw new Error("Asset response has no readable body");

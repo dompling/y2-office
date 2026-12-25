@@ -21,10 +21,9 @@ import { BOSS_AVATAR, avatarForMember } from "./avatars";
 const FIELDS = actionFields<typeof Actions>();
 
 // Protocol freshness remains monotonic for older cached clients; the
-// deterministic content ID is automatically inlined by both Bun builds.
+// deterministic content ID was prepared before either bundle is built.
 import { OFFICE_BUILD_TAG } from "../../server/src/buildTag";
-import { officeBuildId } from "../../server/src/buildIdentity.macro" with { type: "macro" };
-const OFFICE_BUILD_ID = officeBuildId();
+import { OFFICE_BUILD_ID } from "../../server/src/buildIdentity.generated";
 
 // Fetch the current office past the browser cache. A plain
 // location.reload() in the webview happily re-serves the cached
