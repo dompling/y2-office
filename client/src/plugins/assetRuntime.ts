@@ -49,25 +49,64 @@ export function clearAssetCache() { cache.clear(); cacheBytes = 0; }
 /** Resolve as a browser resource URL, but accept only unambiguous same-
  * origin HTTP(S). document.baseURI is the normal browser base (including
  * a same-origin Muse subpath); a different-origin base must fail closed
- * for relative resources. A URL is resolved exactly once per acquisition. */
+ * for relative resources. A URL is resolved exactly once per acquisition.
+ *
+ * allowBaseOrigin is for compiled-in bundle assets only ("./assets/…"
+ * from the bundler): the Muse shell may serve the page itself from a
+ * different origin — or a non-HTTP document (srcdoc/custom scheme) —
+ * while document.baseURI points at the gateway that actually serves
+ * the bundle and its assets, which is where the browser resolves the
+ * script, styles and images from. A relative compiled asset resolving
+ * to that base origin is the same trust as the bundle itself, so it is
+ * accepted; absolute URLs (data-driven content packs) still must match
+ * the page origin exactly. On the owner's phone the strict check
+ * rejected every asset pre-fetch (building and Mint rig alike) while
+ * the audit's same-origin page passed, so the office never loaded. */
 export function sameOriginUrl(raw: string, pageHref=globalThis.location.href,
-  baseHref=typeof document!=="undefined"?document.baseURI:pageHref): URL {
+  baseHref=typeof document!=="undefined"?document.baseURI:pageHref,
+  options:{allowBaseOrigin?:boolean}={}): URL {
   const denied=()=>new Error("Asset URL must remain on the current origin");
   // Reject authority ambiguities and parser-discarded whitespace/control
   // characters instead of silently allowing them to be normalized.
   if(typeof raw!=="string"||!raw||/[\\\\\x00-\x20\x7f]/.test(raw)||raw.startsWith("//")||
       /%(?![0-9a-f]{2})/i.test(raw)||
       (/^[a-z][a-z0-9+.-]*:/i.test(raw)&&!/^https?:\/\/[^/]/i.test(raw)))throw denied();
-  let page:URL,resolved:URL;
-  try{page=new URL(pageHref);resolved=new URL(raw,baseHref);}catch{throw denied();}
-  if(!/^https?:$/.test(page.protocol)||!/^https?:$/.test(resolved.protocol)||
-      resolved.origin!==page.origin||resolved.username||resolved.password||
+  let page:URL,base:URL,resolved:URL;
+  try{page=new URL(pageHref);base=new URL(baseHref);resolved=new URL(raw,baseHref);}catch{throw denied();}
+  const relative=!/^[a-z][a-z0-9+.-]*:/i.test(raw);
+  const pageOk=/^https?:$/.test(page.protocol)&&resolved.origin===page.origin;
+  const baseOk=options.allowBaseOrigin===true&&relative&&
+    /^https?:$/.test(base.protocol)&&resolved.origin===base.origin;
+  if(!/^https?:$/.test(resolved.protocol)||(!pageOk&&!baseOk)||
+      resolved.username||resolved.password||
       /%(?:0[0-9a-f]|1[0-9a-f]|7f|2f|5c)/i.test(resolved.pathname))throw denied();
   // Fragments are never part of a network fetch. Canonicalize cache/lease
   // identity to the actual request target; keep query bytes intact.
   resolved.hash="";
   return resolved;
 }
+/** Bundler-emitted asset path, e.g. "./assets/y2-office.glb-an3f1978.gz". */
+const COMPILED_ASSET=/^\.\/assets\/[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+/** Fetch targets for one resource, best first. A compiled asset is
+ * tried (1) relative, exactly as the browser resolved the bundle
+ * script/style/img URLs against the document base; (2) against the
+ * page URL, for shells whose base points at an asset gateway that
+ * needs the page origin's cookies; (3) beside the bundle script
+ * itself (import.meta.url lives in the same assets/ folder), for
+ * srcdoc-style documents with no usable base. Non-compiled resources
+ * were already validated to one absolute URL. */
+function candidateUrls(r:AssetResource,attempt:number):string[]{
+  const retry=attempt>1?"asset-retry="+attempt+"-"+Date.now():null;
+  const withRetry=(u:string)=>retry?u+(u.includes("?")?"&":"?")+retry:u;
+  if(!COMPILED_ASSET.test(r.url))return [withRetry(r.url)];
+  const out=[withRetry(r.url)];
+  const push=(u:URL|null)=>{if(u&&/^https?:$/.test(u.protocol)){const s=withRetry(u.href);if(!out.includes(s))out.push(s);}};
+  try{push(new URL(r.url,globalThis.location.href));}catch{/* non-HTTP page */}
+  try{push(new URL(r.url.slice("./assets/".length),import.meta.url));}catch{/* no script URL */}
+  return out;
+}
+
 async function collect(stream: ReadableStream<Uint8Array>, limit: number, signal: AbortSignal,
   onChunk: (loaded: number) => void): Promise<Uint8Array> {
   const reader = stream.getReader();
@@ -204,7 +243,19 @@ export class AssetSession {
   private resolveResource(resource:AssetResource):AssetResource {
     try{
       if(resource.sha256!==undefined&&(typeof resource.sha256!=="string"||!/^[0-9a-f]{64}$/.test(resource.sha256)))throw new Error("Invalid asset SHA-256 pin");
-      return {...resource,url:sameOriginUrl(resource.url).href};
+      // Compiled bundle assets ("./assets/<hashed file>", the exact
+      // shape the bundler emits) are fetched the way the browser
+      // fetched the bundle script itself: relative to the document
+      // base, with page-origin and bundle-script fallbacks (see
+      // candidateUrls). Manually origin-checking them kept rejecting
+      // every asset in the phone shell — page origin, document base
+      // and asset gateway are three different things there, and the
+      // check guessed wrong twice while the audit's same-origin page
+      // passed. The fixed path shape plus byte validation (GLB/JPEG
+      // magic, budgets, SHA pin when present) is the guard here.
+      // Everything else (content packs, absolute URLs) stays strict.
+      if(COMPILED_ASSET.test(resource.url))return resource;
+      return {...resource,url:sameOriginUrl(resource.url,undefined,undefined,{allowBaseOrigin:true}).href};
     }
     catch(err){
       const message=err instanceof Error?err.message:String(err);
@@ -257,37 +308,72 @@ export class AssetSession {
           cache.delete(key); cache.set(key, bytes);
           loaded = total = bytes.byteLength;
         } else {
-          // r.url was validated before lookup/queue; never re-resolve a
-          // relative URL against a mutable document base during retry.
-          const url = new URL(r.url);
-          if (attempt > 1) url.searchParams.set("asset-retry", String(attempt) + "-" + Date.now());
-          bump();
+          const compiled=COMPILED_ASSET.test(r.url);
+          const candidates=candidateUrls(r,attempt);
           deadline = setTimeout(abort, 60_000);
           this.emit({id:r.id, phase:"fetching", attempt, loaded, total});
-          const response = await fetch(url.href, { signal: controller.signal, mode:"same-origin",credentials: "same-origin",
-            cache: attempt === 1 ? "default" : "reload", redirect: "error" });
-          if(response.redirected||response.type==="opaque"||response.type==="opaqueredirect")
-            throw new Error("Asset redirects and opaque responses are not permitted");
-          if(response.url)sameOriginUrl(response.url);
-          if (!response.ok) throw new Error("HTTP " + response.status);
-          total = Number(response.headers.get("content-length")) || 0;
-          if (total > Math.max(r.maxTransferBytes,r.maxDecodedBytes)) throw new Error("Declared transfer exceeds asset budget");
-          if (!response.body) throw new Error("Asset response has no readable body");
-          const raw = await collect(response.body, Math.max(r.maxTransferBytes,r.maxDecodedBytes), controller.signal, n => {
-            loaded = n; bump();
-            this.emit({id:r.id, phase:"fetching", attempt, loaded, total});
-          });
-          this.emit({id:r.id, phase:"decoding", attempt, loaded, total});
-          let decoded = raw;
-          if (r.kind === "glb" && raw[0] === 0x1f && raw[1] === 0x8b) {
-            if(raw.byteLength > r.maxTransferBytes) throw new Error("Compressed asset exceeds transfer budget");
-            if (typeof DecompressionStream === "undefined")
-              throw new Error("This browser does not support gzip streaming; use a current browser");
-            const stream = new Blob([raw as BlobPart]).stream().pipeThrough(new DecompressionStream("gzip"));
-            decoded = await collect(stream, r.maxDecodedBytes, controller.signal, () => bump());
+          let decoded:Uint8Array|undefined;
+          let lastCandidateError:unknown;
+          for(const target of candidates){
+            if(this.closed||this.abort.signal.aborted)throw abortError();
+            // Per-candidate stall timer: one dead address must not
+            // poison the remaining fallbacks in this attempt.
+            const fetchController=new AbortController();
+            const linkAbort=()=>fetchController.abort();
+            this.abort.signal.addEventListener("abort",linkAbort,{once:true});
+            controller.signal.addEventListener("abort",linkAbort,{once:true});
+            let stall:ReturnType<typeof setTimeout>|undefined;
+            const bumpStall=()=>{if(stall!==undefined)clearTimeout(stall);stall=setTimeout(linkAbort,15_000);};
+            try{
+              bumpStall();loaded=0;total=0;
+              // Compiled assets fetch like the bundle itself: plain
+              // CORS, same-origin credentials, redirects followed
+              // (the gateway may hand out a signed asset URL, as it
+              // does for images). Byte validation below is the guard.
+              // Non-compiled resources keep the strict same-origin,
+              // no-redirect policy they were validated under.
+              let pageOrigin="";try{pageOrigin=new URL(globalThis.location.href).origin;}catch{/* non-HTTP page */}
+              let targetOrigin="";try{targetOrigin=new URL(target).origin;}catch{/* relative target */}
+              const response = await fetch(target, { signal: fetchController.signal,
+                mode:compiled||targetOrigin!==pageOrigin?"cors":"same-origin",credentials: "same-origin",
+                cache: attempt === 1 ? "default" : "reload", redirect: compiled?"follow":"error" });
+              if(!compiled&&(response.redirected||response.type==="opaque"||response.type==="opaqueredirect"))
+                throw new Error("Asset redirects and opaque responses are not permitted");
+              if(!compiled&&response.url&&new URL(response.url).origin!==targetOrigin)
+                throw new Error("Asset URL must remain on the current origin");
+              if (!response.ok) throw new Error("HTTP " + response.status);
+              total = Number(response.headers.get("content-length")) || 0;
+              if (total > Math.max(r.maxTransferBytes,r.maxDecodedBytes)) throw new Error("Declared transfer exceeds asset budget");
+              if (!response.body) throw new Error("Asset response has no readable body");
+              const raw = await collect(response.body, Math.max(r.maxTransferBytes,r.maxDecodedBytes), fetchController.signal, n => {
+                loaded = n; bumpStall();
+                this.emit({id:r.id, phase:"fetching", attempt, loaded, total});
+              });
+              this.emit({id:r.id, phase:"decoding", attempt, loaded, total});
+              let out = raw;
+              if (r.kind === "glb" && raw[0] === 0x1f && raw[1] === 0x8b) {
+                if(raw.byteLength > r.maxTransferBytes) throw new Error("Compressed asset exceeds transfer budget");
+                if (typeof DecompressionStream === "undefined")
+                  throw new Error("This browser does not support gzip streaming; use a current browser");
+                const stream = new Blob([raw as BlobPart]).stream().pipeThrough(new DecompressionStream("gzip"));
+                out = await collect(stream, r.maxDecodedBytes, fetchController.signal, () => bumpStall());
+              }
+              if (out.byteLength > r.maxDecodedBytes) throw new Error("Expanded asset exceeds byte budget");
+              assertBytes(r, out);
+              decoded=out;break;
+            }catch(err){
+              if(this.closed||this.abort.signal.aborted)throw abortError();
+              lastCandidateError=fetchController.signal.aborted&&!controller.signal.aborted
+                ?new Error("Asset download stalled"):err;
+            }finally{
+              if(stall!==undefined)clearTimeout(stall);
+              this.abort.signal.removeEventListener("abort",linkAbort);
+              controller.signal.removeEventListener("abort",linkAbort);
+            }
           }
-          if (decoded.byteLength > r.maxDecodedBytes) throw new Error("Expanded asset exceeds byte budget");
-          assertBytes(r, decoded);
+          if(!decoded)throw lastCandidateError instanceof Error
+            ?new Error(lastCandidateError.message+" (tried "+candidates.length+" asset address"+(candidates.length>1?"es":"")+")")
+            :new Error("Asset fetch failed");
           bytes = decoded.buffer.slice(decoded.byteOffset, decoded.byteOffset+decoded.byteLength) as ArrayBuffer;
         }
         // Pinned resources are verified before invoking any parser,

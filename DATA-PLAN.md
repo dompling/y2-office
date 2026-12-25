@@ -507,3 +507,77 @@ the GLB); seated model now sits 0.15m toward the front edge
 sofa 0.24, gallery/boss lounge 0.27, stool 0.4) so knees clear the
 pan and shins drop in front of the chair. OFFICE_BUILD_TAG
 2026122409.
+
+GitHub pull (2026-12-24): owner asked to pull latest code. Synced
+dompling/y2-office main at 9b1c008 ("fix: preserve visible floor
+clicks and report current framebuffer sampling", 2026-12-24 22:06
+CST) into the Space without local code changes; space-only legacy
+assets (private avatars, tex-*.webp, uncompressed .glb sources)
+kept in place, runtime files (app.db, root icon.webp) untouched.
+Local fix on pull: build typecheck failed at OfficeScene.tsx
+changeQuality (`wrap` possibly null in closure); added the
+one-line `if(!wrap)return;` guard, no other code changes.
+
+GitHub pull (2026-12-25): scheduled 大宝 progress check found new
+merges on dompling/y2-office main; synced HEAD
+b9fa927357e1c8b56b191eabfbbcb90de1a9b617 ("feat: validate
+declarative content packs with pinned decoded asset integrity",
+with 501841c, 2cf90c6, 89a82e7) from ~/workspace/y2-pull into the
+Space as-is; the repo's 25 client/src/assets files are all present,
+space-only legacy assets and runtime files (app.db, root icon.webp)
+kept, no .env introduced (repo carries only .env.example).
+Local fix on pull: same upstream typecheck error as the previous
+pull (OfficeScene.tsx changeQuality, `wrap` possibly null in
+closure); re-added the one-line `if(!wrap)return;` guard, no other
+code changes.
+
+GitHub pull (2026-12-25): scheduled 大宝 progress check found new
+merge on dompling/y2-office main; synced HEAD
+163b9df03e83980a7350921ecc06de3c2ecb396d ("perf: spatially batch
+identical island ecology meshes without changing assets") from
+~/workspace/y2-pull into the Space as-is (9 files: OfficeScene,
+staticMapBatches, map compatibility/qingyuIsland/types, docs,
+3 test files); space-only legacy assets and runtime files
+(app.db, root icon.webp) kept, no .env introduced (repo carries
+only .env.example).
+Local fix on pull: same upstream typecheck error as previous
+pulls (OfficeScene.tsx changeQuality, `wrap` possibly null in
+closure); re-added the one-line `if(!wrap)return;` guard, no
+other code changes.
+
+Phone scene-load failure still present after 163b9df (2026-12-25):
+owner reopened Y2 on his phone and got the same 场景加载失败
+(map/y2-office/building: Asset URL must remain on the current origin)
+with procedural stand-in figures, while fresh audit loads render the
+building fine. Two causes, both fixed locally (not in the GitHub repo
+yet — 大宝 to merge): (1) sameOriginUrl rejected every compiled asset
+pre-fetch when the Muse shell's document base origin differs from the
+page origin (or the page document is non-HTTP), a case the audit's
+same-origin page never exercises; relative compiled bundle assets may
+now resolve against the shell asset base origin and fetch with plain
+CORS, while absolute data-driven content-pack URLs remain page-origin
+only. (2) OFFICE_BUILD_TAG stayed 2026122412 across the pre-fix and
+post-fix builds, so a phone webview holding the cached old page never
+saw a newer server tag and never auto-refreshed; bumped to 2026122501
+on both client and server so the cached page refreshes itself once.
+
+Phone scene-load failure still present after 2026122501 (2026-12-25):
+owner reopened and reported 没区别 / 点不开 — same 场景加载失败 pill.
+The base-origin allowance still depended on guessing the shell's
+page/base/gateway arrangement, and the stale-page auto-refresh could
+burn its once-per-tag attempt on a slow cold load (sessionStorage key
+set before the 15s performance gate). Fixes: compiled bundle assets
+("./assets/<hashed file>" only) now fetch exactly like the bundle
+itself — relative to the document base first, then page-origin, then
+beside the bundle script (import.meta.url) — plain CORS, same-origin
+credentials, redirects followed, per-candidate stall timeout; byte
+validation (magic/budgets/SHA) unchanged, content-pack and absolute
+URLs keep the strict same-origin no-redirect policy. Auto-refresh
+gate checked before burning the attempt and widened to 45s;
+refresh navigation guards non-HTTP documents; failure pill shows the
+full error (with candidate count) instead of truncating it.
+OFFICE_BUILD_TAG bumped to 2026122502 both sides. Local fix not yet
+in dompling/y2-office — 大宝 to merge so the next pull keeps it.
+
+Pushed to dompling/y2-office main on 2026-12-25 at the owner's
+request (this commit), so the next pull keeps the fix.

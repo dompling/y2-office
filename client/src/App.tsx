@@ -24,7 +24,7 @@ const FIELDS = actionFields<typeof Actions>();
 // server/src/actions.ts (bump both together). If the server reports a
 // newer tag, this page came from a browser cache and a refresh banner
 // shows instead of silently presenting the old office.
-const OFFICE_BUILD_TAG = 2026122412;
+const OFFICE_BUILD_TAG = 2026122502;
 
 // Fetch the current office past the browser cache. A plain
 // location.reload() in the webview happily re-serves the cached
@@ -41,6 +41,7 @@ async function refreshToNewVersion() {
   }
   try {
     const url = new URL(window.location.href);
+    if (!/^https?:$/.test(url.protocol)) throw new Error("non-http document");
     url.searchParams.set("fresh", String(Date.now()));
     window.location.replace(url.toString());
   } catch {
@@ -326,6 +327,11 @@ export function App() {
   const serverBuildTag = office.data?.buildTag;
   useEffect(() => {
     if (!serverBuildTag || serverBuildTag <= OFFICE_BUILD_TAG) return;
+    // Detected long after opening (a new build landed mid-session):
+    // banner only, never a surprise reload. Checked BEFORE burning
+    // the once-per-tag attempt — a slow phone cold load used to eat
+    // the attempt here and then never auto-refresh at all.
+    if (performance.now() > 45_000) return;
     const key = `office-fresh-${serverBuildTag}`;
     let tried = false;
     try {
@@ -336,7 +342,6 @@ export function App() {
       return;
     }
     if (tried) return;
-    if (performance.now() > 15_000) return;
     setRefreshingVersion(true);
     void refreshToNewVersion();
   }, [serverBuildTag]);

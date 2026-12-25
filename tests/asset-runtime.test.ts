@@ -97,6 +97,15 @@ test("same-origin URLs follow browser base and canonical origin/port/encoding, n
   " https://preview.local/x","/a\nb","/a%2fb","/a%5cb","/a%00b","/a%ZZ"];
  for(const raw of invalid)assert.throws(()=>sameOriginUrl(raw,page,base),/current origin/,raw);
  assert.throws(()=>sameOriginUrl("./assets/x",page,"https://other.local/root/"),/current origin/);
+ // Compiled bundle assets may resolve against the shell's asset base
+ // origin (phone shell: page and base differ, or the page document is
+ // not HTTP at all); absolute data-driven URLs stay page-origin only.
+ const shell={allowBaseOrigin:true};
+ assert.equal(sameOriginUrl("./assets/x.glb.gz",page,"https://other.local/root/",shell).href,"https://other.local/root/assets/x.glb.gz");
+ assert.equal(sameOriginUrl("./assets/x.glb.gz","about:srcdoc","https://gateway.local/spaces/v2/abc/",shell).href,"https://gateway.local/spaces/v2/abc/assets/x.glb.gz");
+ assert.throws(()=>sameOriginUrl("https://other.local/assets/x.glb.gz",page,"https://other.local/root/",shell),/current origin/);
+ assert.throws(()=>sameOriginUrl("//other.local/assets/x",page,"https://other.local/root/",shell),/current origin/);
+ assert.throws(()=>sameOriginUrl("./assets/x","about:srcdoc","about:srcdoc",shell),/current origin/);
 });
 test("same relative resource changes cache identity with base; invalid warm cache never bypasses URL policy",async()=>{
  clearAssetCache();
@@ -117,9 +126,17 @@ test("same relative resource changes cache identity with base; invalid warm cach
   base="https://preview.local/muse/b/";
   const b=await session.acquire(r,read);assert.equal(b.value,2);assert.equal(urls.length,2);
   assert.deepEqual(urls,["https://preview.local/muse/a/library/model.glb","https://preview.local/muse/b/library/model.glb"]);
+  // Shell asset base on another origin (the phone case): the relative
+  // compiled asset loads from the base, fetched with plain CORS.
   base="https://other.local/muse/b/";
-  await assert.rejects(session.acquire(r,read),/current origin/);assert.equal(urls.length,2);
-  await assert.rejects(session.load({...r,url:"//preview.local/x"},read),/current origin/);assert.equal(urls.length,2);
+  const modes:string[]=[];
+  mock(async (url,init)=>{modes.push(String(init?.mode));urls.push(url);return response(data(3));});
+  const c=await session.acquire(r,read);assert.equal(c.value,3);
+  assert.equal(urls.at(-1),"https://other.local/muse/b/library/model.glb");
+  assert.deepEqual(modes,["cors"]);
+  await assert.rejects(session.load({...r,url:"//preview.local/x"},read),/current origin/);
+  await assert.rejects(session.load({...r,url:"https://other.local/x.glb"},read),/current origin/);
+  c.release();
   a.release();canon.release();b.release();assert.equal(assetCacheStats().leases,0);
  }finally{session.close();if(old)Object.defineProperty(globalThis,"document",old);else delete (globalThis as {document?:unknown}).document;clearAssetCache();}
 });
@@ -139,4 +156,35 @@ test("queued and retried resource keeps its resolved request URL and rejects red
    mock(async()=>{const r=response(bytes);Object.defineProperty(r,"redirected",{value:true});return r;});
    await assert.rejects(s.acquire({...resource("redirect"),url:"./redir.glb"},parse,{attempts:1}),/redirects/);
  }finally{s.close();if(old)Object.defineProperty(globalThis,"document",old);else delete (globalThis as {document?:unknown}).document;clearAssetCache();}
+});
+test("compiled bundle asset loads relative in a srcdoc shell and falls back to page origin",async()=>{
+ clearAssetCache();
+ const old=Object.getOwnPropertyDescriptor(globalThis,"document");
+ const oldLocation=Object.getOwnPropertyDescriptor(globalThis,"location");
+ Object.defineProperty(globalThis,"document",{configurable:true,value:{baseURI:"about:srcdoc"}});
+ Object.defineProperty(globalThis,"location",{configurable:true,value:new URL("about:srcdoc")});
+ const seen:string[]=[];
+ const s=new AssetSession(1);
+ try{
+  // Relative fetch is exactly how the browser loaded the bundle.
+  mock(async(url,init)=>{seen.push(url);assert.equal(init?.mode,"cors");assert.equal(init?.redirect,"follow");return response(bytes);});
+  const a=await s.acquire({...resource("compiled-a"),url:"./assets/compiled-a.glb.gz"},parse);
+  assert.equal(a.value,bytes.length);assert.deepEqual(seen,["./assets/compiled-a.glb.gz"]);a.release();
+  // Relative address dead (404): page-origin address is tried next.
+  Object.defineProperty(globalThis,"location",{configurable:true,value:new URL("https://preview.local/spaces/v2/abc/")});
+  seen.length=0;
+  mock(async url=>{seen.push(url);return url.startsWith("./")?new Response("no",{status:404}):response(bytes);});
+  const b=await s.acquire({...resource("compiled-b"),url:"./assets/compiled-b.glb.gz"},parse);
+  assert.equal(b.value,bytes.length);
+  assert.deepEqual(seen,["./assets/compiled-b.glb.gz","https://preview.local/spaces/v2/abc/assets/compiled-b.glb.gz"]);
+  b.release();
+  // A redirected compiled asset (signed gateway URL) is accepted;
+  // bytes are still validated.
+  mock(async()=>{const r=response(bytes);Object.defineProperty(r,"redirected",{value:true});return r;});
+  const c=await s.acquire({...resource("compiled-c"),url:"./assets/compiled-c.glb.gz"},parse);
+  assert.equal(c.value,bytes.length);c.release();
+ }finally{s.close();
+  if(old)Object.defineProperty(globalThis,"document",old);else delete (globalThis as {document?:unknown}).document;
+  if(oldLocation)Object.defineProperty(globalThis,"location",oldLocation);
+  clearAssetCache();}
 });

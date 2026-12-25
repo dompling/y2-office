@@ -4368,6 +4368,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       let shadowsDropped = false;
       let manualSlow=0,guarded=false;
       function changeQuality(){
+        if(!wrap)return;
         const next=propsRef.current.worldActive?propsRef.current.qualityMode:"auto";
         if(next===appliedQuality)return;
         appliedQuality=next;manualSlow=0;guarded=false;qualityFrames=0;
@@ -4879,7 +4880,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
               }}
             >
               {loadStatus.stage==="degraded"?`部分角色资源失败（${loadStatus.loaded}/${loadStatus.total}），点这里重试`:"场景加载失败，点这里重试"}
-              {loadStatus.detail&&<span className="block max-w-56 truncate text-[10px]" title={loadStatus.detail}>{loadStatus.detail}</span>}
+              {loadStatus.detail&&<span className="block max-w-72 whitespace-normal break-all text-left text-[10px] font-normal leading-snug" title={loadStatus.detail}>{loadStatus.detail}</span>}
             </button>
           ) : (
             <div

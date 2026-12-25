@@ -8,7 +8,7 @@ import * as schema from "./schema";
 // the page looks like). A web browser holding a cached old page sees
 // a newer tag from the server and offers a refresh instead of
 // silently showing the old characters/tasks UI.
-const OFFICE_BUILD_TAG = 2026122412;
+const OFFICE_BUILD_TAG = 2026122502;
 
 const memberStatus = z.enum(["idle", "busy", "meeting", "slacking", "offline"]);
 // Workflow: 新任务先开会讨论（discussing），员工按岗位提意见，得出结论
