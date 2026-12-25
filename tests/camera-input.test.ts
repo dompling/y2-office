@@ -1,13 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {relativeMotion,THIRD_PERSON,thirdPersonBasis,thirdPersonProjection,godElevation,godFitDistance,collisionDistance,isTap,viewFov,stairCameraYaw,CAMERA_ZOOM,zoomLimit,wheelZoom,scaleZoom,smoothZoom,classifyGesture} from "../client/src/engine/cameraInput";
+import {relativeMotion,THIRD_PERSON,thirdPersonBasis,thirdPersonProjection,thirdPersonMovementYaw,godElevation,godFitDistance,collisionDistance,isTap,viewFov,stairCameraYaw,CAMERA_ZOOM,zoomLimit,wheelZoom,scaleZoom,smoothZoom,classifyGesture} from "../client/src/engine/cameraInput";
 test("WASD is relative to displayed heading, diagonals normalized",()=>{
   assert.deepEqual(relativeMotion(0,0,1),{x:0,z:1});
   assert.deepEqual(relativeMotion(0,1,0),{x:-1,z:0});
   assert.ok(Math.abs(relativeMotion(Math.PI/2,0,1).x-1)<1e-6);
   const d=relativeMotion(.75,1,-1);assert.ok(Math.abs(Math.hypot(d.x,d.z)-1)<1e-6);
 });
-test("third person shoulder rig holds pitch, perpendicular offset, and distance at any yaw",()=>{
+test("third person rear rig holds pitch, perpendicular axes, and distance at any actor yaw",()=>{
   for(const yaw of [0,.5,1.7,Math.PI,Math.PI*2]){
     const {back,right}=thirdPersonBasis(yaw);
     assert.ok(Math.abs(Math.hypot(...back)-1)<1e-9);
@@ -17,15 +17,20 @@ test("third person shoulder rig holds pitch, perpendicular offset, and distance 
   assert.equal(viewFov(.462,"boss",2),THIRD_PERSON.fov);
   assert.equal(viewFov(1.78,"boss",.5),THIRD_PERSON.fov);
 });
-test("short collision rig recentres portrait shoulder and only widens near-camera FOV",()=>{
-  const normal=thirdPersonProjection(4.15,390/844),near=thirdPersonProjection(.7,390/844),critical=thirdPersonProjection(.14,390/844);
-  assert.equal(normal.fov,65);assert.equal(normal.shoulder,.38);
-  assert.ok(near.fov>65&&near.fov<=98);assert.ok(near.shoulder<.1);
-  assert.equal(critical.shoulder,0);assert.equal(critical.fov,98);
-  for(const a of [.46,1.78])for(const d of [.14,.42,.7,1.4,4.15]) {
-    const p=thirdPersonProjection(d,a);
-    assert.ok(p.shoulder<=d*Math.tan(p.fov*Math.PI/360)*a*.33+1e-8);
+test("obstacles and viewport size never change rear-center FOV or shoulder",()=>{
+  for(const a of [.46,1.78])for(const d of [.08,.14,.42,.7,1.4,4.15,8]){
+    assert.deepEqual(thirdPersonProjection(d,a),{fov:65,shoulder:0});
   }
+});
+test("continuous movement latches one turn reference even while the camera follows the actor",()=>{
+  let base:number|null=null;
+  for(let i=0;i<120;i++){
+    base=thirdPersonMovementYaw(base,true,i*.08);
+    assert.equal(base,0);assert.deepEqual(relativeMotion(base!,1,0),{x:-1,z:0});
+  }
+  base=thirdPersonMovementYaw(base,false,Math.PI/2);assert.equal(base,null);
+  base=thirdPersonMovementYaw(base,true,Math.PI/2);assert.equal(base,Math.PI/2);
+  assert.ok(Math.abs(relativeMotion(base!,0,1).x-1)<1e-9);
 });
 test("god view fits both axes on desktop and portrait without near-horizontal / vertical poles",()=>{
   const bounds={x0:-7.76,x1:7.76,y0:0,y1:7.6,z0:-6.5,z1:6.5};

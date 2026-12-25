@@ -3,9 +3,15 @@ export function relativeMotion(yaw:number,right:number,forward:number) {
   const d=Math.max(1,Math.hypot(right,forward));
   return {x:(Math.sin(yaw)*forward-Math.cos(yaw)*right)/d,z:(Math.cos(yaw)*forward+Math.sin(yaw)*right)/d};
 }
-/** Third-person shoulder rig: explicit horizontal input rotates the
- * camera; the user's independent zoom preference controls rig length. */
-export const THIRD_PERSON={pitch:.34,distance:4.15,shoulder:.38,lookHeight:.93,fov:65,maxNearFov:98} as const;
+/** Fixed, centered rear-follow rig. Actor pose supplies the heading;
+ * only explicit user zoom changes the requested rig length. */
+export const THIRD_PERSON={pitch:.34,distance:4.15,shoulder:0,lookHeight:.93,fov:65} as const;
+/** Latch the visible orientation for a continuous movement input. A
+ * camera which follows the actor must never feed its newest rotating
+ * yaw back into the same held stick/key direction. */
+export function thirdPersonMovementYaw(previous:number|null,active:boolean,visibleYaw:number) {
+  return active ? previous??visibleYaw : null;
+}
 export const CAMERA_ZOOM={third:{min:1.55,max:8},fps:{min:.82,max:1.75},god:{min:6,max:110}} as const;
 type ZoomLimits={min:number;max:number};
 /** Stored values may be missing or corrupt. Never send NaN or an
@@ -46,14 +52,10 @@ export function thirdPersonBasis(yaw:number) {
   return {back:[-Math.sin(yaw)*ce,Math.sin(THIRD_PERSON.pitch),-Math.cos(yaw)*ce] as const,
     right:[-Math.cos(yaw),0,Math.sin(yaw)] as const};
 }
-/** When clearance collapses, recenter the shoulder and widen the
- * vertical FOV only enough to keep the nearby chibi readable. The
- * pitch and intended distance never change; open-space rig is unchanged. */
-export function thirdPersonProjection(distance:number,aspect:number) {
-  const d=Math.max(.14,distance);
-  const fov=Math.min(THIRD_PERSON.maxNearFov,Math.max(THIRD_PERSON.fov,2*Math.atan(.76/d)*180/Math.PI));
-  const shoulder=THIRD_PERSON.shoulder*Math.max(0,Math.min(1,(d-.42)/1.58));
-  return {fov,shoulder:Math.min(shoulder,d*Math.tan(fov*Math.PI/360)*Math.max(.1,aspect)*.33)};
+/** Keep the center and projection fixed at every clearance. A wall
+ * can shorten the actual distance, but must never change the FOV. */
+export function thirdPersonProjection(_distance:number,_aspect:number) {
+  return {fov:THIRD_PERSON.fov,shoulder:THIRD_PERSON.shoulder};
 }
 export const GOD_ELEVATION={min:.48,max:1.17} as const;
 export function godElevation(value:number) {

@@ -30,7 +30,7 @@
 // saved in this browser, so reopening finds people where they were.
 import { useEffect, useId, useMemo, useRef, useState, type ComponentProps, type CSSProperties } from "react";
 import * as THREE from "three";
-import { GLTFLoader,type GLTF } from "three/addons/loaders/GLTFLoader.js";
+import type { GLTF } from "three/addons/loaders/GLTFLoader.js";
 import { clone as cloneSkeleton } from "three/addons/utils/SkeletonUtils.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
@@ -54,12 +54,13 @@ import { PreparedAssets } from "./engine/preparedAssets";
 import { FloorBoundsIndex,NearestNavIndex } from "./engine/navigationIndex";
 import { RuntimeClock } from "./engine/runtimeClock";
 import { VirtualJoystick } from "./VirtualJoystick";
-import { combineMovement, interpolateMotion, type MotionPose, type MotionVector } from "./engine/motionPresentation";
+import { combineMovement, interpolateMotion, locomotionCue, type MotionPose, type MotionVector } from "./engine/motionPresentation";
 import { WorldManager } from "./engine/worldManager";
 import { disposeObjectTrees } from "./plugins/disposal";
+import { decodeEmbeddedTexture,disposeDecodedTexture,parseEmbeddedGltf } from "./plugins/embeddedTextures";
 import { qualityProfile, QUALITY_LABEL, readRenderQuality, saveRenderQuality, slowManualFrames, textureAnisotropy, readNativeAA, alphaCoverageAllowed, aaDisplaySampling, hasNativeMsaa, knownNoMsaa, type RenderQuality } from "./plugins/quality";
 import { MapPackIndex } from "./plugins/mapPack";
-import { relativeMotion, THIRD_PERSON, thirdPersonBasis, thirdPersonProjection, godElevation, godFitDistance, collisionDistance, isTap, viewFov, stairCameraYaw, CAMERA_ZOOM, zoomLimit, wheelZoom, scaleZoom, smoothZoom, classifyGesture } from "./engine/cameraInput";
+import { relativeMotion, THIRD_PERSON, thirdPersonBasis, thirdPersonProjection, thirdPersonMovementYaw, godElevation, godFitDistance, collisionDistance, isTap, viewFov, CAMERA_ZOOM, zoomLimit, wheelZoom, scaleZoom, smoothZoom, classifyGesture } from "./engine/cameraInput";
 import { applyMapArtDirection,applyMapFurniture,mapHudPalette } from "./engine/mapArtDirection";
 import { nextWalkSurface, stairBlockedOnFloor, stairEnvelope, stairHeight, stairInterior, stairLane, stairBodyHeading, stairTreadCenter } from "./engine/navigationSurface";
 import { furthestDirectionalGround,projectedGroundIntent,stairClickTarget } from "./engine/directionalNavigation";
@@ -459,7 +460,7 @@ export function OfficeScene(props: Props) {
     const t=world.begin(key=>({slot:{id,key,initialView:activeView.current,prepared,preflightBuildingParses:0,preflightObjectParses:0},
       release:()=>{try{prepared.close();}finally{session.close();}}}));
     setNotice({text:"正在检查 "+next.name+" · 当前地图保持可用",failed:false});
-    const parse=(b:ArrayBuffer)=>new GLTFLoader().parseAsync(b,"");
+    const parse=parseEmbeddedGltf;
     const dispose=(g:Awaited<ReturnType<typeof parse>>)=>disposeObjectTrees([g.scene]);
     try {
       const lease=await session.acquire(next.modelAsset,b=>{t.slot.preflightBuildingParses=(t.slot.preflightBuildingParses??0)+1;return parse(b);},{attempts:2,priority:100,dispose});
@@ -1738,7 +1739,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         return actor;
       }
 
-      type TemplateGltf = Awaited<ReturnType<GLTFLoader["loadAsync"]>>;
+      type TemplateGltf = GLTF;
       let templateGltf: TemplateGltf | null = null;
       const assetErrors: string[] = [];
       let lastAssetUi = 0;
@@ -1760,17 +1761,14 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           uiRef.current.setLoadStatus({stage:"building",loaded:state.loaded,total:state.total,attempt:state.attempt});
         }
       });
-      const parseGltf = (bytes:ArrayBuffer) => new GLTFLoader().parseAsync(bytes,"");
+      const parseGltf = parseEmbeddedGltf;
       const dropGltf = (gltf:TemplateGltf) => disposeObjectTrees([gltf.scene]);
       async function parseDiffuse(bytes:ArrayBuffer) {
-        const url=URL.createObjectURL(new Blob([bytes],{type:"image/jpeg"}));
-        try {
-          const tex=await new THREE.TextureLoader().loadAsync(url);
-          tex.flipY=false; tex.colorSpace=THREE.SRGBColorSpace;
-          tex.wrapS=THREE.RepeatWrapping; tex.wrapT=THREE.RepeatWrapping;
-          tex.anisotropy=anisotropy();
-          return tex;
-        } finally { URL.revokeObjectURL(url); }
+        const tex=await decodeEmbeddedTexture(bytes,"image/jpeg");
+        tex.flipY=false; tex.colorSpace=THREE.SRGBColorSpace;
+        tex.wrapS=THREE.RepeatWrapping; tex.wrapT=THREE.RepeatWrapping;
+        tex.anisotropy=anisotropy();
+        return tex;
       }
       type RoleTextureBinding={spec:RolePlugin;base:THREE.Texture;materials:THREE.MeshStandardMaterial[];hd?:AssetLease<THREE.Texture>;pending:boolean;failed:boolean};
       const roleTextures:RoleTextureBinding[]=[];
@@ -1779,7 +1777,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       function clearHD(){
         hdSession?.close();hdSession=null;
         for(const b of roleTextures){
-          if(b.hd){for(const m of b.materials){m.map=b.base;m.needsUpdate=true;}b.hd.value.dispose();b.hd.release();b.hd=undefined;}
+          if(b.hd){for(const m of b.materials){m.map=b.base;m.needsUpdate=true;}disposeDecodedTexture(b.hd.value);b.hd.release();b.hd=undefined;}
           b.pending=false;b.failed=false;
         }
       }
@@ -1790,8 +1788,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         for(const b of roleTextures){
           if(b.hd||b.pending||b.failed)continue;
           b.pending=true;
-          void session.acquire(b.spec.diffuseHD,parseDiffuse,{priority:20,attempts:2,dispose:t=>t.dispose()}).then(lease=>{
-            if(disposed||hdSession!==session||!wantsHD()){lease.value.dispose();lease.release();return;}
+          void session.acquire(b.spec.diffuseHD,parseDiffuse,{priority:20,attempts:2,dispose:disposeDecodedTexture}).then(lease=>{
+            if(disposed||hdSession!==session||!wantsHD()){disposeDecodedTexture(lease.value);lease.release();return;}
             b.pending=false;b.hd=lease;
             lease.value.anisotropy=anisotropy();lease.value.needsUpdate=true;
             for(const m of b.materials){m.map=lease.value;m.needsUpdate=true;}
@@ -1816,11 +1814,11 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         // are ready. A partial failed role retains the identifiable
         // procedural character rather than everyone's same white model.
         const [texResult,accResult]=await Promise.allSettled([
-          assetSession.acquire(spec.diffuse,parseDiffuse,{dispose:t=>t.dispose(),priority:20}),
+          assetSession.acquire(spec.diffuse,parseDiffuse,{dispose:disposeDecodedTexture,priority:20}),
           spec.accessory ? assetSession.acquire(spec.accessory,parseGltf,{dispose:dropGltf,priority:10}) : Promise.resolve(null),
         ]);
         if (disposed || texResult.status==="rejected" || accResult.status==="rejected") {
-          if(texResult.status==="fulfilled"){texResult.value.value.dispose();texResult.value.release();}
+          if(texResult.status==="fulfilled"){disposeDecodedTexture(texResult.value.value);texResult.value.release();}
           if(accResult.status==="fulfilled" && accResult.value){dropGltf(accResult.value.value);accResult.value.release();}
           if (!disposed) {
             const reason=texResult.status==="rejected"?texResult.reason:accResult.status==="rejected"?accResult.reason:"scene closed";
@@ -1832,7 +1830,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const accessory=accResult.value?.value??null;
         if (accessory && (!accessory.scene.children.length ||
             accessory.scene.children.some(n=>!n.userData.attached_to || !gltf.scene.getObjectByName(n.userData.attached_to as string)))) {
-          diffuse.dispose(); dropGltf(accessory);texResult.value.release();accResult.value?.release();
+          disposeDecodedTexture(diffuse); dropGltf(accessory);texResult.value.release();accResult.value?.release();
           throw new Error(spec.label+": accessory bone mapping invalid");
         }
             const inner = cloneSkeleton(gltf.scene) as THREE.Group;
@@ -2656,6 +2654,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         moving: false,
         running:false,
         manualSpeed:0,
+        locomotion:{grace:0,speed:0},
         path:[] as PathPt[],
         destination:null as WalkStation|null,
         startAnchor:null as Pt|null,
@@ -2670,7 +2669,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       };
       function clearManualDestination(){
         control.path=[];control.destination=null;control.blockedFor=0;control.targetLabel="";
-        control.pose=false;control.seatTransition=false;goalMarker.visible=false;canvas.dataset.navigationState="idle";
+        control.pose=false;control.seatTransition=false;control.locomotion={grace:0,speed:0};goalMarker.visible=false;canvas.dataset.navigationState="idle";
       }
       const IDLE_RELEASE_MS = 14_000;
       function controlledActor(): Actor {
@@ -2937,7 +2936,9 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             Math.min(1, dt * 6),
           );
           a.chatUntil = nowMs + 400;
-        } else if (reacting) {
+        } else if (reacting && !(viewModeRef.current==="boss"&&a.person.id===controlledIdRef.current)) {
+          // A reaction must not make the rear-follow subject chase its own
+          // camera. Other characters retain their existing face-to-greet.
           const face =
             viewModeRef.current !== "god" && a.person.id !== controlledIdRef.current
               ? controlledActor().root.position
@@ -3134,7 +3135,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const walking = a.walking;
         const walkingNow =
           (walking && !reacting && nowMs >= a.yieldUntil) ||
-          (isControlled && control.moving);
+          (isControlled && (control.moving||control.locomotion.grace>0));
         const manualPose=isControlled&&control.pose&&!control.moving;
         const sit =
           !walking &&
@@ -3167,7 +3168,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         // Use a visual-only pose; authoritative root, navigation, collisions
         // and persisted coordinates never see sub-tick positions.
         const current=motionPose(a),previous=previousMotion.get(a.person.id);
-        let visual=interpolateMotion(previous,current,alpha,walkingNow&&!sit&&!sip&&!onPhysicalTread&&!control.seatTransition);
+        let visual=interpolateMotion(previous,current,alpha,walkingNow&&!sit&&!sip&&!control.seatTransition);
         if(visual!==current&&previous&&(groundFor(visual.x,visual.z,previous,[[previous.x,previous.z],[current.x,current.z]])!==current.y||
           actors.some(other=>other!==a&&Math.abs(other.root.position.y-visual.y)<1.05&&Math.hypot(other.root.position.x-visual.x,other.root.position.z-visual.z)<.46)))visual=current;
         a.visualPose=visual;
@@ -3239,7 +3240,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           let lift = 0;
           let seatFwd = 0;
           let mode: "loop" | "once" | "hold" = "loop";
-          if (nowMs < a.actionUntil && a.actionClip && !sit && !typing && !sip) {
+          if (nowMs < a.actionUntil && a.actionClip && !sit && !typing && !sip && !walkingNow) {
             clip = a.actionClip;
             mode = "once";
           } else if (reacting && !sit && !typing && !sip && !offline && !walkingNow) {
@@ -3262,10 +3263,10 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           } else if (walkingNow) {
             if (isControlled && control.running) {
               clip = "Run";
-              timeScale = Math.max(.3,2.1*control.manualSpeed/3.3);
+              timeScale = Math.max(.3,2.1*control.locomotion.speed/3.3);
             } else {
               clip = "Walk";
-              timeScale = isControlled && control.moving ? Math.max(.25,1.45*control.manualSpeed/2.05) : 1.25;
+              timeScale = isControlled ? Math.max(.25,1.45*control.locomotion.speed/2.05) : 1.25;
             }
           } else if (typing) {
             clip = "Typing";
@@ -3380,8 +3381,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       }
 
       // ---------------------------------------------------------- camera + input
-      // Fixed-angle third-person shoulder rig. Horizontal look and
-      // movement, intentional zoom and obstacle clearance are independent.
+      // Third person follows the visual actor heading; intentional zoom
+      // and obstacle clearance remain separate from continuous movement.
       let camYaw = savedScene.cam ? camState.camYaw : controlledActor().heading;
       let camEl =
         viewModeRef.current === "fps"
@@ -3394,6 +3395,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       let fpsZoom=fpsZoomT;
       let camYawT = camYaw;
       let camElT = camEl;
+      let thirdMoveYaw:number|null=null;
       // God view: dollhouse orbit around a floor target.
       const godTarget = new THREE.Vector3(camState.godX, camState.godY, camState.godZ);
       let godYaw = camState.godYaw;
@@ -3433,66 +3435,39 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         return godFitDistance(godBounds(),[target.x,target.y,target.z],yaw,elevation,viewFov(aspect,"god",1),aspect);
       }
       function bossCamPose(dt: number): {pos:THREE.Vector3;look:THREE.Vector3} {
-        const me=controlledActor(),p=me.visualPose??me.root.position;
-        const kYaw=1-Math.exp(-16*dt);
+        const me=controlledActor(),p=me.visualPose??motionPose(me);
         const stair=mapPlugin.stair,stairRig=mapPlugin.cameraOcclusion?.stairCamera;
         const inStair=!!stair&&!!stairRig&&stairLane(stair,p.x)&&stairInterior(stair,p.z)&&Math.abs(p.y-stairHeight(stair,FH,p.z))<.25;
-        const effectiveYaw=inStair&&stairRig?stairCameraYaw(camYawT,stairRig.maxSideYaw):camYawT;
-        camYaw=swingTo(camYaw,effectiveYaw,kYaw);
+        // The rendered model and the camera use the very same interpolated
+        // direction. Never orbit toward a second yaw or a moving head bone.
+        camYaw=camYawT=p.heading;
         canvas.dataset.stairCameraConstrained=String(inStair);
-        // Camera yaw changes do not overwrite joystick motion heading.
         camEl=THIRD_PERSON.pitch;
         camZoomDist=smoothZoom(camZoomDist,camDistT,dt);
-        const basis=thirdPersonBasis(camYaw);
-        const dir=new THREE.Vector3(...basis.back);
-        const right=new THREE.Vector3(...basis.right);
+        const dir=new THREE.Vector3(...thirdPersonBasis(camYaw).back);
         const floor=clamp(Math.round(p.y/FH),0,mapPlugin.floors-1);
-        // The actual animated model is a separate world root and can
-        // have seat lift/offset. Aim at its upper-body bones when mounted,
-        // instead of a disconnected offset that can miss a close avatar.
-        const anchor=new THREE.Vector3(p.x,p.y+THIRD_PERSON.lookHeight,p.z);
-        const head=me.model?.getObjectByName("Head"),chest=me.model?.getObjectByName("Chest");
-        if(head&&chest){
-          const body=head.getWorldPosition(new THREE.Vector3()).lerp(chest.getWorldPosition(new THREE.Vector3()),.55);
-          anchor.set(clamp(body.x,p.x-.18,p.x+.18),clamp(body.y,p.y+.72,p.y+1.15),clamp(body.z,p.z-.18,p.z+.18));
-        }
-        const available=(shoulder:number)=>{
-          const ox=anchor.x+right.x*shoulder,oz=anchor.z+right.z*shoulder;
-          if(inStair&&stair&&stairRig&&stairInterior(stair,oz)&&(ox<stair.x0+stairRig.inset||ox>stair.x1-stairRig.inset))return 0;
-          if(shoulder!==0&&!(mapPlugin.stair&&stairLane(mapPlugin.stair,ox)&&stairEnvelope(mapPlugin.stair,ox,oz))&&!free(floor,ox,oz,.14,[[p.x,p.z]]))return 0;
-          const origin=new THREE.Vector3(ox,anchor.y,oz);
-          let want=geometryClearance(origin,dir,camZoomDist);
-          const isOnStair=!!mapPlugin.stair&&stairLane(mapPlugin.stair,p.x)&&stairEnvelope(mapPlugin.stair,p.x,p.z);
-          for(let d=.14;d<=want+.001;d+=.14){
-            const x=ox+dir.x*d,z=oz+dir.z*d,y=anchor.y+dir.y*d;
-            const inside=x>bnd.x0+.12&&x<bnd.x1-.12&&z>bnd.z0+.12&&z<bnd.z1-.12;
-            if(!inside){if(mapPlugin.walkArea)continue;want=Math.max(.14,d-.14);break;}
-            if(inStair&&stair&&stairRig&&stairInterior(stair,z)&&(x<stair.x0+stairRig.inset||x>stair.x1-stairRig.inset)){
-              want=Math.max(.08,d-.14);break;
-            }
-            if(isOnStair&&mapPlugin.stair&&stairEnvelope(mapPlugin.stair,x,z)&&
-              y>stairHeight(mapPlugin.stair,FH,z)+.10)continue;
-            if(y>p.y+1.9)continue;
-            if(!free(floor,x,z,.14,[[p.x,p.z]])){want=Math.max(.08,d-.14);break;}
+        // Stable body pivot. Follow the deliberate seated forward offset,
+        // but not breathing, hop, head/chest animation or skin offsets.
+        const anchor=new THREE.Vector3(p.x+Math.sin(camYaw)*me.seatFwd,p.y+THIRD_PERSON.lookHeight,p.z+Math.cos(camYaw)*me.seatFwd);
+        let want=geometryClearance(anchor,dir,camZoomDist);
+        const isOnStair=!!stair&&stairLane(stair,p.x)&&stairEnvelope(stair,p.x,p.z);
+        for(let d=.14;d<=want+.001;d+=.14){
+          const x=anchor.x+dir.x*d,z=anchor.z+dir.z*d,y=anchor.y+dir.y*d;
+          const inside=x>bnd.x0+.12&&x<bnd.x1-.12&&z>bnd.z0+.12&&z<bnd.z1-.12;
+          if(!inside){if(mapPlugin.walkArea)continue;want=Math.max(.14,d-.14);break;}
+          if(inStair&&stair&&stairRig&&stairInterior(stair,z)&&(x<stair.x0+stairRig.inset||x>stair.x1-stairRig.inset)){
+            want=Math.max(.08,d-.14);break;
           }
-          return want;
-        };
-        const centerSafe=available(0);
-        // Shrink lateral offset based on the actual clearance, not the
-        // ideal 4.15m. A short portrait rig used to frame the back of
-        // the head on one edge instead of the selected person.
-        let shoulder=thirdPersonProjection(Math.min(camDist,centerSafe),cam.aspect).shoulder;
-        let want=available(shoulder);
-        if(want<centerSafe*.92){shoulder=0;want=centerSafe;}
+          if(isOnStair&&stair&&stairEnvelope(stair,x,z)&&y>stairHeight(stair,FH,z)+.10)continue;
+          if(y>p.y+1.9)continue;
+          if(!free(floor,x,z,.14,[[p.x,p.z]])){want=Math.max(.08,d-.14);break;}
+        }
+        // Collision is a temporary physical limit, never a new preference.
         camDist=collisionDistance(camDist,want,dt);
-        shoulder=Math.min(shoulder,thirdPersonProjection(camDist,cam.aspect).shoulder);
-        // Recheck the final shoulder path; no wall collision exception.
-        const finalSafe=available(shoulder);
-        if(finalSafe<camDist){shoulder=0;want=centerSafe;camDist=collisionDistance(camDist,want,dt);}
-        else want=finalSafe;
-        const look=anchor.clone().addScaledVector(right,shoulder);
+        const shoulder=THIRD_PERSON.shoulder;
+        const look=anchor;
         const pos=look.clone().addScaledVector(dir,camDist);
-        camState.camYaw=camYawT;
+        camState.camYaw=camYaw;
         camState.camEl=THIRD_PERSON.pitch;
         camState.camDist=camDistT;
         canvas.dataset.thirdPersonPitch=String(THIRD_PERSON.pitch);
@@ -3576,7 +3551,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         cam.updateMatrixWorld();
       }
       function setMode(mode: ViewMode) {
-        held.clear();stickRef.current={right:0,forward:0};
+        held.clear();stickRef.current={right:0,forward:0};thirdMoveYaw=null;
         previousMotion.clear();
         blend = {
           t0: performance.now(),
@@ -3603,7 +3578,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       function switchPerson(personId: number) {
         const a = actors.find((q) => q.person.id === personId);
         if (!a) return;
-        held.clear();stickRef.current={right:0,forward:0};
+        held.clear();stickRef.current={right:0,forward:0};thirdMoveYaw=null;
         previousMotion.clear();
         if (control.active && control.actorId !== personId) releaseControl();
         blend = {
@@ -4001,9 +3976,10 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         if(multiTouch||pointers.size!==1)return;
         if (tap && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > 6) tap.moved = true;
         if (tap && !tap.moved) return;
-        if (viewModeRef.current !== "god") {
+        if (viewModeRef.current === "boss") return; // fixed rear view; drag still cancels tap
+        if (viewModeRef.current === "fps") {
           camYawT -= dx * 0.0052;
-          if(viewModeRef.current==="fps")camElT=clamp(camElT-dy*.0038,-.95,.95);
+          camElT=clamp(camElT-dy*.0038,-.95,.95);
         } else if (lookDrag) {
           orbitBy(dx, dy);
         } else {
@@ -4023,9 +3999,10 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         }
       };
       function orbitBy(dx: number, dy: number) {
-        if (viewModeRef.current !== "god") {
+        if (viewModeRef.current === "boss") return;
+        if (viewModeRef.current === "fps") {
           camYawT -= dx * 0.0052;
-          if(viewModeRef.current==="fps")camElT=clamp(camElT-dy*.0038,-.95,.95);
+          camElT=clamp(camElT-dy*.0038,-.95,.95);
           return;
         }
         godAnim=null;
@@ -4174,7 +4151,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       };
       const onKeyUp = (e: KeyboardEvent) => held.delete(e.code);
       const onBlur = () => {
-        held.clear();stickRef.current={right:0,forward:0};
+        held.clear();stickRef.current={right:0,forward:0};thirdMoveYaw=null;
         pointers.clear();
         tap = null;
         clearGesture();
@@ -4203,9 +4180,15 @@ function OfficeSceneRuntime(props: RuntimeProps) {
 
       // Manual movement of the selected person, camera-relative,
       // with wall/furniture collision (axis-separated slide).
+      function updateManualLocomotion(a:Actor,travelled:number,dt:number){
+        control.manualSpeed=travelled/dt;
+        control.moving=travelled>.001;
+        control.locomotion=locomotionCue(control.locomotion,dt,true,control.manualSpeed);
+        if(control.moving){a.reactUntil=0;a.actionUntil=0;a.actionClip="";}
+      }
       function stepBossControl(dt:number) {
         control.moving=false;control.running=false;control.manualSpeed=0;
-        if(propsRef.current.canControlBoss===false||flagsRef.current.paused||dialogueRef.current){stickRef.current={right:0,forward:0};return;}
+        if(propsRef.current.canControlBoss===false||flagsRef.current.paused||dialogueRef.current){stickRef.current={right:0,forward:0};thirdMoveYaw=null;control.locomotion={grace:0,speed:0};return;}
         const isGod=viewModeRef.current==="god";
         const keys={right:(held.has("KeyD")||held.has("ArrowRight")?1:0)-(held.has("KeyA")||held.has("ArrowLeft")?1:0),
           forward:(held.has("KeyW")||held.has("ArrowUp")?1:0)-(held.has("KeyS")||held.has("ArrowDown")?1:0)};
@@ -4213,9 +4196,10 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const usingStick=Math.hypot(stick.right,stick.forward)>.001;
         const motion=isGod?{right:0,forward:0}:combineMovement(keys,stick);
         const ix=motion.right,iz=motion.forward,mag=Math.hypot(ix,iz),a=controlledActor(),pos=a.root.position;
+        thirdMoveYaw=thirdPersonMovementYaw(thirdMoveYaw,viewModeRef.current==="boss"&&mag>=.001,camYaw);
         if(control.active&&control.destination&&control.path.length&&(mag<.001||control.seatTransition)){
           let rem=2.05*dt,travelled=0,blocked=false;
-          const dest=control.destination;
+          const startX=pos.x,startZ=pos.z,dest=control.destination;
           const ignore:Pt[]=[control.startAnchor??[pos.x,pos.z],[dest.x,dest.z]];
           while(rem>1e-6&&control.path.length){
             const p=control.path[0]!,dx=p[0]-pos.x,dz=p[2]-pos.z,dd=Math.hypot(dx,dz);
@@ -4228,11 +4212,15 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             if(y===null||actors.some(o=>o!==a&&Math.abs(o.root.position.y-y)<1.05&&Math.hypot(o.root.position.x-nx,o.root.position.z-nz)<.48)){
               blocked=true;break;
             }
-            pos.set(nx,y,nz);a.heading=swingTo(a.heading,Math.atan2(dx,dz),Math.min(1,dt*10));
+            pos.set(nx,y,nz);
             travelled+=move;rem-=move;
             if(move===dd&&Math.abs(y-p[1])<.25)control.path.shift();
           }
-          a.phase+=travelled*7.4;control.moving=travelled>.001;control.manualSpeed=travelled/dt;
+          // Turn once per fixed tick from accepted displacement, not once
+          // per collision sub-step (which differs near path corners).
+          if(travelled>.001&&Math.hypot(pos.x-startX,pos.z-startZ)>.001)
+            a.heading=swingTo(a.heading,Math.atan2(pos.x-startX,pos.z-startZ),1-Math.exp(-10*dt));
+          a.phase+=travelled*7.4;updateManualLocomotion(a,travelled,dt);
           if(blocked){
             control.blockedFor+=dt;
             if(control.blockedFor>3){clearManualDestination();canvas.dataset.navigationState="blocked";notifyNavigation("路线被挡住了，请换个位置");}
@@ -4257,12 +4245,13 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           }
           return;
         }
-        if(isGod)return;
+        if(isGod){control.locomotion={grace:0,speed:0};return;}
         if(mag<.001){
+          control.locomotion={grace:0,speed:0};
           if(control.active&&!control.persistent&&!control.pose&&performance.now()-control.lastInputAt>IDLE_RELEASE_MS)releaseControl();
           return;
         }
-        if(control.pose&&a.dest?.seatApproach){const access=seatAccess(a.dest);if(access)requestWalk(access);return;}
+        if(control.pose&&a.dest?.seatApproach){control.locomotion={grace:0,speed:0};const access=seatAccess(a.dest);if(access)requestWalk(access);return;}
         if(control.destination||control.pose){clearManualDestination();a.dest=null;a.action="stand";control.startAnchor=[pos.x,pos.z];}
         // A released joystick remains under owner control at rest, until
         // explicitly resuming autonomous patrol. Keyboard behaviour is preserved.
@@ -4273,7 +4262,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const speed = (run ? 3.3 : 2.05) * Math.min(1, mag);
         // relativeMotion expects a direction. Apply radial strength once
         // in speed, not a second time in the vector.
-        const {x:mx,z:mz}=relativeMotion(camYaw,ix/mag,iz/mag);
+        const {x:mx,z:mz}=relativeMotion(thirdMoveYaw??camYaw,ix/mag,iz/mag);
         const me=a;
         const stepX = mx * speed * dt;
         const stepZ = mz * speed * dt;
@@ -4301,11 +4290,11 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           }
         }
         const moved=Math.hypot(pos.x-startX,pos.z-startZ);
-        control.moving=moved>.0001;control.manualSpeed=moved/dt;
+        updateManualLocomotion(me,moved,dt);
         me.phase+=moved*7.4;
-        // Joystick steers the character; third-person camera remains an
-        // independent fixed-pitch rig. Keyboard retains shoulder strafing.
-        if(control.moving)me.heading=swingTo(me.heading,!usingStick&&viewModeRef.current==="boss"?camYaw:Math.atan2(pos.x-startX,pos.z-startZ),1-Math.exp(-10*dt));
+        // Both keyboard and stick turn toward actual movement. Rendering
+        // follows that heading, but the continuous input basis stays latched.
+        if(control.moving)me.heading=swingTo(me.heading,Math.atan2(pos.x-startX,pos.z-startZ),1-Math.exp(-10*dt));
       }
 
       // Encounter prompt + greeting when you walk up to someone.
@@ -4556,7 +4545,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         // A sleeping tab may not receive animation frames. Discard the
         // elapsed wall interval on both hide and resume, not just while
         // hidden frames happen to run.
-        last=performance.now();runtimeClock.reset();previousMotion.clear();stickRef.current={right:0,forward:0};held.clear();
+        last=performance.now();runtimeClock.reset();previousMotion.clear();stickRef.current={right:0,forward:0};held.clear();thirdMoveYaw=null;
         if (document.visibilityState === "hidden") savePositions();
       };
       document.addEventListener("visibilitychange", onHideSave);
@@ -4854,7 +4843,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           <p role="status" className="mt-2 rounded-lg bg-[var(--scene-hud-notice)] p-2 text-xs font-bold text-[color:var(--scene-hud-ink)]">{!canControlBoss?"观察模式":controlledAuto?`${controlledPerson?.name??"安静"}自由活动巡逻中`:`你正在控制${controlledPerson?.name??"安静"} · 点击地面或摇杆移动`}</p>
           {canControlBoss&&!controlledAuto&&<SceneHudButton icon="auto" label="恢复自由巡逻" onClick={()=>sceneApiRef.current?.resumePatrol()}/>}
           <ul className="mt-2 space-y-1.5 text-xs leading-relaxed text-[#5c5546]">
-            <li><b>人物视角：</b>点击或轻触可走地面自动寻路，虚拟摇杆连续移动、松手停下，PC也可用WASD；FPS 可上下左右环视、滚轮或捏合调焦距；第三人称固定肩后俯角，滚轮或捏合调节远近，单指/鼠标水平拖转（遇障碍自动缩短，离开后平滑恢复设定的距离）。空格跳跃。</li>
+            <li><b>人物视角：</b>点击或轻触可走地面自动寻路，虚拟摇杆连续移动、松手停下，PC也可用WASD；FPS 可上下左右环视、滚轮或捏合调焦距；第三人称固定在人物后脑勺方向，跟随实际转向，滚轮或捏合调节远近；拖动不会绕人物旋转（遇障碍仅临时缩短安全距离，离开后恢复你的设定）。空格跳跃。</li>
             <li><b>上帝视角：</b>拖动平移，右键或双指环视与缩放，点区域圆环跳转，楼层图标切换。</li>
             <li><b>互动：</b>附近可用座位/工位会有微光，点击后走过去坐下或操作；地面点击可起身。点击人物与物件的既有功能保留。</li>
             <li><b>画质：</b>齿轮里的钻石图标切换自动、精细、高清；若设备卡顿自动保护可恢复。</li>

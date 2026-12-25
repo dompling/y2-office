@@ -21,3 +21,16 @@ export function interpolateMotion(previous:MotionPose|undefined,current:MotionPo
   const headingDelta=Math.atan2(Math.sin(current.heading-previous.heading),Math.cos(current.heading-previous.heading));
   return {x:previous.x+(current.x-previous.x)*a,y:current.y,z:previous.z+(current.z-previous.z)*a,heading:previous.heading+headingDelta*a};
 }
+
+/** A brief collision stall should not restart the walk cycle every other
+ * fixed tick. Real input release / arrival cancels immediately; this cue
+ * only affects the animation, never collision or physical displacement. */
+export type LocomotionCue={grace:number;speed:number};
+export function locomotionCue(previous:LocomotionCue,dt:number,intent:boolean,actualSpeed:number):LocomotionCue{
+  if(!intent)return {grace:0,speed:0};
+  const el=Math.max(0,dt),speed=Math.max(0,actualSpeed);
+  const grace=speed>.03?.12:Math.max(0,previous.grace-el);
+  if(grace===0)return {grace:0,speed:0};
+  const k=-Math.expm1(-12*el);
+  return {grace,speed:previous.speed>0?previous.speed+(speed-previous.speed)*k:speed};
+}

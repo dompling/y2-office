@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {joystickVector,combineMovement,interpolateMotion} from "../client/src/engine/motionPresentation";
+import {joystickVector,combineMovement,interpolateMotion,locomotionCue} from "../client/src/engine/motionPresentation";
 import {RuntimeClock} from "../client/src/engine/runtimeClock";
 import {relativeMotion} from "../client/src/engine/cameraInput";
 test("radial deadzone, signed axes, magnitude clamp, no double scaling",()=>{
@@ -33,4 +33,16 @@ test("display advances on 120Hz zero-tick frames, authoritative fixed speed and 
  const a=replay(30),b=replay(60),c=replay(120);assert.equal(a.x,b.x);assert.equal(b.x,c.x);assert.ok(Math.abs(a.x-2.05)<1e-8);
  assert.ok(c.display.slice(8).every((x,i,rows)=>i===0||x>rows[i-1]!));
  assert.ok(Math.abs(a.display.at(-1)!-c.display.at(-1)!)<1e-8);
+});
+
+test("brief stalls preserve one locomotion cue; explicit release or sustained collision stops it",()=>{
+ let cue=locomotionCue({grace:0,speed:0},1/30,true,2.05);
+ assert.equal(cue.speed,2.05);assert.equal(cue.grace,.12);
+ cue=locomotionCue(cue,1/30,true,0);
+ assert.ok(cue.grace>0&&cue.speed>0&&cue.speed<2.05);
+ cue=locomotionCue(cue,1/30,true,2.05);
+ assert.ok(cue.grace>0&&cue.speed>0);
+ assert.deepEqual(locomotionCue(cue,1/30,false,0),{grace:0,speed:0});
+ for(let i=0;i<4;i++)cue=locomotionCue(cue,1/30,true,0);
+ assert.deepEqual(cue,{grace:0,speed:0});
 });

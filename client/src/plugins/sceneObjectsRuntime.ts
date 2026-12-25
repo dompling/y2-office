@@ -2,7 +2,7 @@ import * as THREE from "three";
 import type { SceneObjectPlugin } from "../maps/sceneObjects";
 import type { AssetSession,AssetLease } from "./assetRuntime";
 import type { GLTF } from "three/addons/loaders/GLTFLoader.js";
-import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { parseEmbeddedGltf } from "./embeddedTextures";
 import { disposeObjectTrees } from "./disposal";
 
 export interface ObjectState{attentionCount:number;musicPlaying:boolean;time:number;dt:number;reduced:boolean}
@@ -75,7 +75,7 @@ registerSceneObjectFactory("task-badge",async(def,ctx)=>{
  * without changing OfficeScene. No downloaded executable code is accepted. */
 registerSceneObjectFactory("model",async(def,ctx)=>{
   if(def.kind!=="model")throw new Error("Wrong model descriptor");
-  const lease=ctx.takePreparedModel?.(def.id)??await ctx.assets.acquire(def.asset,b=>new GLTFLoader().parseAsync(b,""),{
+  const lease=ctx.takePreparedModel?.(def.id)??await ctx.assets.acquire(def.asset,parseEmbeddedGltf,{
     priority:def.asset.required?50:1,dispose:g=>disposeObjectTrees([g.scene])});
   const root=lease.value.scene;
   if(ctx.assets.signal.aborted){disposeObjectTrees([root]);lease.release();throw new Error("Map unloaded");}
