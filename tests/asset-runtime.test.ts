@@ -67,6 +67,29 @@ test("queue priority and asset lease; close cancels queued and in-flight, dispos
   await started;pending.close();await assert.rejects(loading,/closed/);await assert.rejects(queued,/closed/);
   finishParse(1);await new Promise(r=>setTimeout(r,0));assert.equal(disposed,1);assert.equal(assetCacheStats().leases,0);
 });
+test("verified transport can overlap first-frame gate without parsing early",async()=>{
+  clearAssetCache();let reached=()=>{},open=()=>{},fetched=0,parsed=0;
+  const held=new Promise<void>(r=>open=r),waiting=new Promise<void>(r=>reached=r);
+  const sha256=createHash("sha256").update(bytes).digest("hex");
+  mock(async()=>{fetched++;return response(bytes);});
+  const s=new AssetSession(2);const pending=s.acquire({...resource("gated"),sha256},async b=>{parsed++;return parse(b);},
+    {attempts:1,beforeParse:()=>{reached();return held;}});
+  await waiting;assert.equal(fetched,1);assert.equal(parsed,0);open();
+  const value=await pending;assert.equal(parsed,1);assert.equal(value.value,bytes.byteLength);s.close();
+  // Integrity failure must never reach the gate or the parser.
+  const bad=new AssetSession(1);let called=false;
+  await assert.rejects(bad.acquire({...resource("gated-bad"),sha256:"0".repeat(64)},parse,{attempts:1,beforeParse:async()=>{called=true;}}),/hash mismatch/);
+  assert.equal(called,false);bad.close();clearAssetCache();
+});
+test("closing while gated cancels parser and never creates a lease",async()=>{
+  clearAssetCache();let reached=()=>{},open=()=>{},parsed=0;
+  const gate=new Promise<void>(r=>open=r),waiting=new Promise<void>(r=>reached=r);
+  mock(async()=>response(bytes));const s=new AssetSession(1);
+  const pending=s.acquire(resource("cancel-gate"),async b=>{parsed++;return parse(b);},
+    {beforeParse:()=>{reached();return gate;}});
+  await waiting;s.close();await assert.rejects(pending,/closed/);open();await new Promise(r=>setTimeout(r,0));
+  assert.equal(parsed,0);assert.equal(assetCacheStats().leases,0);clearAssetCache();
+});
 test("compressed and expanded byte budgets reject oversized resource",async()=>{
   clearAssetCache();mock(async()=>response(gzipSync(bytes)));const s=new AssetSession(1);
   await assert.rejects(s.acquire({...resource("budget"),maxDecodedBytes:10},parse),/budget/);s.close();

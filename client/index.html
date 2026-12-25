@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
@@ -8,11 +8,70 @@
          lives outside the space's routes and fails auth. -->
     <link rel="icon" href="data:," />
     <title>AI 打工团队办公室</title>
-    <script src="./src/main.tsx" type="module" data-y2-entry></script>
+    <style>
+      #y2-startup { position:fixed; inset:0; z-index:2147483000; display:grid; place-items:center; padding:24px; box-sizing:border-box; min-height:100dvh; overflow:auto; background:radial-gradient(ellipse at 64% 18%,#fcf0df,#e6dcd1 57%,#c7d0d7); color:#283f56; font:14px/1.6 system-ui,sans-serif }
+      #y2-startup[hidden], #y2-startup progress[hidden] { display:none }
+      #y2-startup article { width:min(100%,350px); text-align:center; box-sizing:border-box; padding:24px 20px; border-radius:26px; background:#fffaf5eb; box-shadow:0 18px 68px #344c652c }
+      #y2-startup svg { width:154px; height:auto; display:block; margin:auto }
+      #y2-startup h1 { margin:9px 0 0; font-size:24px; letter-spacing:.13em }
+      #y2-startup p { margin:10px 0 }
+      #y2-startup small { display:block; color:#596c79; overflow-wrap:anywhere }
+      #y2-startup progress { display:block; width:100%; accent-color:#648eaa; height:10px; margin:15px auto }
+      #y2-startup a { display:inline-flex; color:#365c79; text-decoration:underline; padding:10px; justify-content:center; align-items:center; min-height:24px }
+    </style>
   </head>
   <body>
     <div
       data-generated-space-root=""
     ></div>
+    <!-- This is part of the document, NOT an image/module needed before the
+         main bundle. Leave the retry link usable even when all JS fails. -->
+    <section id="y2-startup" aria-label="Y2 事务所加载" role="region">
+      <article>
+        <svg viewBox="0 0 200 132" fill="none" aria-hidden="true">
+          <rect x="8" y="20" width="184" height="106" rx="21" fill="#e5d3bb"/>
+          <rect x="20" y="8" width="160" height="105" rx="18" fill="#f7efdf"/>
+          <rect x="39" y="23" width="48" height="45" rx="6" fill="#a4c0d1" stroke="#5d7a92" stroke-width="3"/>
+          <path d="M63 23V68M39 46H87" stroke="#f8f6f0" stroke-width="3"/>
+          <rect x="104" y="53" width="48" height="36" rx="6" fill="#bb8f66"/>
+          <rect x="113" y="40" width="31" height="23" rx="4" fill="#526b89"/>
+          <rect x="121" y="48" width="16" height="3" rx="1.5" fill="#ccede1"/>
+          <rect x="36" y="79" width="128" height="20" rx="8" fill="#dfc4a8"/>
+          <circle cx="72" cy="80" r="10" fill="#e8ac87"/><path d="M60 99v-5c0-7 5-11 12-11s12 4 12 11v5Z" fill="#7797b3"/>
+          <circle cx="126" cy="80" r="10" fill="#f0b999"/><path d="M114 99v-5c0-7 5-11 12-11s12 4 12 11v5Z" fill="#8daaa6"/>
+        </svg>
+        <h1>Y2 事务所</h1>
+        <small data-boot-version>等待读取当前构建标识</small>
+        <p data-boot-stage aria-live="polite">正在请求应用入口</p>
+        <progress data-boot-progress aria-label="当前资源进度" hidden></progress>
+        <small data-boot-detail aria-live="polite">入口大小未知。如果持续无法进入，请检查网络后重试。</small>
+        <a href="" data-boot-retry>重试打开</a>
+        <noscript><p>需要启用 JavaScript 才能进入办公室。</p></noscript>
+      </article>
+    </section>
+    <script>
+      // Classic inline observer, not a second module entry. Static shell
+      // and retry remain even if the embedding host blocks inline scripts.
+      (() => {
+        const shell = document.getElementById('y2-startup');
+        if (!shell) return;
+        const stage = shell.querySelector('[data-boot-stage]');
+        const detail = shell.querySelector('[data-boot-detail]');
+        const offline = () => {
+          if (shell.hidden || shell.dataset.bootStarted) return;
+          stage.textContent = '网络已断开';
+          detail.textContent = '恢复连接后点击重试。尚未进入场景。';
+        };
+        if (!navigator.onLine) offline();
+        window.addEventListener('offline', offline);
+        window.addEventListener('error', e => {
+          if (e.target instanceof HTMLScriptElement && e.target.hasAttribute('data-y2-entry') && !shell.hidden) {
+            stage.textContent = '应用入口加载失败';
+            detail.textContent = '未开始场景下载，请检查网络或重新打开。';
+          }
+        }, true);
+      })();
+    </script>
+    <script src="./src/main.tsx" type="module" data-y2-entry></script>
   </body>
 </html>

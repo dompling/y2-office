@@ -95,7 +95,7 @@ export function generateCompiledDelivery() {
     const text = header+"export default "+JSON.stringify(payload)+";\n";
     atomicText(join(outputDir, module), text);
     imports.push("import asset"+i+" from "+JSON.stringify("../../assets/"+name)+";");
-    registrations.push("registerCompiledDelivery(asset"+i+", () => import("+JSON.stringify("./"+module)+").then(m => m.default), "+JSON.stringify(name)+", "+JSON.stringify(payload.sha256)+");");
+    registrations.push("registerCompiledDelivery(asset"+i+", () => import("+JSON.stringify("./"+module)+").then(m => m.default), "+JSON.stringify(name)+", "+JSON.stringify(payload.sha256)+", "+JSON.stringify(transferBytes)+");");
     entries.push({name,module,transferBytes,decodedBytes,sha256:payload.sha256,moduleBytes:Buffer.byteLength(text)});
   }
   // Publish the registry only after all independent payloads are complete.

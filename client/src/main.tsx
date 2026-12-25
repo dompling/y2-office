@@ -1,29 +1,18 @@
-import { spaceQueryClient } from "@hatch/space-sdk/client";
-import { QueryClientProvider } from "@tanstack/react-query";
-import { StrictMode } from "react";
-import { createRoot } from "react-dom/client";
-import { App } from "./App";
-import "./plugins/.compiled-delivery/index";
-import "./theme.css";
-
-const rootEl = document.querySelector<HTMLElement>("[data-generated-space-root]");
-if (!rootEl) {
-  throw new Error("missing generated space root element");
+// Keep the first executable request lightweight and start the independent
+// app/bootstrap and build metadata imports together. A shared tiny static
+// dependency must not serialize the bootstrap behind another round trip.
+const shell=document.getElementById("y2-startup");
+function bootStage(stage:string,detail:string){
+  if(!shell||shell.hidden)return;
+  const s=shell.querySelector("[data-boot-stage]"),d=shell.querySelector("[data-boot-detail]");
+  if(s)s.textContent=stage;if(d)d.textContent=detail;
 }
-
-// If you edit this file: keep `<QueryClientProvider client={spaceQueryClient}>`
-// wrapping the app (every space shares the SDK's QueryClient), and keep
-// BOTH the `hatch-space-root` class AND the `data-hatch-space-root`
-// attribute on the outer div. The SDK styles select on
-// `.hatch-space-root[data-hatch-space-root]` to apply mobile safe-area
-// insets (notches, gesture bars, etc.), correct viewport sizing, and the
-// hosting header/chrome offsets — dropping either breaks layout silently.
-createRoot(rootEl).render(
-  <StrictMode>
-    <QueryClientProvider client={spaceQueryClient}>
-      <div className="hatch-space-root" data-hatch-space-root>
-        <App />
-      </div>
-    </QueryClientProvider>
-  </StrictMode>,
-);
+if(shell)shell.dataset.bootStarted="true";
+bootStage("正在加载应用","应用模块由浏览器读取，实时传输大小未知。");
+const boot=import("./bootstrapApp");
+if(shell){
+  void Promise.all([import("../../server/src/buildTag"),import("../../server/src/buildIdentity.generated")]).then(([tag,identity])=>{
+    const version=shell.querySelector("[data-boot-version]");if(version)version.textContent=`${tag.OFFICE_BUILD_TAG} · ${identity.OFFICE_BUILD_ID}`;
+  },()=>{const version=shell.querySelector("[data-boot-version]");if(version)version.textContent="当前构建标识暂未读取";});
+}
+void boot.catch(err=>{bootStage("应用模块加载失败",err instanceof Error?err.message:String(err));});

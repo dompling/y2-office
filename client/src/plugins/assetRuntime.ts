@@ -18,6 +18,11 @@ export interface AssetStatus {
   total: number;
   error?: string;
   cacheHit?: boolean;
+  cacheSource?:"memory"|"persistent";
+  /** Actual readable HTTP response body bytes. Header totals are only
+   * comparable to that stream on same-origin, unencoded responses.
+   * Lazy JS-module imports cannot expose in-flight transfer bytes. */
+  transfer?: {kind:"http"|"module";loaded:number;total:number|null;elapsedMs:number};
   addressAttempts?: readonly AssetAddressAttempt[];
 }
 type Notify = (status: AssetStatus) => void;
@@ -33,9 +38,9 @@ type CompiledDeliveryLoader=()=>Promise<{base64:string;sha256:string}>;
 // Registration is performed by the build-generated application bootstrap;
 // untrusted declarative resources have neither this exact import nor the
 // compiled provenance Symbol. No fetch URL is taken from a JSON manifest.
-type CompiledDelivery={load:CompiledDeliveryLoader;source:string;sha256?:string};
+type CompiledDelivery={load:CompiledDeliveryLoader;source:string;sha256?:string;packageBytes?:number};
 const compiledDeliveries=new Map<string,CompiledDelivery>();
-export function registerCompiledDelivery(url:string,loader:CompiledDeliveryLoader,sourceName?:string,sha256?:string){
+export function registerCompiledDelivery(url:string,loader:CompiledDeliveryLoader,sourceName?:string,sha256?:string,packageBytes?:number){
   // The original source name is generated from the real static import.
   // A private SDK may emit a signed URL or another transport string. Do
   // not make the entire app fail to initialize just because its import
@@ -43,11 +48,18 @@ export function registerCompiledDelivery(url:string,loader:CompiledDeliveryLoade
   const source=sourceName??COMPILED_ASSET.exec(compiledDeliveryPath(url)??"")?.[1];
   if(typeof url!=="string"||!url||!source||!/^[-A-Za-z0-9._]+\.(?:glb\.gz|jpg)$/i.test(source)||
       typeof loader!=="function"||compiledDeliveries.has(url)||
-      sha256!==undefined&&!/^[0-9a-f]{64}$/.test(sha256))throw new Error("Invalid or duplicate compiled delivery registration");
-  compiledDeliveries.set(url,{load:loader,source,sha256});
+      sha256!==undefined&&!/^[0-9a-f]{64}$/.test(sha256)||
+      packageBytes!==undefined&&(!Number.isSafeInteger(packageBytes)||packageBytes<=0||packageBytes>25*1024*1024))
+    throw new Error("Invalid or duplicate compiled delivery registration");
+  compiledDeliveries.set(url,{load:loader,source,sha256,packageBytes});
 }
 type AddressCandidate={url:string;sources:string[]};
-type ResolvedResource=AssetResource & {readonly candidates:readonly AddressCandidate[];readonly compiled:boolean;readonly delivery?:CompiledDelivery};
+type ResolvedResource=AssetResource & {readonly candidates:readonly AddressCandidate[];readonly compiled:boolean;readonly delivery?:CompiledDelivery;readonly contentDiskIdentity?:string};
+/** The build's source-package bytes (gzip GLB or JPEG), not HTTP Content-Encoding,
+ * decoded GLB size, or the size of the generated JS fallback module. */
+export function compiledPackageBytes(r:AssetResource):number|undefined {
+  return r[compiledAsset]===true?compiledDeliveries.get(r.url)?.packageBytes:undefined;
+}
 const cacheKey=(r:ResolvedResource)=>JSON.stringify([r.id,r.version,r.kind,r.candidates.map(c=>c.url),r.compiled,r.delivery?r.url:null,r.sha256??null]);
 function forget(key: string) {
   const prior = cache.get(key);
@@ -258,6 +270,19 @@ function actualCompiledContext():CompiledAddressContext{
   return {pageHref,baseHref,moduleHref:import.meta.url,effectiveOrigin:globalThis.origin??loc?.origin,
     secureContext:globalThis.isSecureContext,entryHref,assetBaseHref};
 }
+/** Stable byte reuse is deliberately narrower than general delivery.
+ * The trusted code already contains exactly these pinned bytes, not
+ * arbitrary user/manifest data. Only an ordinary same-origin page with
+ * unsigned same-origin resource candidates can ignore emitted build paths.
+ * The complete page identity (including query) is kept in the eventual
+ * digest, never stored as a raw URL. Opaque/blob views and cross-origin or
+ * signed resource candidates keep the existing URL-bound disk key. */
+export function compiledContentDiskIdentity(ctx:CompiledAddressContext,candidates:readonly string[],id:string,kind:string,source:string,sha256:string):string|undefined {
+  const page=safeHttpAddress(ctx.pageHref,ctx.secureContext===true);
+  if(!page||ctx.effectiveOrigin!==page.origin||!candidates.length||!/^[0-9a-f]{64}$/.test(sha256))return;
+  if(candidates.some(raw=>{const url=safeHttpAddress(raw,ctx.secureContext===true);return !url||url.origin!==page.origin||!!url.search;}))return;
+  return JSON.stringify(["y2-compiled-content-v2",page.href,id,kind,source,sha256]);
+}
 function addressLabel(value:string|undefined):string{
   if(!value)return "missing";
   try{const u=new URL(value);return /^https?:$/.test(u.protocol)?u.origin:u.protocol;}catch{return "invalid";}
@@ -425,7 +450,7 @@ export class AssetSession {
     this.releases.add(release);return release;
   }
   async acquire<T>(resource:AssetResource,parse:(bytes:ArrayBuffer,signal:AbortSignal)=>Promise<T>,
-    options:{priority?:number;attempts?:number;dispose?:(value:T)=>void}={}):Promise<AssetLease<T>> {
+    options:{priority?:number;attempts?:number;dispose?:(value:T)=>void;beforeParse?:()=>Promise<void>}={}):Promise<AssetLease<T>> {
     if(this.closed)throw abortError();
     const resolved=this.resolveResource(resource);
     const value=await this.loadResolved(resolved,parse,options);
@@ -444,7 +469,7 @@ export class AssetSession {
     }};
   }
   async load<T>(resource: AssetResource, parse: (bytes: ArrayBuffer, signal: AbortSignal) => Promise<T>,
-    options: { priority?: number; attempts?: number; dispose?: (value:T) => void } = {}): Promise<T> {
+    options: { priority?: number; attempts?: number; dispose?: (value:T) => void; beforeParse?:()=>Promise<void> } = {}): Promise<T> {
     if(this.closed)throw abortError();
     return this.loadResolved(this.resolveResource(resource),parse,options);
   }
@@ -467,7 +492,10 @@ export class AssetSession {
       const candidates=compiled?candidateUrls(resource,delivery):[{url:sameOriginUrl(resource.url).href,sources:["validated same origin"]}];
       if(delivery?.sha256!==undefined&&resource.sha256!==undefined&&delivery.sha256!==resource.sha256)
         throw new Error("Compiled asset integrity pin mismatch");
-      return {...resource,sha256:resource.sha256??delivery?.sha256,candidates,compiled,delivery};
+      const sha256=resource.sha256??delivery?.sha256;
+      const contentDiskIdentity=compiled&&delivery?.sha256&&delivery.sha256===sha256?
+        compiledContentDiskIdentity(actualCompiledContext(),candidates.map(c=>c.url),resource.id,resource.kind,delivery.source,sha256):undefined;
+      return {...resource,sha256,candidates,compiled,delivery,contentDiskIdentity};
     }
     catch(err){
       const message=err instanceof Error?err.message:String(err);
@@ -476,7 +504,7 @@ export class AssetSession {
     }
   }
   private loadResolved<T>(resource: ResolvedResource, parse: (bytes: ArrayBuffer, signal: AbortSignal) => Promise<T>,
-    options: { priority?: number; attempts?: number; dispose?: (value:T) => void }): Promise<T> {
+    options: { priority?: number; attempts?: number; dispose?: (value:T) => void; beforeParse?:()=>Promise<void> }): Promise<T> {
     if (this.closed) return Promise.reject(abortError());
     this.emit({ id: resource.id, phase: "queued", attempt: 1, loaded: 0, total: 0 });
     return new Promise<T>((resolve, reject) => {
@@ -494,7 +522,7 @@ export class AssetSession {
   }
   private async perform<T>(r:ResolvedResource,
     parse:(bytes:ArrayBuffer,signal:AbortSignal)=>Promise<T>,
-    options:{attempts?:number;dispose?:(value:T)=>void}):Promise<T>{
+    options:{attempts?:number;dispose?:(value:T)=>void;beforeParse?:()=>Promise<void>}):Promise<T>{
     const key=cacheKey(r),maxAttempts=Math.max(1,Math.min(3,options.attempts??2));
     const history:AssetAddressAttempt[]=[],attemptedUrls=new Set<string>();
     // Only immutable, externally pinned resources are eligible. For v2 data
@@ -532,8 +560,10 @@ export class AssetSession {
       }
     };
     let loaded=0,total=0;
+    let transfer:AssetStatus["transfer"];
+    let transferStart=0;
     const publish=(phase:AssetPhase,round:number,extra:Partial<AssetStatus>={})=>
-      this.emit({id:r.id,phase,attempt:round,loaded,total,...extra});
+      this.emit({id:r.id,phase,attempt:round,loaded,total,transfer:transfer?{...transfer,elapsedMs:performance.now()-transferStart}:undefined,...extra});
     const verify=async(raw:Uint8Array,signal:AbortSignal,bump:()=>void,deliveryHash?:string)=>{
       let out=raw;
       if(r.kind==="glb"&&raw[0]===0x1f&&raw[1]===0x8b){
@@ -552,14 +582,29 @@ export class AssetSession {
       if(signal.aborted)throw abortError();
       return bytes;
     };
+    let parseGatePassed=false;
+    const waitParseGate=async(c:AbortController)=>{
+      if(!options.beforeParse||parseGatePassed)return;
+      // Keep a waiting parser cancellable even if its caller never resolves
+      // a gate (unmount, hidden document, or test adapter).
+      let cancel:()=>void=()=>{};
+      try{
+        const aborted=new Promise<never>((_,reject)=>{
+          cancel=()=>reject(c.signal.reason??abortError());
+          if(c.signal.aborted)cancel();else c.signal.addEventListener("abort",cancel,{once:true});
+        });
+        await Promise.race([Promise.resolve().then(options.beforeParse),aborted]);ensureOpen();if(c.signal.aborted)throw abortError();
+        parseGatePassed=true;
+      }finally{c.signal.removeEventListener("abort",cancel);}
+    };
     const decode=async(bytes:ArrayBuffer,round:number,cacheHit=false)=>{
       if(bytes.byteLength>r.maxDecodedBytes)throw new Error("Cached asset exceeds decoded byte budget");
       if(cacheHit&&r.sha256!==undefined)await assertIntegrity(r,bytes);
       publish("decoding",round,{cacheHit});
-      return run(45_000,c=>parse(bytes,c.signal),options.dispose);
+      return run(45_000,async c=>{await waitParseGate(c);return parse(bytes,c.signal);},options.dispose);
     };
     const http=async(candidate:AddressCandidate,round:number)=>run(60_000,async(controller)=>{
-      loaded=total=0;publish("fetching",round);
+      loaded=total=0;transferStart=performance.now();transfer={kind:"http",loaded:0,total:null,elapsedMs:0};publish("fetching",round);
       let stall:ReturnType<typeof setTimeout>|undefined,stalled=false;
       const bump=()=>{
         if(stall!==undefined)clearTimeout(stall);
@@ -590,7 +635,14 @@ export class AssetSession {
         const limit=Math.max(r.maxTransferBytes,r.maxDecodedBytes);
         if(total>limit)throw new Error("Declared transfer exceeds asset budget");
         if(!response.body)throw new Error("Asset response has no readable body");
-        const raw=await collect(response.body,limit,controller.signal,n=>{loaded=n;bump();publish("fetching",round);});
+        // A Fetch stream is content-decoded. Never divide by the compressed
+        // Content-Length, nor assume an unexposed CORS header is identity.
+        const encoding=response.headers.get("content-encoding");
+        transfer={kind:"http",loaded:0,total:response.type==="basic"&&(!encoding||encoding.toLowerCase()==="identity")&&total>0?total:null,elapsedMs:0};
+        const raw=await collect(response.body,limit,controller.signal,n=>{
+          loaded=n;transfer={kind:"http",loaded:n,total:transfer?.total&&n<=transfer.total?transfer.total:null,elapsedMs:0};
+          bump();publish("fetching",round);
+        });
         publish("decoding",round);
         return {bytes:await verify(raw,controller.signal,bump),cacheable};
       }catch(error){
@@ -601,7 +653,7 @@ export class AssetSession {
     const moduleBytes=async(round:number)=>{
       const delivery=r.delivery;if(!delivery)throw new Error("No compiled module delivery");
       return run(60_000,async(controller)=>{
-        loaded=total=0;publish("fetching",round);
+        loaded=total=0;transferStart=performance.now();transfer={kind:"module",loaded:0,total:null,elapsedMs:0};publish("fetching",round);
         const payload=await delivery.load();
 
         if(controller.signal.aborted)throw abortError();
@@ -628,7 +680,7 @@ export class AssetSession {
           cache.delete(key);cache.set(key,cached);loaded=total=cached.byteLength;
           const value=await decode(cached,round,true);
           if(this.closed){options.dispose?.(value);throw abortError();}
-          publish("ready",round,{cacheHit:true,addressAttempts:[...history]});
+          publish("ready",round,{cacheHit:true,cacheSource:"memory",addressAttempts:[...history]});
           return value;
         }catch(error){
           // Keep the existing fail-closed semantics for a corrupted cached
@@ -638,11 +690,24 @@ export class AssetSession {
         }
       }
       if(round===1&&persistable){
-        diskKey=await persistentAssetKey("y2-verified-v1:"+key);
+        diskKey=await persistentAssetKey(r.contentDiskIdentity??"y2-verified-v1:"+key);
         ensureOpen();
-        const disk=diskKey?await readPersistentAsset(diskKey,r.maxDecodedBytes):undefined;
+        // The first real draw can occupy the main thread longer than an
+        // optional IDB deadline. Don't misclassify a valid background cache
+        // as missing while that draw is in flight. Non-persistent delivery
+        // still reads/validates transport bytes during the first frame.
+        if(diskKey&&options.beforeParse)await run(45_000,waitParseGate);
+        let disk=diskKey?await readPersistentAsset(diskKey,r.maxDecodedBytes):undefined;
+        let foundKey=diskKey;
+        // The first update can still reuse the old URL-bound record when
+        // its exact old transport identity matches; migrate only validated
+        // bytes, never claim an unverified entry as a hit.
+        if(!disk&&diskKey&&r.contentDiskIdentity){
+          const legacy=await persistentAssetKey("y2-verified-v1:"+key);
+          if(legacy&&legacy!==diskKey){disk=await readPersistentAsset(legacy,r.maxDecodedBytes);if(disk)foundKey=legacy;}
+        }
         ensureOpen();
-        if(disk&&diskKey){
+        if(disk&&diskKey&&foundKey){
           try{
             // No stored digest is trusted. Re-run format & authoritative
             // manifest/build hash checks before invoking the real parser.
@@ -650,12 +715,14 @@ export class AssetSession {
             loaded=total=disk.byteLength;
             const value=await decode(disk,round,true);
             if(this.closed){options.dispose?.(value);throw abortError();}
+            if(foundKey!==diskKey)try{await assertIntegrity(r,disk);await writePersistentAsset(diskKey,disk);}catch{/* optional migration */}
+            if(this.closed){options.dispose?.(value);throw abortError();}
             retain(key,disk);
-            publish("ready",round,{cacheHit:true,addressAttempts:[...history]});
+            publish("ready",round,{cacheHit:true,cacheSource:"persistent",addressAttempts:[...history]});
             return value;
           }catch(error){
             ensureOpen();last=error;
-            await removePersistentAsset(diskKey);
+            await removePersistentAsset(foundKey);
             ensureOpen();
             // A corrupt on-disk cache is not a network attempt. Still try the
             // ordinary validated transports, even with attempts:1.

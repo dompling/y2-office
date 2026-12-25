@@ -1,3 +1,4 @@
+import {showStartup,finishStartup} from "./startupStatus";
 import { AutonomyPanel, useAutonomy } from "./AutonomyPanel";
 import {
   useEffect,
@@ -371,6 +372,13 @@ export function App() {
       cancelled = true;
     };
   }, [sceneLoadEpoch]);
+
+  useEffect(()=>{
+    if(office.isPending)showStartup("正在连接事务所","等待成员和当前任务，尚未开始场景下载。");
+    else if(!office.data)finishStartup("application-error"); // expose the existing RPC retry UI
+    else if(sceneLoadFailed)finishStartup("application-error"); // expose the actual module retry UI
+    else if(!SceneComp)showStartup("正在加载场景引擎","浏览器模块下载进度不可直接观测。");
+  },[office.isPending,!!office.data,sceneLoadFailed,!!SceneComp]);
 
   // Game-style drawer opened from scene objects (公告栏/任务板/老板桌/…).
   const [drawer, setDrawer] = useState<

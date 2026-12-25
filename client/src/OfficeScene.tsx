@@ -1,3 +1,4 @@
+import {deferCoveredStartupDraw,showStartup,finishStartup,describeAsset,StartupPackageLedger} from "./startupStatus";
 import { beginLounger,advanceLounger,requestLoungerExit,sampleLounger,validateLoungerPlan,LOUNGER_CLIPS,type LoungerPlan,type LoungerState,type LoungerClip,type LoungerPhase } from "./engine/loungerMotion";
 import { supportedStationAction } from "./engine/stationPose";
 import type { AutonomyCommand, AutonomyMap, AutonomyReceipt, AutonomyScene } from "./AutonomyPanel";
@@ -42,7 +43,7 @@ import {
 } from "./maps";
 import { getRolePlugin, mintTemplate, type RolePlugin } from "./plugins/characters";
 import { pluginRegistry } from "./plugins";
-import { AssetSession, assetCacheStats, type AssetStatus, type AssetLease } from "./plugins/assetRuntime";
+import { AssetSession, compiledPackageBytes, assetCacheStats, type AssetStatus, type AssetLease } from "./plugins/assetRuntime";
 import { PerformanceProbe,gamePerfEnabled } from "./engine/performanceProbe";
 import { StaticMapBatches,STATIC_PICK_LAYER,staticBatchEnabled } from "./engine/staticMapBatches";
 import { PreparedAssets } from "./engine/preparedAssets";
@@ -670,6 +671,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
   const [webglErrorDetail, setWebglErrorDetail] = useState("");
   const contextRetryRef = useRef({ count: 0, windowStart: 0 });
   const [sceneReady, setSceneReady] = useState(false);
+  const [playable,setPlayable]=useState(false);
+  const roleRetryRef=useRef<(()=>void)|null>(null);
   const [sceneEpoch, setSceneEpoch] = useState(0);
   // Building + character model loading, with real progress: a bare
   // "加载中…" once left the owner staring at a pill with no end.
@@ -679,7 +682,15 @@ function OfficeSceneRuntime(props: RuntimeProps) {
     loaded: number;
     total: number;
     attempt: number;
+    resourceDetail?:string;
+    packageSummary?:string;
+    resourceBytes?:{loaded:number;total:number};
   }>({ stage: "building", loaded: 0, total: 0, attempt: 1 });
+  useEffect(()=>{
+    if(loadStatus.stage!=="ready"||!loadStatus.packageSummary)return;
+    const timer=window.setTimeout(()=>setLoadStatus(previous=>previous.stage==="ready"?{...previous,packageSummary:undefined}:previous),4000);
+    return ()=>window.clearTimeout(timer);
+  },[loadStatus.stage,loadStatus.packageSummary]);
   const [zoneName, setZoneName] = useState("");
 
   // Scene API the React layer calls (mode switches, dialogue, jumps).
@@ -901,6 +912,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       propsRef.current.onWorldFailure(reason);
       setWebglErrorDetail(reason);
       setWebglError(true);
+      finishStartup("application-error");
       setSceneReady(true);
       return undefined;
     }
@@ -911,8 +923,11 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       let disposed = false;
       setLoungerUi(null);
       const perf=new PerformanceProbe(gamePerfEnabled(window.location.search));
-      let worldAssetsReady=false,worldReported=false;
-      const failWorld=(reason:string)=>{if(!disposed){worldAssetsReady=false;propsRef.current.onWorldFailure(reason);}};
+      let worldAssetsReady=false,worldReported=false,worldPlayable=false,mapPrepared=false;
+      let firstPlayableWake:(()=>void)|undefined;
+      setPlayable(false);roleRetryRef.current=null;
+      const failWorld=(reason:string)=>{if(!disposed){worldAssetsReady=false;propsRef.current.onWorldFailure(reason);
+        if(propsRef.current.worldActive&&!worldPlayable)finishStartup("application-error");}};
       const mapPlugin: OfficeMapPlugin = getMapPlugin(mapId);
       const manifest = pluginRegistry.get(mapPlugin.id);
       if (!manifest || manifest.kind !== "map") throw new Error("地图插件未注册");
@@ -924,6 +939,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       // subsequent voluntary wandering, including after a live change.
       const onReducedMotionChanged=()=>{reduced=reducedMotion.matches;};
       uiRef.current.setLoadStatus({ stage: "building", loaded: 0, total: 0, attempt: 1 });
+      if(propsRef.current.worldActive)showStartup("正在准备当前地图","仅装载当前地图的必要资源。");
       uiRef.current.setNearMemberId(null);
       uiRef.current.setControlledAuto(true);
 
@@ -1814,12 +1830,51 @@ function OfficeSceneRuntime(props: RuntimeProps) {
 
       type TemplateGltf = GLTF;
       let templateGltf: TemplateGltf | null = null;
-      const assetErrors: string[] = [];
+      let templateJob:Promise<TemplateGltf>|undefined;
+      let roleClips:THREE.AnimationClip[]|undefined;
+      function prepareSharedRig():Promise<TemplateGltf>{
+        if(templateGltf)return Promise.resolve(templateGltf);
+        if(!templateJob)templateJob=(async()=>{
+          if(!pluginRegistry.get("mint-template"))throw new Error("共享骨骼插件未注册");
+          const lease=await assetSession.acquire(mintTemplate,parseGltf,{priority:90,attempts:3,dispose:dropGltf});
+          const gltf=lease.value;
+          if(disposed){dropGltf(gltf);lease.release();throw new Error("场景已关闭");}
+          templateGltf=gltf;
+          return gltf;
+        })();
+        return templateJob;
+      }
+      const assetErrors: string[] = []; // map/prop errors, not reset on a role retry
+      const roleErrors=new Map<number,string>();
+      // Model group assignment alone occurs before all bindings/animations.
+      // Do not equate that partial state with a fully installed role.
+      const readyRoles=new Set<number>();
+      let templateError="";
+      let roleLoading=false;
+      let rolePhase=false;
       let lastAssetUi = 0;
       let rolesDone = 0;
       let rolesTotal = 0;
+      const standardAssets=[mapPlugin.modelAsset,mintTemplate,
+        ...mapPlugin.sceneObjects.flatMap(def=>def.kind==="model"?[def.asset]:[]),
+        ...roster.flatMap(person=>{const role=getRolePlugin(person);return role?[role.diffuse,...(role.accessory?[role.accessory]:[])]:[];})];
+      const packageLedger=new StartupPackageLedger(standardAssets.map(r=>({id:r.id,bytes:compiledPackageBytes(r)})));
       const assetSession = new AssetSession(lightProfile ? 2 : 3, (state: AssetStatus) => {
-        if (disposed || state.id !== mapPlugin.modelAsset.id) return;
+        if(disposed)return;
+        const isBuilding=state.id===mapPlugin.modelAsset.id;packageLedger.note(state);
+        if(perf.enabled){perf.mark("asset:"+state.id+":"+state.phase);if(state.phase==="ready")perf.asset("cache:"+state.id,state.cacheSource??"read");}
+        const summary=packageLedger.text();
+        const d=describeAsset(state);
+        const now=performance.now();
+        if(now-lastAssetUi>180||state.phase==="failed"||state.phase==="ready"){
+          lastAssetUi=now;
+          if(propsRef.current.worldActive&&!worldPlayable){
+            showStartup(state.id===mintTemplate.id?"同步准备共享角色骨骼":rolePhase?"正在准备人物":state.id.startsWith("character/")?"同步准备当前人物":state.phase==="decoding"?"正在准备地图模型与贴图":"正在下载当前地图",d.detail+"。"+summary,state.phase==="fetching"?d.bytes:undefined);
+          }
+          if(!rolePhase&&isBuilding)uiRef.current.setLoadStatus({stage:"building",loaded:0,total:0,attempt:state.attempt,resourceDetail:d.detail,resourceBytes:d.bytes,packageSummary:summary});
+          else if(rolePhase)uiRef.current.setLoadStatus({stage:"people",loaded:rolesDone,total:rolesTotal,attempt:state.attempt,resourceDetail:d.detail,resourceBytes:d.bytes,packageSummary:summary});
+        }
+        if(!isBuilding)return;
         if(perf.enabled){
           perf.mark("building-"+state.phase);
           perf.asset("buildingAttempt",state.attempt);
@@ -1827,11 +1882,6 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             perf.asset("buildingReportedBytes",state.loaded);
             perf.asset("buildingByteCacheHit",state.cacheHit??false);
           }
-        }
-        const now = performance.now();
-        if (state.phase === "fetching" && (state.loaded===0 || now-lastAssetUi>160 || (state.total>0 && state.loaded>=state.total))) {
-          lastAssetUi=now;
-          uiRef.current.setLoadStatus({stage:"building",loaded:state.loaded,total:state.total,attempt:state.attempt});
         }
       });
       const parseGltf = parseEmbeddedGltf;
@@ -1846,7 +1896,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       type RoleTextureBinding={spec:RolePlugin;base:THREE.Texture;materials:THREE.MeshStandardMaterial[];hd?:AssetLease<THREE.Texture>;pending:boolean;failed:boolean};
       const roleTextures:RoleTextureBinding[]=[];
       let hdSession:AssetSession|null=null;
-      const wantsHD=()=>propsRef.current.worldActive&&!propsRef.current.worldHold&&appliedQuality==="hd";
+      const wantsHD=()=>worldAssetsReady&&worldPlayable&&propsRef.current.worldActive&&!propsRef.current.worldHold&&appliedQuality==="hd";
       function clearHD(){
         hdSession?.close();hdSession=null;
         for(const b of roleTextures){
@@ -1881,15 +1931,44 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           }
         }});
       }
-      async function loadRoleModel(actor:Actor,spec:RolePlugin,gltf:TemplateGltf) {
+      function acquireRoleInputs(spec:RolePlugin,beforeParse?:()=>Promise<void>,priorityBump=0){
+        return Promise.allSettled([
+          assetSession.acquire(spec.diffuse,parseDiffuse,{dispose:disposeDecodedTexture,priority:20+priorityBump,beforeParse}),
+          spec.accessory ? assetSession.acquire(spec.accessory,parseGltf,{dispose:dropGltf,priority:10+priorityBump,beforeParse}) : Promise.resolve(null),
+        ] as const);
+      }
+      type RoleInputs=ReturnType<typeof acquireRoleInputs>;
+      type PrimaryInputs={actorId:number;specId:string;input:RoleInputs};
+      let primaryInputs:PrimaryInputs|undefined;
+      function disposePreparedRole(input:RoleInputs){
+        void input.then(([texture,accessory])=>{
+          if(texture.status==="fulfilled"){disposeDecodedTexture(texture.value.value);texture.value.release();}
+          if(accessory.status==="fulfilled"&&accessory.value){dropGltf(accessory.value.value);accessory.value.release();}
+        });
+      }
+      function dropPrimaryInputs(){if(primaryInputs){disposePreparedRole(primaryInputs.input);primaryInputs=undefined;}}
+      function takePrimaryInputs(actor:Actor,spec:RolePlugin){
+        const early=primaryInputs;if(!early)return;
+        primaryInputs=undefined;
+        if(early.actorId===actor.person.id&&early.specId===spec.id)return early.input;
+        // A control change during the initial load cannot bind stale assets
+        // to the new character. Release the old, unmounted preparations.
+        disposePreparedRole(early.input);
+      }
+      function prepareCurrentRole(){
+        const actor=actors.find(a=>a.person.id===controlledIdRef.current),spec=actor&&getRolePlugin(actor.person);
+        if(!actor||!spec||!pluginRegistry.get(spec.id)||primaryInputs)return;
+        perf.mark("startup-primary-prefetch");
+        // The map and shared rig are queued first. Required map props retain
+        // priority 50; this independent character input may use a freed slot
+        // but is not installed until both map and skeleton are validated.
+        primaryInputs={actorId:actor.person.id,specId:spec.id,input:acquireRoleInputs(spec,undefined,20)};
+      }
+      async function loadRoleModel(actor:Actor,spec:RolePlugin,gltf:TemplateGltf,beforeParse?:()=>Promise<void>) {
         const ownerId = `p:${actor.person.id}`;
         // A role is only swapped in when its own texture and accessories
-        // are ready. A partial failed role retains the identifiable
-        // procedural character rather than everyone's same white model.
-        const [texResult,accResult]=await Promise.allSettled([
-          assetSession.acquire(spec.diffuse,parseDiffuse,{dispose:disposeDecodedTexture,priority:20}),
-          spec.accessory ? assetSession.acquire(spec.accessory,parseGltf,{dispose:dropGltf,priority:10}) : Promise.resolve(null),
-        ]);
+        // are ready. A partial failed role retains the identifiable proxy.
+        const [texResult,accResult]=await (takePrimaryInputs(actor,spec)??acquireRoleInputs(spec,beforeParse));
         if (disposed || texResult.status==="rejected" || accResult.status==="rejected") {
           if(texResult.status==="fulfilled"){disposeDecodedTexture(texResult.value.value);texResult.value.release();}
           if(accResult.status==="fulfilled" && accResult.value){dropGltf(accResult.value.value);accResult.value.release();}
@@ -1936,9 +2015,10 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             roleTextures.push({spec,base:diffuse,materials:skinMaterials,pending:false,failed:false});
             const mixer = new THREE.AnimationMixer(inner);
             actor.mixer = mixer;
-            actor.clips = new Map(
-              [...gltf.animations,...coffeeAnimations(gltf.animations)].map((clip) => [clip.name, mixer.clipAction(clip)]),
-            );
+            // Authored tracks are immutable during playback. Reuse the same
+            // generated carry/sip clips; each actor still owns its mixer/actions.
+            roleClips??=[...gltf.animations,...coffeeAnimations(gltf.animations)];
+            actor.clips = new Map(roleClips.map((clip) => [clip.name, mixer.clipAction(clip)]));
             actor.coffeeMug=inner.getObjectByName("CoffeeMug");
             if(actor.coffeeMug)actor.coffeeMug.visible=false;
             const chest = inner.getObjectByName("Chest");
@@ -2023,39 +2103,78 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       }
 
       async function activateRoles() {
+        if(disposed||roleLoading)return;
+        roleLoading=true;rolePhase=true;
         perf.mark("roles-start");
         const known = actors.map(actor=>({actor,spec:getRolePlugin(actor.person)})).filter(x=>x.spec!==undefined);
         rolesTotal=known.length;
-        uiRef.current.setLoadStatus({stage:"people",loaded:0,total:rolesTotal,attempt:1});
-        try {
-          if (!pluginRegistry.get("mint-template")) throw new Error("共享骨骼插件未注册");
-          templateGltf=(await assetSession.acquire(mintTemplate,parseGltf,{priority:100,attempts:3,dispose:dropGltf})).value;
-          if (disposed) return;
-          const gltf=templateGltf;
-          await Promise.all(known.map(async ({actor,spec})=>{
-            try {
-              if(!spec || !pluginRegistry.get(spec.id)) throw new Error("角色插件未注册");
-              await loadRoleModel(actor,spec,gltf);
-            } catch(err) { if (!disposed) assetErrors.push(err instanceof Error?err.message:String(err)); }
-            finally {
-              if(!disposed) {
-                rolesDone++;
-                canvas.dataset.roleModels=String(actors.filter(a=>a.model).length);
-                uiRef.current.setLoadStatus({stage:"people",loaded:rolesDone,total:rolesTotal,attempt:1});
-              }
+        const remaining=known.filter(x=>!readyRoles.has(x.actor.person.id));
+        rolesDone=known.length-remaining.length;
+        uiRef.current.setLoadStatus({stage:"people",loaded:rolesDone,total:rolesTotal,attempt:1});
+        templateError="";
+        for(const {actor} of remaining)roleErrors.delete(actor.person.id);
+        const load=async({actor,spec}:typeof known[number],beforeParse?:()=>Promise<void>)=>{
+          try{
+            if(!spec||!pluginRegistry.get(spec.id))throw new Error("角色插件未注册");
+            await loadRoleModel(actor,spec,templateGltf!,beforeParse);
+            if(!disposed){
+              if(!actor.model)throw Error("角色模型尚未完整安装");
+              readyRoles.add(actor.person.id);
             }
-          }));
-        } catch(err) { if(!disposed) assetErrors.push(err instanceof Error?err.message:String(err)); }
-        if(!disposed) {
-          canvas.dataset.roleModels=String(actors.filter(a=>a.model).length);
-          canvas.dataset.assetFailures=String(assetErrors.length);
+          }catch(err){if(!disposed)roleErrors.set(actor.person.id,err instanceof Error?err.message:String(err));}
+          finally{
+            if(!disposed){
+              rolesDone=readyRoles.size;
+              canvas.dataset.roleModels=String(readyRoles.size);
+              uiRef.current.setLoadStatus({stage:"people",loaded:rolesDone,total:rolesTotal,attempt:1});
+            }
+          }
+        };
+        try{
+          if(!templateGltf)await prepareSharedRig();
+          if(disposed)return;
+          // Current person first, not a fixed boss id (last selected role may
+          // be restored). Other actors still have their existing procedural
+          // proxy until a complete, validated role can replace it.
+          const main=remaining.find(x=>x.actor.person.id===controlledIdRef.current);
+          if(main)await load(main);
+          if(disposed)return;
+          // Start the bounded background byte reads now; do not gate network
+          // or integrity verification on a GPU frame. Only heavy scene/model
+          // parsing waits for the real first playable frame (or bounded wake).
+          const firstFrameGate=main&&readyRoles.has(main.actor.person.id)&&propsRef.current.worldActive&&!worldPlayable&&document.visibilityState==="visible"?
+            new Promise<void>(resolve=>{
+              const timer=window.setTimeout(done,2500);
+              function done(){window.clearTimeout(timer);firstPlayableWake=undefined;resolve();}
+              firstPlayableWake=done;
+            }):undefined;
+          if(disposed)return;
+          await Promise.all(remaining.filter(x=>x!==main).map(x=>load(x,firstFrameGate?()=>firstFrameGate:undefined)));
+        }catch(err){if(!disposed){templateError=err instanceof Error?err.message:String(err);if(!templateGltf)templateJob=undefined;}}
+        finally{roleLoading=false;}
+        if(!disposed){
+          const errors=[...assetErrors,...roleErrors.values(),...(templateError?[templateError]:[])];
+          const partialRole=known.some(x=>x.actor.model&&!readyRoles.has(x.actor.person.id));
+          const fullSceneRetry=assetErrors.length>0||partialRole;
+          const failureDetail=(errors.length&&navigator.onLine===false?"当前离线；恢复连接后可重试。\n":"")+errors.join("；")+
+            (errors.length&&fullSceneRetry?"\n需重新准备当前场景，避免重复装配未完成角色或物件。":"");
+          canvas.dataset.roleModels=String(readyRoles.size);
+          canvas.dataset.assetFailures=String(errors.length);
           perf.mark("roles-complete");
-          perf.asset("roleModels",actors.filter(a=>a.model).length);
-          if(assetErrors.length)failWorld(assetErrors.join("；"));else {worldAssetsReady=true;perf.mark("world-assets-ready");}
-          uiRef.current.setLoadStatus({
-            stage:assetErrors.length?"degraded":"ready",loaded:actors.filter(a=>a.model).length,total:rolesTotal,attempt:1,
-            detail:assetErrors.join("；"),
-          });
+          perf.asset("roleModels",readyRoles.size);
+          if(errors.length)failWorld(errors.join("；"));else{worldAssetsReady=true;perf.mark("world-assets-ready");}
+          // Verification/parse completion is not the final drawn frame.
+          // Keep preparing until the complete frame actually submits.
+          uiRef.current.setLoadStatus({stage:errors.length?"degraded":"people",loaded:readyRoles.size,total:rolesTotal,attempt:1,
+            detail:failureDetail,resourceDetail:errors.length?undefined:"模型已校验解析，等待完整绘制帧",packageSummary:packageLedger.text()});
+          // Retrying a failed model must not unload the building or the
+          // successful role instances. Required prop failures still use
+          // established scene retry; no navigation safety gate is bypassed.
+          // A rare post-assignment assembly failure may own partially
+          // attached GPU objects. The established scene retry safely frees
+          // those; never double-install that half-built actor. Ordinary
+          // download/parse failures have no model and retry in-place.
+          roleRetryRef.current=fullSceneRetry?null:()=>void activateRoles();
         }
       }
 
@@ -2369,7 +2488,10 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             const id=mapPlugin.id+"/"+(def.kind==="model"?def.id:def.kind);
             if(!pluginRegistry.get(id))throw new Error("场景物件插件未注册 "+id);
             const instance=await mountSceneObject(def,{scene,floorHeight:FH,targets,art,assets:assetSession,box:BOX,cylinder:CYL,takePreparedModel:id=>propsRef.current.prepared?.take("object:"+id,assetSession)});
-            if(!disposed){instance.root.userData.mapFloor=def.floor;mountedObjects.push(instance);applyVisibility();}
+            if(!disposed){
+              if(def.kind==="model")packageLedger.note({id:def.asset.id,phase:"ready"});
+              instance.root.userData.mapFloor=def.floor;mountedObjects.push(instance);applyVisibility();
+            }
             else instance.unmount();
           }catch(err){
             if(!disposed)assetErrors.push(err instanceof Error?err.message:String(err));
@@ -2385,8 +2507,15 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           const buildingRes=manifest!.assets.find(r=>r.id===mapPlugin.modelAsset.id);
           if (!buildingRes) throw new Error("地图模型未声明");
           const prepared=propsRef.current.prepared?.take("building",assetSession);
-          bundleLease=prepared??await assetSession.acquire(buildingRes,b=>{runtimeParses++;return parseGltf(b);},{priority:100,attempts:3,dispose:dropGltf});
+          const buildingJob=prepared?Promise.resolve(prepared):assetSession.acquire(buildingRes,b=>{runtimeParses++;return parseGltf(b);},{priority:100,attempts:3,dispose:dropGltf});
+          // The rig is a required dependency of the selected actor on every
+          // map. Start it behind the map in the same bounded queue, rather
+          // than begin a second transport only after constructing furniture.
+          void prepareSharedRig().catch(()=>{/* activateRoles reports the original rejection */});
+          prepareCurrentRole();
+          bundleLease=await buildingJob;
           const gltf=bundleLease.value;
+          if(prepared)packageLedger.note({id:buildingRes.id,phase:"ready"}); // cache provenance of preflight may be unknown
           perf.mark("building-acquired");
           perf.asset("buildingPreparedReuse",!!prepared);perf.asset("buildingRuntimeParses",runtimeParses);
           perf.asset("buildingPreflightParses",propsRef.current.preflightBuildingParses??0);
@@ -2524,8 +2653,10 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           perf.mark("building-mounted");
           await mountObjects();
           perf.mark("objects-mounted");
+          mapPrepared=assetErrors.length===0;
           if(!disposed)void activateRoles();
         } catch(err) {
+          dropPrimaryInputs();
           if(bundleLease&&bundleLease.value.scene.parent!==scene){
             officeDisplays?.dispose();officeDisplays=undefined;
             taskBoards?.dispose();taskBoards=undefined;
@@ -4021,7 +4152,9 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       function applyCamera(){
         // Initialize/validate once when the actual static asset meshes
         // are available. Only optional lock can translate the rig thereafter.
-        if(!cameraInitialized&&worldAssetsReady){
+        // The validated building is sufficient to initialize the safe rig;
+        // the active player need not await unrelated background portraits.
+        if(!cameraInitialized&&(worldAssetsReady||mapPrepared)){
           cameraInitialized=true;
           if(cameraMode!=="god"){
             if(following())manualPose={...manualPose,target:subjectTarget(),distance:manualPose.zoomDistance};
@@ -4059,7 +4192,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         propsRef.current.onCameraLockChange(locked);publishManualCamera();savePositions();
       }
       function stepLockedCamera(dt:number){
-        if(!cameraInitialized||!worldAssetsReady||!following()||!propsRef.current.worldActive||
+        if(!cameraInitialized||!worldPlayable||!following()||!propsRef.current.worldActive||
           propsRef.current.worldHold||flagsRef.current.paused)return;
         const started=performance.now();followFrames++;
         try{
@@ -4167,7 +4300,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       }
       let lastZoomHint=-Infinity;
       function zoomBy(factor:number){
-        if(flagsRef.current.paused||!worldReported||!Number.isFinite(factor)||!(factor>0)||factor===1)return;
+        if(flagsRef.current.paused||!worldPlayable||!Number.isFinite(factor)||!(factor>0)||factor===1)return;
         if(following()){
           // An explicit inward gesture at a wall starts at the actual
           // visible distance, so reversing does not pay off invisible
@@ -4310,6 +4443,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       // hotspots. It must never use the directional fallback.
       function castGround(x:number,y:number){return exactGround(groundHit(x,y));}
       function requestWalk(target:WalkStation,label="",quiet=false){
+        if(!worldPlayable)return false;
         if(propsRef.current.canControlBoss===false||flagsRef.current.paused||dialogueRef.current||!propsRef.current.worldActive)return false;
         const a=controlledActor(),pos=a.root.position;
         if(loungerRun?.state){
@@ -4472,7 +4606,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         return el&&wrap.contains(el)?el:null;
       };
       function onAnySceneTouchDown(e:PointerEvent){
-        if(!propsRef.current.worldActive||!worldReported)return;
+        if(!propsRef.current.worldActive||!worldPlayable)return;
         const speech=speechTarget(e.target);
         if(e.pointerType!=="touch"){if(speech)blockedSpeechClicks.delete(speech);return;}
         if(e.target===canvas)sceneTouches.add(e.pointerId);
@@ -4522,7 +4656,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       }
       let lookDrag = false;
       const onPointerDown = (e: PointerEvent) => {
-        if (flagsRef.current.paused||!worldReported) return;
+        if (flagsRef.current.paused||!worldPlayable) return;
         if (e.pointerType === "mouse" && e.button !== 0 && e.button !== 2) return;
         canvas.setPointerCapture(e.pointerId);
         pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -4651,7 +4785,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         // Native keyboard activation of HUD buttons must not trigger a jump
         // or steal the Space/Enter default from an accessible disclosure.
         if(t?.closest("button,a,[role='button']")&&["Space","Enter","ArrowUp","ArrowDown","ArrowLeft","ArrowRight"].includes(e.code))return;
-        if (flagsRef.current.paused) return;
+        if (flagsRef.current.paused||!worldPlayable) return;
         if (e.code === "Escape") {
           if(loungerRun){if(loungerRun.state)queueLoungerExit(undefined,true);else clearManualDestination();return;}
           if (dialogueRef.current) uiRef.current.closeDialogue();
@@ -4830,7 +4964,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
                 else{canvas.dataset.navigationState="blocked";notifyNavigation("安全上椅条件已变化，暂不能使用这把躺椅");}
               }else{
                 clearManualDestination();control.moving=false;control.pose=interaction;
-                const pickup=dest.coffeePickup===true&&dest.action==="stand"&&propsRef.current.worldActive&&worldReported;
+                const pickup=dest.coffeePickup===true&&dest.action==="stand"&&propsRef.current.worldActive&&worldPlayable;
                 let pickupNotice="";
                 if(pickup){
                   const now=Date.now(),prior=coffeeExpiry(a.coffeeUntil,now)||readCoffee(coffeeStorage(),a.person.id,now);
@@ -5144,6 +5278,11 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       window.addEventListener("beforeunload", savePositions);
       let telemetryAt=0;
       let measuredAA=nativeAA,aaBufferKey="";
+      const startupShell=document.getElementById("y2-startup");
+      const coveringStyle=startupShell?getComputedStyle(startupShell):undefined;
+      const hasCoveringShell=!!coveringStyle&&coveringStyle.position==="fixed"&&coveringStyle.display!=="none"&&coveringStyle.visibility!=="hidden";
+      let deferredPreviewFrames=0;
+      const deferCoveredDraw=()=>deferCoveredStartupDraw(propsRef.current.worldActive,worldPlayable,hasCoveringShell&&!!startupShell?.isConnected&&!startupShell.hidden,mapPrepared,readyRoles.has(controlledActor().person.id));
       const animate = (ms: number) => {
         raf = requestAnimationFrame(animate);
         if(document.visibilityState==="hidden") {last=ms;return;}
@@ -5217,8 +5356,16 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const simEnd=sampleCpu?performance.now():0;
         stepLockedCamera(dt);
         applyCamera();
-        if(officeDisplays?.update(cam,ms,reduced||flagsRef.current.paused||propsRef.current.worldHold||!propsRef.current.worldActive))
+        if(officeDisplays?.update(cam,ms,!worldPlayable||reduced||flagsRef.current.paused||propsRef.current.worldHold||!propsRef.current.worldActive))
           canvas.dataset.officeDisplays=JSON.stringify(officeDisplays.snapshot());
+        // While the document shell completely covers the initial scene,
+        // keep simulation/state and camera preparation but do not compile or
+        // draw invisible partial worlds. No quality setting is changed.
+        // If the host didn't keep the shell, retain its live loading preview.
+        if(deferCoveredDraw()){
+          deferredPreviewFrames++;perf.asset("coveredPreviewFramesDeferred",deferredPreviewFrames);
+          return;
+        }
         // Resize the drawing buffer BEFORE drawing the same frame. A post-
         // render setPixelRatio clears it, which previously exposed blank frames.
         changeQuality();syncHD();
@@ -5233,11 +5380,20 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           cancelAnimationFrame(raf);return;
         }
         const submitEnd=sampleCpu?performance.now():0;
-        if(worldAssetsReady&&!worldReported&&renderer.info.render.calls>0&&
-           canvas.width>0&&canvas.height>0&&!renderer.getContext().isContextLost()) {
+        const submittedFrame=renderer.info.render.calls>0&&canvas.width>0&&canvas.height>0&&!renderer.getContext().isContextLost();
+        // A transactional staged world still waits for ALL assets; early
+        // play applies to the visible world only. Require collision/props,
+        // initialized safe camera, the actual selected role and a real frame.
+        if(!worldPlayable&&submittedFrame&&cameraInitialized&&((mapPrepared&&propsRef.current.worldActive&&readyRoles.has(controlledActor().person.id))||worldAssetsReady)){
+          worldPlayable=true;canvas.dataset.worldPlayable="true";perf.mark("first-playable-frame");setPlayable(true);
+          if(propsRef.current.worldActive)finishStartup("playable");
+          firstPlayableWake?.();
+        }
+        if(worldAssetsReady&&!worldReported&&submittedFrame) {
           worldReported=true;canvas.dataset.worldReady="true";
           if(propsRef.current.worldActive){saveMapId(mapPlugin.id);savePositions();}
           perf.mark("first-ready-frame");
+          uiRef.current.setLoadStatus({stage:"ready",loaded:readyRoles.size,total:rolesTotal,attempt:1,packageSummary:packageLedger.text()});
           propsRef.current.onWorldReady();
         }
         // The adaptive buffer can change within the periodic UI statistics
@@ -5308,15 +5464,15 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       };
       raf = requestAnimationFrame(animate);
       try {
-        renderer.render(scene, cam);
+        if(!deferCoveredDraw())renderer.render(scene, cam);
       } catch {
         // The animate loop / context-lost handler will surface it.
       }
       setSceneReady(true);
 
       return () => {
-        disposed = true;
-        clearHD();
+        disposed = true;roleRetryRef.current=null;firstPlayableWake?.();
+        dropPrimaryInputs();clearHD();
         assetSession.close();
         savePositions();
         reducedMotion.removeEventListener("change",onReducedMotionChanged);
@@ -5445,11 +5601,11 @@ function OfficeSceneRuntime(props: RuntimeProps) {
               props.cameraLocked?"解锁视角（人物位置跟随中）":"锁定视角（仅跟随人物位置）"}
             active={props.cameraLocked&&viewMode!=="god"} aria-pressed={props.cameraLocked&&viewMode!=="god"}
             data-testid="camera-position-lock"
-            disabled={viewMode==="god"||!sceneReady||loadStatus.stage!=="ready"||paused||!!dialogue||props.worldHold}
+            disabled={viewMode==="god"||!sceneReady||!playable||paused||!!dialogue||props.worldHold}
             className="rounded-full shadow-lg backdrop-blur-md"
             onClick={()=>{closeHud();sceneApiRef.current?.setCameraLock(!props.cameraLocked);}}/>}
           {canControlBoss&&<SceneHudButton icon="focus" label="重置视角到当前人物（仅一次）"
-            className="rounded-full shadow-lg backdrop-blur-md" disabled={!sceneReady||loadStatus.stage!=="ready"||paused||!!dialogue}
+            className="rounded-full shadow-lg backdrop-blur-md" disabled={!sceneReady||!playable||paused||!!dialogue}
             onClick={()=>{closeHud();sceneApiRef.current?.focusPerson();}}/>}
           {settingsOpen&&<div id={hudId+"-settings"} role="region" aria-label="场景设置图标" className="max-w-full flex flex-col gap-1.5 rounded-2xl bg-[var(--scene-hud-panel)] p-2 shadow-2xl ring-1 ring-white/15 backdrop-blur-md">
             <div className="flex flex-wrap gap-1.5 justify-end" role="group" aria-label="场景选项">
@@ -5512,7 +5668,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         {mapSwitchNotice&&<div role={mapSwitchNotice.failed?"alert":"status"} className="pointer-events-auto self-end max-w-64 rounded-xl bg-[#fffaf0]/95 px-3 py-2 text-[11px] font-medium text-[color:var(--scene-hud-ink)] shadow-lg">{mapSwitchNotice.text}</div>}
       </div>
 
-      {canControlBoss&&props.worldActive&&!settingsOpen&&!dialogue&&!paused&&!webglError&&sceneReady&&loadStatus.stage==="ready"&&
+      {canControlBoss&&props.worldActive&&!settingsOpen&&!dialogue&&!paused&&!webglError&&sceneReady&&playable&&
         <VirtualJoystick key={mapId+":"+controlledId+":"+viewMode}
           onChange={motion=>{stickRef.current=motion;}}
           style={{left:"max(14px, env(safe-area-inset-left, 0px))",bottom:`calc(${safeBottom} + 82px)`}}/>}
@@ -5660,9 +5816,9 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       )}
 
       {/* Loading pill with real progress (building, then people). */}
-      {loadStatus.stage !== "ready" && !webglError && (
+      {(loadStatus.stage !== "ready"||!!loadStatus.packageSummary) && !webglError && (
         <div
-          className="absolute left-3 z-10"
+          className="pointer-events-none absolute left-3 z-10"
           style={{ bottom: `calc(${safeBottom} + 196px)` }}
         >
           {loadStatus.stage === "failed" || loadStatus.stage === "degraded" ? (
@@ -5670,37 +5826,28 @@ function OfficeSceneRuntime(props: RuntimeProps) {
               type="button"
               aria-label="资产加载异常，点击重试"
               title={loadStatus.detail}
-              className="rounded-2xl bg-[#a8432a]/95 px-3.5 py-2 text-left text-xs font-bold text-white shadow-lg ring-1 ring-white/40 backdrop-blur-md transition-transform active:scale-95"
+              className="pointer-events-auto rounded-2xl bg-[#a8432a]/95 px-3.5 py-2 text-left text-xs font-bold text-white shadow-lg ring-1 ring-white/40 backdrop-blur-md transition-transform active:scale-95"
               onClick={() => {
-                setSceneReady(false);
+                if(loadStatus.stage==="degraded"&&roleRetryRef.current){roleRetryRef.current();return;}
+                setSceneReady(false);setPlayable(false);
                 setSceneEpoch((e) => e + 1);
               }}
             >
               {loadStatus.stage==="degraded"?`部分角色资源失败（${loadStatus.loaded}/${loadStatus.total}），点这里重试`:"场景加载失败，点这里重试"}
+              {loadStatus.packageSummary&&<small className="block max-w-[min(15rem,65vw)] break-words font-medium">{loadStatus.packageSummary}</small>}
               {loadStatus.detail&&<span className="office-scroll-contrast block max-h-[34dvh] max-w-[min(18rem,calc(100vw-4rem))] overflow-y-auto overscroll-contain whitespace-pre-wrap break-all text-left text-[10px] font-normal leading-snug" title={loadStatus.detail}>{loadStatus.detail}</span>}
             </button>
           ) : (
             <div
               role="status"
-              className="rounded-2xl bg-[#16382e]/85 px-3.5 py-2 text-xs font-bold text-[#ffefd5] shadow-lg ring-1 ring-[#fff4cc]/25 backdrop-blur-md"
+              data-testid={loadStatus.stage==="ready"?"startup-complete":undefined}
+              className="pointer-events-none rounded-2xl bg-[#16382e]/85 px-3.5 py-2 text-xs font-bold text-[#ffefd5] shadow-lg ring-1 ring-[#fff4cc]/25 backdrop-blur-md"
             >
-              {loadStatus.stage === "building" ? `${map.name}场景加载中…` : `人物模型加载中 ${loadStatus.loaded}/${loadStatus.total}`}
-              {loadStatus.stage === "building" && loadStatus.total > 0
-                ? ` ${Math.min(99, Math.floor((loadStatus.loaded / loadStatus.total) * 100))}%`
-                : loadStatus.stage === "building" && loadStatus.loaded > 0
-                  ? ` ${Math.round(loadStatus.loaded / 1024)}KB`
-                  : ""}
+              {loadStatus.stage === "ready"?"当前场景资源已全部就绪":loadStatus.stage==="building"?`${map.name}场景加载中…`:`人物模型加载中 ${loadStatus.loaded}/${loadStatus.total}`}
+              {loadStatus.packageSummary&&<small className="block max-w-[min(15rem,65vw)] break-words font-medium">{loadStatus.packageSummary}</small>}
+              {loadStatus.resourceDetail&&<small className="block max-w-[min(15rem,65vw)] break-words font-medium" >{loadStatus.resourceDetail}</small>}
               {loadStatus.attempt > 1 ? `（第 ${loadStatus.attempt} 次重试）` : ""}
-              {loadStatus.stage === "building" && loadStatus.total > 0 && (
-                <span className="mt-1.5 block h-1 w-36 overflow-hidden rounded-full bg-white/20">
-                  <span
-                    className="block h-full rounded-full bg-[#e9c46a] transition-[width] duration-200"
-                    style={{
-                      width: `${Math.min(100, (loadStatus.loaded / loadStatus.total) * 100)}%`,
-                    }}
-                  />
-                </span>
-              )}
+              {loadStatus.resourceBytes&&<progress className="block h-2 w-36 accent-[#e9c46a]" aria-label="当前资源下载进度" value={loadStatus.resourceBytes.loaded} max={loadStatus.resourceBytes.total}/>}
             </div>
           )}
         </div>
