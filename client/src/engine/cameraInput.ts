@@ -3,9 +3,44 @@ export function relativeMotion(yaw:number,right:number,forward:number) {
   const d=Math.max(1,Math.hypot(right,forward));
   return {x:(Math.sin(yaw)*forward-Math.cos(yaw)*right)/d,z:(Math.cos(yaw)*forward+Math.sin(yaw)*right)/d};
 }
-/** Third-person shoulder rig: only explicit horizontal input rotates the
- * camera. Neither movement direction nor pitch/zoom gestures steer it. */
+/** Third-person shoulder rig: explicit horizontal input rotates the
+ * camera; the user's independent zoom preference controls rig length. */
 export const THIRD_PERSON={pitch:.34,distance:4.15,shoulder:.38,lookHeight:.93,fov:65,maxNearFov:98} as const;
+export const CAMERA_ZOOM={third:{min:1.55,max:8},fps:{min:.82,max:1.75},god:{min:6,max:110}} as const;
+type ZoomLimits={min:number;max:number};
+/** Stored values may be missing or corrupt. Never send NaN or an
+ * unbounded user value into a view matrix. */
+export function zoomLimit(value:unknown,limits:ZoomLimits,fallback:number){
+  const n=typeof value==="number"&&Number.isFinite(value)?value:fallback;
+  return Math.max(limits.min,Math.min(limits.max,n));
+}
+/** Multiplicative adjustment is symmetric for wheel, pinch and keys.
+ * The target is clamped on each input so reversing at a stop has no
+ * accumulated hidden zoom debt. */
+export function scaleZoom(current:number,factor:number,limits:ZoomLimits,inverse=false){
+  if(!(factor>0)||!Number.isFinite(factor))return current;
+  const next=Math.log(current)+Math.log(factor)*(inverse?-1:1);
+  return next<=Math.log(limits.min)?limits.min:next>=Math.log(limits.max)?limits.max:Math.exp(next);
+}
+export function wheelZoom(delta:number,mode:number,pagePixels:number){
+  const px=delta*(mode===1?16:mode===2?Math.max(1,pagePixels):1);
+  if(!Number.isFinite(px))return 1;
+  return Math.exp(Math.max(-1.2,Math.min(1.2,-px*.0012)));
+}
+/** Requested zoom is smoothed on the displayed-frame clock. Geometry
+ * clearance is applied separately and can contract immediately. */
+export function smoothZoom(current:number,target:number,dt:number){
+  const next=current+(target-current)*(-Math.expm1(-12*Math.max(0,dt)));
+  return Math.abs(next-target)<.001?target:next;
+}
+/** Classify a two-finger move once past the motion slop. The distance
+ * threshold is compared with midpoint travel so a symmetric pinch
+ * cannot turn the camera and a parallel God-view drag can still orbit. */
+export function classifyGesture(spread:number,translation:number):"zoom"|"orbit"|null{
+  if(spread>=6&&spread>=translation*1.25)return "zoom";
+  if(translation>=6)return "orbit";
+  return null;
+}
 export function thirdPersonBasis(yaw:number) {
   const ce=Math.cos(THIRD_PERSON.pitch);
   return {back:[-Math.sin(yaw)*ce,Math.sin(THIRD_PERSON.pitch),-Math.cos(yaw)*ce] as const,

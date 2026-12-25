@@ -59,7 +59,7 @@ import { WorldManager } from "./engine/worldManager";
 import { disposeObjectTrees } from "./plugins/disposal";
 import { qualityProfile, QUALITY_LABEL, readRenderQuality, saveRenderQuality, slowManualFrames, textureAnisotropy, readNativeAA, alphaCoverageAllowed, aaDisplaySampling, hasNativeMsaa, knownNoMsaa, type RenderQuality } from "./plugins/quality";
 import { MapPackIndex } from "./plugins/mapPack";
-import { relativeMotion, THIRD_PERSON, thirdPersonBasis, thirdPersonProjection, godElevation, godFitDistance, collisionDistance, isTap, viewFov, stairCameraYaw } from "./engine/cameraInput";
+import { relativeMotion, THIRD_PERSON, thirdPersonBasis, thirdPersonProjection, godElevation, godFitDistance, collisionDistance, isTap, viewFov, stairCameraYaw, CAMERA_ZOOM, zoomLimit, wheelZoom, scaleZoom, smoothZoom, classifyGesture } from "./engine/cameraInput";
 import { applyMapArtDirection,applyMapFurniture,mapHudPalette } from "./engine/mapArtDirection";
 import { nextWalkSurface, stairBlockedOnFloor, stairEnvelope, stairHeight, stairInterior, stairLane, stairBodyHeading, stairTreadCenter } from "./engine/navigationSurface";
 import { furthestDirectionalGround,projectedGroundIntent,stairClickTarget } from "./engine/directionalNavigation";
@@ -386,7 +386,7 @@ export interface SavedSceneState {
   viewMode?: ViewMode;
   viewVersion?: number;
   controlledId?: number;
-  cam?: { yaw: number; el: number; dist: number; pitch?: number };
+  cam?: { yaw: number; el: number; dist: number; pitch?: number; zoomDistance?:number; fpsZoom?:number };
   god?: { x: number; y: number; z: number; yaw: number; el: number; dist: number; autoFit?: boolean; focus?: FloorFocus };
 }
 export function sceneStateKey(mapId: string) {
@@ -2583,7 +2583,10 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       const camState = {
         camYaw: savedScene.cam?.yaw ?? 0,
         camEl: savedScene.cam?.el ?? 0.42,
-        camDist: savedScene.cam?.dist ?? 4.4,
+        // Previous versions stored a fixed rig distance, not a user's zoom.
+        // Only the explicit zoomDistance field restores the new preference.
+        camDist: zoomLimit(savedScene.cam?.zoomDistance,CAMERA_ZOOM.third,THIRD_PERSON.distance),
+        fpsZoom: zoomLimit(savedScene.cam?.fpsZoom,CAMERA_ZOOM.fps,1),
         fpsPitch: savedScene.cam?.pitch ?? 0,
         godX: savedGod?.x ?? mapPlugin.godView.target[0],
         godY: savedGod?.y ?? (mapPlugin.godView.targetY ?? 0),
@@ -2621,6 +2624,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
               yaw: camState.camYaw,
               el: camState.camEl,
               dist: camState.camDist,
+              zoomDistance:camState.camDist,
+              fpsZoom:camState.fpsZoom,
               pitch: camState.fpsPitch,
             },
             god: {
@@ -3376,22 +3381,25 @@ function OfficeSceneRuntime(props: RuntimeProps) {
 
       // ---------------------------------------------------------- camera + input
       // Fixed-angle third-person shoulder rig. Horizontal look and
-      // movement are independent; only collision can shorten the rig.
+      // movement, intentional zoom and obstacle clearance are independent.
       let camYaw = savedScene.cam ? camState.camYaw : controlledActor().heading;
       let camEl =
         viewModeRef.current === "fps"
           ? clamp(camState.fpsPitch, -0.95, 0.95)
           : THIRD_PERSON.pitch;
-      let camDist: number = THIRD_PERSON.distance;
-      let fpsZoom=1;
+      let camDistT=camState.camDist;
+      let camZoomDist=camDistT;
+      let camDist=camZoomDist;
+      let fpsZoomT=camState.fpsZoom;
+      let fpsZoom=fpsZoomT;
       let camYawT = camYaw;
       let camElT = camEl;
-      const camDistT = THIRD_PERSON.distance;
       // God view: dollhouse orbit around a floor target.
       const godTarget = new THREE.Vector3(camState.godX, camState.godY, camState.godZ);
       let godYaw = camState.godYaw;
       let godEl = godElevation(camState.godEl);
-      let godDist = camState.godDist > 0 ? clamp(camState.godDist, 6, 110) : 21;
+      let godDist = zoomLimit(camState.godDist>0?camState.godDist:21,CAMERA_ZOOM.god,21);
+      let godDistT=godDist;
       let godAutoFit = savedGod?.autoFit ?? true;
       let godAnim: {
         t: number;
@@ -3434,6 +3442,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         canvas.dataset.stairCameraConstrained=String(inStair);
         // Camera yaw changes do not overwrite joystick motion heading.
         camEl=THIRD_PERSON.pitch;
+        camZoomDist=smoothZoom(camZoomDist,camDistT,dt);
         const basis=thirdPersonBasis(camYaw);
         const dir=new THREE.Vector3(...basis.back);
         const right=new THREE.Vector3(...basis.right);
@@ -3452,7 +3461,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           if(inStair&&stair&&stairRig&&stairInterior(stair,oz)&&(ox<stair.x0+stairRig.inset||ox>stair.x1-stairRig.inset))return 0;
           if(shoulder!==0&&!(mapPlugin.stair&&stairLane(mapPlugin.stair,ox)&&stairEnvelope(mapPlugin.stair,ox,oz))&&!free(floor,ox,oz,.14,[[p.x,p.z]]))return 0;
           const origin=new THREE.Vector3(ox,anchor.y,oz);
-          let want=geometryClearance(origin,dir,camDistT);
+          let want=geometryClearance(origin,dir,camZoomDist);
           const isOnStair=!!mapPlugin.stair&&stairLane(mapPlugin.stair,p.x)&&stairEnvelope(mapPlugin.stair,p.x,p.z);
           for(let d=.14;d<=want+.001;d+=.14){
             const x=ox+dir.x*d,z=oz+dir.z*d,y=anchor.y+dir.y*d;
@@ -3490,6 +3499,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         canvas.dataset.thirdPersonDistance=camDist.toFixed(4);
         canvas.dataset.thirdPersonAvailableDistance=want.toFixed(4);
         canvas.dataset.thirdPersonDesiredDistance=String(camDistT);
+        canvas.dataset.thirdPersonRequestedDistance=String(camDistT);
+        canvas.dataset.thirdPersonZoomDistance=camZoomDist.toFixed(4);
         canvas.dataset.thirdPersonShoulder=String(shoulder);
         canvas.dataset.thirdPersonNear=String(camDist<1.4);
         canvas.dataset.cameraYaw=camYaw.toFixed(4);
@@ -3515,6 +3526,9 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         );
         camState.camYaw = camYawT;
         camState.fpsPitch = fpsPitch;
+        fpsZoom=smoothZoom(fpsZoom,fpsZoomT,dt);
+        canvas.dataset.fpsZoom=String(fpsZoom);
+        canvas.dataset.fpsZoomTarget=String(fpsZoomT);
         return { pos: eye, look };
       }
       function godCamPose(): { pos: THREE.Vector3; look: THREE.Vector3 } {
@@ -3527,6 +3541,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         );
         canvas.dataset.godElevation=godEl.toFixed(4);
         canvas.dataset.godDistance=godDist.toFixed(4);
+        canvas.dataset.godZoomTarget=String(godDistT);
         canvas.dataset.cameraYaw=godYaw.toFixed(4);
         canvas.dataset.godFocus=floorFocusRef.current;
         camState.godX = godTarget.x;
@@ -3534,7 +3549,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         camState.godZ = godTarget.z;
         camState.godYaw = godYaw;
         camState.godEl = godEl;
-        camState.godDist = godDist;
+        camState.godDist = godDistT;
         return { pos, look };
       }
       function applyCamera(dt = 1 / 60) {
@@ -3575,7 +3590,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           } else {
             camEl = camElT = THIRD_PERSON.pitch;
           }
-          camDist = camDistT;
+          camDist = camZoomDist;
         } else {
           releaseControl();
           if(godAutoFit)overview(true);
@@ -3603,7 +3618,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         } else {
           camEl = camElT = THIRD_PERSON.pitch;
         }
-        camDist = camDistT;
+        camDist = camZoomDist;
         a.graceUntil = 0;
         triggerReaction(a);
         savePositions();
@@ -3623,7 +3638,9 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         instant = false,
       ) {
         toEl=godElevation(toEl);
-        toDist=clamp(toDist,6,110);
+        toDist=zoomLimit(toDist,CAMERA_ZOOM.god,godDist);
+        godDistT=toDist;
+        camState.godDist=godDistT;
         if (instant || reduced) {
           godTarget.copy(toT);
           godYaw = toYaw;
@@ -3662,13 +3679,19 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         uiRef.current.setZoneName(zone.name);
       }
       function zoomBy(factor: number) {
-        if (flagsRef.current.paused || !(factor > 0)) return;
+        if (flagsRef.current.paused || !Number.isFinite(factor) || !(factor>0) || factor===1) return;
         if(viewModeRef.current==="fps"){
-          fpsZoom=clamp(fpsZoom*factor,.82,1.75);
+          fpsZoomT=scaleZoom(fpsZoomT,factor,CAMERA_ZOOM.fps);
+          camState.fpsZoom=fpsZoomT;
+        } else if(viewModeRef.current==="boss"){
+          camDistT=scaleZoom(camDistT,factor,CAMERA_ZOOM.third,true);
+          camState.camDist=camDistT;
         } else if(viewModeRef.current==="god") {
           godAutoFit=false;
-          godAnim=null;
-          godDist=clamp(godDist/factor,6,110);
+          // Interrupt a zone fly-to at its currently displayed distance.
+          if(godAnim){godDistT=godDist;godAnim=null;}
+          godDistT=scaleZoom(godDistT,factor,CAMERA_ZOOM.god,true);
+          camState.godDist=godDistT;
         }
       }
 
@@ -3899,7 +3922,31 @@ function OfficeSceneRuntime(props: RuntimeProps) {
 
       const pointers = new Map<number, { x: number; y: number }>();
       let tap: { i: number; x: number; y: number; t: number; moved: boolean; button: number; modified: boolean } | null = null;
-      let gesture: { dist: number; cx: number; cy: number } | null = null;
+      let gesture: { dist:number; cx:number; cy:number; kind:"zoom"|"orbit"|null } | null=null;
+      let gestureFrame:number|null=null, multiTouch=false;
+      function flushGesture(){
+        if(gestureFrame!==null){cancelAnimationFrame(gestureFrame);gestureFrame=null;}
+        if(flagsRef.current.paused||pointers.size!==2||!gesture)return;
+        const [a,b]=[...pointers.values()];
+        if(!a||!b)return;
+        const dist=Math.hypot(b.x-a.x,b.y-a.y),cx=(a.x+b.x)/2,cy=(a.y+b.y)/2;
+        // Two events from one native multi-touch movement can arrive
+        // separately. Accumulate them before sampling to avoid creating
+        // artificial pan/zoom from a symmetric pair.
+        if(!gesture.kind){
+          gesture.kind=viewModeRef.current==="god"?classifyGesture(Math.abs(dist-gesture.dist),Math.hypot(cx-gesture.cx,cy-gesture.cy)):
+            Math.abs(dist-gesture.dist)>=6?"zoom":null;
+        }
+        if(!gesture.kind)return;
+        if(gesture.kind==="zoom"){
+          if(gesture.dist>=12&&dist>=12)zoomBy(dist/gesture.dist);
+        }else orbitBy(cx-gesture.cx,cy-gesture.cy);
+        gesture={dist,cx,cy,kind:gesture.kind};
+      }
+      function clearGesture(){
+        if(gestureFrame!==null)cancelAnimationFrame(gestureFrame);
+        gestureFrame=null;gesture=null;multiTouch=false;
+      }
       let lookDrag = false;
       const onPointerDown = (e: PointerEvent) => {
         if (flagsRef.current.paused) return;
@@ -3912,7 +3959,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           tap = { i: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now(), moved: false, button:e.button, modified:e.shiftKey||e.ctrlKey||e.metaKey||e.altKey };
           lookDrag = e.button === 2 || e.shiftKey;
         } else if (pointers.size === 2) {
-          tap = null;
+          tap = null;multiTouch=true;
           const pts = [...pointers.values()];
           const a = pts[0] ?? { x: 0, y: 0 };
           const b = pts[1] ?? a;
@@ -3920,7 +3967,12 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             dist: Math.hypot(b.x - a.x, b.y - a.y),
             cx: (a.x + b.x) / 2,
             cy: (a.y + b.y) / 2,
+            kind:null,
           };
+        }else{
+          tap=null;multiTouch=true;
+          if(gestureFrame!==null)cancelAnimationFrame(gestureFrame);
+          gestureFrame=null;gesture=null;
         }
       };
       let lastHoverAt = 0;
@@ -3936,22 +3988,17 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           }
           return;
         }
+        if(flagsRef.current.paused)return;
         const dx = e.clientX - prev.x;
         const dy = e.clientY - prev.y;
         pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-        if (pointers.size === 2 && gesture) {
-          const pts = [...pointers.values()];
-          const a = pts[0] ?? { x: 0, y: 0 };
-          const b = pts[1] ?? a;
-          const dist = Math.hypot(b.x - a.x, b.y - a.y);
-          const cx = (a.x + b.x) / 2;
-          const cy = (a.y + b.y) / 2;
-          if (gesture.dist > 0) zoomBy(dist / gesture.dist);
-          orbitBy(cx - gesture.cx, cy - gesture.cy);
-          gesture = { dist, cx, cy };
+        if(pointers.size===2&&gesture){
+          if(gestureFrame===null)gestureFrame=requestAnimationFrame(flushGesture);
           return;
         }
-        if (pointers.size !== 1) return;
+        // A remaining finger after a pinch must never become a click
+        // or start a new single-finger rotation until all fingers lift.
+        if(multiTouch||pointers.size!==1)return;
         if (tap && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > 6) tap.moved = true;
         if (tap && !tap.moved) return;
         if (viewModeRef.current !== "god") {
@@ -3984,17 +4031,25 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         godAnim=null;
         godYaw-=dx*.0052;
         godEl=godElevation(godEl+dy*.0038);
-        if(godAutoFit)godDist=fitGodDist();
+        if(godAutoFit)godDistT=zoomLimit(fitGodDist(),CAMERA_ZOOM.god,godDistT);
       }
       const endPointer = (e: PointerEvent, pick: boolean) => {
         const wasTap =
-          pick &&
+          pick && !multiTouch &&
           tap !== null &&
           tap.i === e.pointerId &&
           isTap(tap.button,tap.modified,tap.moved,Math.hypot(e.clientX-tap.x,e.clientY-tap.y),performance.now()-tap.t);
+        if(pointers.has(e.pointerId)&&pick&&pointers.size===2&&gesture){
+          pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+          flushGesture();
+        }
         pointers.delete(e.pointerId);
-        if (pointers.size < 2) gesture = null;
+        if(pointers.size<2){
+          if(gestureFrame!==null)cancelAnimationFrame(gestureFrame);
+          gestureFrame=null;gesture=null;
+        }
         if (pointers.size === 0) {
+          clearGesture();
           tap = null;
           lookDrag = false;
           canvas.style.cursor = "grab";
@@ -4014,7 +4069,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       const onWheel = (e: WheelEvent) => {
         if (flagsRef.current.paused) return;
         e.preventDefault();
-        zoomBy(Math.exp(-e.deltaY * 0.0012));
+        zoomBy(wheelZoom(e.deltaY,e.deltaMode,canvas.clientHeight));
       };
       const onContextMenu = (e: Event) => e.preventDefault();
       canvas.addEventListener("pointerdown", onPointerDown);
@@ -4122,7 +4177,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         held.clear();stickRef.current={right:0,forward:0};
         pointers.clear();
         tap = null;
-        gesture = null;
+        clearGesture();
         lookDrag=false;
       };
       window.addEventListener("keydown", onKeyDown);
@@ -4298,9 +4353,10 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           return;
         }
         if (viewModeRef.current !== "god" || flagsRef.current.paused) return;
+        godDist=smoothZoom(godDist,godDistT,dt);
         if(held.has("KeyQ")||held.has("KeyE")){
           godYaw+=(held.has("KeyQ")?dt*1.5:0)-(held.has("KeyE")?dt*1.5:0);
-          if(godAutoFit)godDist=fitGodDist();
+          if(godAutoFit)godDistT=zoomLimit(fitGodDist(),CAMERA_ZOOM.god,godDistT);
         }
         const x =
           (held.has("KeyD") || held.has("ArrowRight") ? 1 : 0) -
@@ -4328,7 +4384,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         cam.aspect = w / h;
         cam.fov = viewModeRef.current==="boss"?thirdPersonProjection(camDist,w/h).fov:viewFov(w/h,viewModeRef.current,fpsZoom);
         cam.updateProjectionMatrix();
-        if(godAutoFit)godDist=fitGodDist();
+        if(godAutoFit)godDist=godDistT=zoomLimit(fitGodDist(),CAMERA_ZOOM.god,godDistT);
         profile=makeProfile(w,h);
         basePixelRatio=profile.ratio;
         pixelRatio=Math.max(profile.minRatio,Math.min(pixelRatio,basePixelRatio));
@@ -4669,6 +4725,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         canvas.removeEventListener("pointercancel", onPointerCancel);
         canvas.removeEventListener("lostpointercapture", onPointerCancel);
         canvas.removeEventListener("wheel", onWheel);
+        clearGesture();
         canvas.removeEventListener("contextmenu", onContextMenu);
         window.removeEventListener("keydown", onKeyDown);
         window.removeEventListener("keyup", onKeyUp);
@@ -4797,7 +4854,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           <p role="status" className="mt-2 rounded-lg bg-[var(--scene-hud-notice)] p-2 text-xs font-bold text-[color:var(--scene-hud-ink)]">{!canControlBoss?"观察模式":controlledAuto?`${controlledPerson?.name??"安静"}自由活动巡逻中`:`你正在控制${controlledPerson?.name??"安静"} · 点击地面或摇杆移动`}</p>
           {canControlBoss&&!controlledAuto&&<SceneHudButton icon="auto" label="恢复自由巡逻" onClick={()=>sceneApiRef.current?.resumePatrol()}/>}
           <ul className="mt-2 space-y-1.5 text-xs leading-relaxed text-[#5c5546]">
-            <li><b>人物视角：</b>点击或轻触可走地面自动寻路，虚拟摇杆连续移动、松手停下，PC也可用WASD；FPS 可上下左右环视、滚轮或捏合调焦距；第三人称固定肩后俯角与距离，仅水平拖转（遇障碍自动缩短、近处收肩并扩大视野）。空格跳跃。</li>
+            <li><b>人物视角：</b>点击或轻触可走地面自动寻路，虚拟摇杆连续移动、松手停下，PC也可用WASD；FPS 可上下左右环视、滚轮或捏合调焦距；第三人称固定肩后俯角，滚轮或捏合调节远近，单指/鼠标水平拖转（遇障碍自动缩短，离开后平滑恢复设定的距离）。空格跳跃。</li>
             <li><b>上帝视角：</b>拖动平移，右键或双指环视与缩放，点区域圆环跳转，楼层图标切换。</li>
             <li><b>互动：</b>附近可用座位/工位会有微光，点击后走过去坐下或操作；地面点击可起身。点击人物与物件的既有功能保留。</li>
             <li><b>画质：</b>齿轮里的钻石图标切换自动、精细、高清；若设备卡顿自动保护可恢复。</li>

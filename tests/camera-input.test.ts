@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {relativeMotion,THIRD_PERSON,thirdPersonBasis,thirdPersonProjection,godElevation,godFitDistance,collisionDistance,isTap,viewFov,stairCameraYaw} from "../client/src/engine/cameraInput";
+import {relativeMotion,THIRD_PERSON,thirdPersonBasis,thirdPersonProjection,godElevation,godFitDistance,collisionDistance,isTap,viewFov,stairCameraYaw,CAMERA_ZOOM,zoomLimit,wheelZoom,scaleZoom,smoothZoom,classifyGesture} from "../client/src/engine/cameraInput";
 test("WASD is relative to displayed heading, diagonals normalized",()=>{
   assert.deepEqual(relativeMotion(0,0,1),{x:0,z:1});
   assert.deepEqual(relativeMotion(0,1,0),{x:-1,z:0});
@@ -55,11 +55,68 @@ test("drag-release and modified/right mouse clicks don't open hotspots",()=>{
   assert.ok(!isTap(0,true,false,0,100));
   assert.ok(!isTap(0,false,false,0,600));
 });
-test("FPS pinch/wheel changes visible FOV, other modes keep viewport framing",()=>{
+test("FPS pinch/wheel changes visible FOV, third-person keeps its base FOV",()=>{
   assert.equal(viewFov(390/844,"fps",1),72);
   assert.equal(viewFov(1366/768,"boss",1.6),65);
   assert.ok(viewFov(390/844,"fps",1.5)<72);
   assert.equal(viewFov(.5,"fps",10),35);
+});
+
+test("independent zoom ranges clamp exactly, reverse immediately, and reject bad persisted values",()=>{
+  for(const [limits,initial,inverse] of [[CAMERA_ZOOM.third,THIRD_PERSON.distance,true],[CAMERA_ZOOM.fps,1,false],[CAMERA_ZOOM.god,21,true]] as const){
+    const near=inverse?limits.min:limits.max,far=inverse?limits.max:limits.min;
+    const inward=scaleZoom(initial,1.3,limits,inverse);
+    assert.ok(inverse?inward<initial:inward>initial);
+    assert.ok(Math.abs(scaleZoom(inward,1/1.3,limits,inverse)-initial)<1e-10);
+    assert.equal(scaleZoom(initial,1e300,limits,inverse),near);
+    assert.equal(scaleZoom(near,2,limits,inverse),near);
+    assert.notEqual(scaleZoom(near,.98,limits,inverse),near);
+    assert.equal(scaleZoom(initial,1e-300,limits,inverse),far);
+    assert.equal(scaleZoom(far,.5,limits,inverse),far);
+    assert.notEqual(scaleZoom(far,1.02,limits,inverse),far);
+    assert.equal(scaleZoom(initial,Infinity,limits,inverse),initial);
+    assert.equal(scaleZoom(initial,0,limits,inverse),initial);
+    assert.equal(zoomLimit(NaN,limits,initial),initial);
+    assert.equal(zoomLimit("2",limits,initial),initial);
+    assert.equal(zoomLimit(-100,limits,initial),limits.min);
+    assert.equal(zoomLimit(10000,limits,initial),limits.max);
+  }
+});
+test("wheel unit conversion and pinch scaling preserve direction, including trackpads",()=>{
+  assert.ok(wheelZoom(-120,0,844)>1);
+  assert.ok(wheelZoom(120,0,844)<1);
+  assert.equal(wheelZoom(3,1,844),wheelZoom(48,0,844));
+  assert.equal(wheelZoom(1,2,844),wheelZoom(844,0,844));
+  assert.ok(Math.abs(wheelZoom(120,0,844)*wheelZoom(-120,0,844)-1)<1e-10);
+  assert.equal(wheelZoom(NaN,0,844),1);
+  assert.equal(wheelZoom(0,0,844),1);
+});
+test("zoom target interpolation is monotonic across irregular frames; physical clearance wins immediately",()=>{
+  for(const target of [CAMERA_ZOOM.third.min,CAMERA_ZOOM.third.max]){
+    const sample=(frames:readonly number[])=>{
+      let prev:number=THIRD_PERSON.distance;
+      for(const dt of frames){
+        const next=smoothZoom(prev,target,dt);
+        assert.ok(next>=Math.min(prev,target)&&next<=Math.max(prev,target));
+        prev=next;
+      }
+      return prev;
+    };
+    const f30=sample(Array(6).fill(1/30)),f60=sample(Array(12).fill(1/60));
+    assert.ok(Math.abs(f30-f60)<1e-10);
+    assert.ok(Math.abs(f30-sample([.015,.06,.025,.1]))<1e-10);
+    assert.equal(sample([1]),target);
+    const blocked=collisionDistance(f30,.7,1/30);
+    assert.equal(blocked,.7);
+    assert.ok(collisionDistance(blocked,f30,1/30)<f30);
+  }
+});
+test("pinch spread and two-finger orbit have distinct activation slop",()=>{
+  assert.equal(classifyGesture(4,4),null);
+  assert.equal(classifyGesture(44,0),"zoom");
+  assert.equal(classifyGesture(35,12),"zoom");
+  assert.equal(classifyGesture(0,28),"orbit");
+  assert.equal(classifyGesture(5,30),"orbit");
 });
 
 test("stair camera remains forward/backwards along the safe corridor rather than across its rail",()=>{
