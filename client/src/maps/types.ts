@@ -126,6 +126,8 @@ export interface MapStair {
   treads?:number;
   railClearance?:number;
   tailLift?:number;
+  /** Optional authored source for click selection of tread/riser, not rail. */
+  pickTreads?: {group:string;materialPrefixes:readonly string[]};
 }
 
 export interface OfficeMapPlugin {

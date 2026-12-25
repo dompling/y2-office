@@ -53,6 +53,8 @@ import { StaticMapBatches,STATIC_PICK_LAYER,staticBatchEnabled } from "./engine/
 import { PreparedAssets } from "./engine/preparedAssets";
 import { FloorBoundsIndex,NearestNavIndex } from "./engine/navigationIndex";
 import { RuntimeClock } from "./engine/runtimeClock";
+import { VirtualJoystick } from "./VirtualJoystick";
+import { combineMovement, interpolateMotion, type MotionPose, type MotionVector } from "./engine/motionPresentation";
 import { WorldManager } from "./engine/worldManager";
 import { disposeObjectTrees } from "./plugins/disposal";
 import { qualityProfile, QUALITY_LABEL, readRenderQuality, saveRenderQuality, slowManualFrames, textureAnisotropy, readNativeAA, alphaCoverageAllowed, aaDisplaySampling, hasNativeMsaa, knownNoMsaa, type RenderQuality } from "./plugins/quality";
@@ -60,6 +62,7 @@ import { MapPackIndex } from "./plugins/mapPack";
 import { relativeMotion, THIRD_PERSON, thirdPersonBasis, thirdPersonProjection, godElevation, godFitDistance, collisionDistance, isTap, viewFov, stairCameraYaw } from "./engine/cameraInput";
 import { applyMapArtDirection,applyMapFurniture,mapHudPalette } from "./engine/mapArtDirection";
 import { nextWalkSurface, stairBlockedOnFloor, stairEnvelope, stairHeight, stairInterior, stairLane, stairBodyHeading, stairTreadCenter } from "./engine/navigationSurface";
+import { furthestDirectionalGround,projectedGroundIntent,stairClickTarget } from "./engine/directionalNavigation";
 import { mountSceneObject, type MountedSceneObject } from "./plugins/sceneObjectsRuntime";
 
 const FIELDS = actionFields<typeof Actions>();
@@ -563,6 +566,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
   peopleRef.current = people;
   const flagsRef = useRef({ bossDeveloping, discussing, musicPlaying: !!musicPlaying, paused: !!paused });
   flagsRef.current = { bossDeveloping, discussing, musicPlaying: !!musicPlaying, paused: !!paused||!props.worldActive };
+  const stickRef=useRef<MotionVector>({right:0,forward:0});
   const controlledIdRef = useRef(controlledId);
   controlledIdRef.current = controlledId;
   const controlledPerson = people.find((p) => p.id === controlledId) ?? people[0];
@@ -1505,6 +1509,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         action: StationAction;
         hold: number;
         heading: number;
+        visualPose?:MotionPose;
         phase: number;
         speed: number;
         seq: number;
@@ -2645,6 +2650,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         everControlled: false,
         moving: false,
         running:false,
+        manualSpeed:0,
         path:[] as PathPt[],
         destination:null as WalkStation|null,
         startAnchor:null as Pt|null,
@@ -2692,7 +2698,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         control.persistent=false;control.startAnchor=null;
         control.active=false;
         control.moving=false;
-        control.running=false;
+        control.running=false;control.manualSpeed=0;
         uiRef.current.setControlledAuto(true);
         const a = actors.find((q) => q.person.id === control.actorId);
         if (a) {
@@ -3108,7 +3114,9 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       }
 
       let poseUpdates=0,mixerUpdates=0,poseFrames=0,maxPoseUpdatesPerFrame=0,maxMixerUpdatesPerFrame=0;
-      function updateActorPose(a: Actor, dt: number, nowMs: number) {
+      const previousMotion=new Map<number,MotionPose>();
+      const motionPose=(a:Actor):MotionPose=>({x:a.root.position.x,y:a.root.position.y,z:a.root.position.z,heading:a.heading});
+      function updateActorPose(a: Actor, dt: number, nowMs: number, alpha=1) {
         const person=peopleRef.current.find(p=>p.id===a.person.id)??a.person;
         if(person.status!==a.badgeStatus){a.badgeStatus=person.status;a.drawBadgeCard(person.status);}
         const isControlled=control.active&&control.actorId===a.person.id;
@@ -3151,6 +3159,13 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         if(onPhysicalTread)a.heading=stairBodyHeading(a.heading);
         if(sit&&a.dest?.seatApproach)a.heading=a.dest.yaw;
         a.root.rotation.y = a.heading;
+        // Use a visual-only pose; authoritative root, navigation, collisions
+        // and persisted coordinates never see sub-tick positions.
+        const current=motionPose(a),previous=previousMotion.get(a.person.id);
+        let visual=interpolateMotion(previous,current,alpha,walkingNow&&!sit&&!sip&&!onPhysicalTread&&!control.seatTransition);
+        if(visual!==current&&previous&&(groundFor(visual.x,visual.z,previous,[[previous.x,previous.z],[current.x,current.z]])!==current.y||
+          actors.some(other=>other!==a&&Math.abs(other.root.position.y-visual.y)<1.05&&Math.hypot(other.root.position.x-visual.x,other.root.position.z-visual.z)<.46)))visual=current;
+        a.visualPose=visual;
         a.rig.position.y = (walkingNow ? 0.026 * Math.abs(u) : 0.006 * breath) + hop;
         a.hips.position.y = sit ? 0.58 : 0.505;
         a.body.rotation.set(
@@ -3242,10 +3257,10 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           } else if (walkingNow) {
             if (isControlled && control.running) {
               clip = "Run";
-              timeScale = 2.1;
+              timeScale = Math.max(.3,2.1*control.manualSpeed/3.3);
             } else {
               clip = "Walk";
-              timeScale = isControlled && control.moving ? 1.45 : 1.25;
+              timeScale = isControlled && control.moving ? Math.max(.25,1.45*control.manualSpeed/2.05) : 1.25;
             }
           } else if (typing) {
             clip = "Typing";
@@ -3287,11 +3302,11 @@ function OfficeSceneRuntime(props: RuntimeProps) {
               ? Math.abs(Math.sin(reactT * 9)) * 0.045 * reactEnv
               : hop;
           a.model.position.set(
-            pos.x + Math.sin(a.heading) * a.seatFwd,
-            pos.y + a.modelLift + bounce,
-            pos.z + Math.cos(a.heading) * a.seatFwd,
+            visual.x + Math.sin(visual.heading) * a.seatFwd,
+            visual.y + a.modelLift + bounce,
+            visual.z + Math.cos(visual.heading) * a.seatFwd,
           );
-          a.model.rotation.y = a.heading;
+          a.model.rotation.y = visual.heading;
           a.mixer.update(reduced ? dt * 0.4 : dt);
           if(perf.enabled)mixerUpdates++;
           if(tail){
@@ -3410,14 +3425,14 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         return godFitDistance(godBounds(),[target.x,target.y,target.z],yaw,elevation,viewFov(aspect,"god",1),aspect);
       }
       function bossCamPose(dt: number): {pos:THREE.Vector3;look:THREE.Vector3} {
-        const me=controlledActor(),p=me.root.position;
+        const me=controlledActor(),p=me.visualPose??me.root.position;
         const kYaw=1-Math.exp(-16*dt);
         const stair=mapPlugin.stair,stairRig=mapPlugin.cameraOcclusion?.stairCamera;
         const inStair=!!stair&&!!stairRig&&stairLane(stair,p.x)&&stairInterior(stair,p.z)&&Math.abs(p.y-stairHeight(stair,FH,p.z))<.25;
         const effectiveYaw=inStair&&stairRig?stairCameraYaw(camYawT,stairRig.maxSideYaw):camYawT;
         camYaw=swingTo(camYaw,effectiveYaw,kYaw);
         canvas.dataset.stairCameraConstrained=String(inStair);
-        if(control.active&&!control.destination&&!dialogueMemberId&&(control.moving||pointers.size>0))me.heading=swingTo(me.heading,camYaw,kYaw);
+        // Camera yaw changes do not overwrite joystick motion heading.
         camEl=THIRD_PERSON.pitch;
         const basis=thirdPersonBasis(camYaw);
         const dir=new THREE.Vector3(...basis.back);
@@ -3485,11 +3500,11 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       let fpsPitch = clamp(camState.fpsPitch, -0.95, 0.95);
       function fpsCamPose(dt: number): { pos: THREE.Vector3; look: THREE.Vector3 } {
         const me = controlledActor();
-        const p = me.root.position;
+        const p = me.visualPose??me.root.position;
         const kYaw = 1 - Math.exp(-20 * dt);
         camYaw = swingTo(camYaw, camYawT, kYaw);
         fpsPitch += (camElT - fpsPitch) * (1 - Math.exp(-18 * dt));
-        if (!dialogueMemberId) me.heading = swingTo(me.heading, camYawT, kYaw);
+        if (!dialogueMemberId&&!control.moving) me.heading = swingTo(me.heading, camYawT, kYaw);
         const eye=new THREE.Vector3(p.x,p.y+1.3,p.z);
         const ahead=new THREE.Vector3(Math.sin(camYaw),0,Math.cos(camYaw));
         eye.addScaledVector(ahead,geometryClearance(eye,ahead,.10));
@@ -3546,7 +3561,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         cam.updateMatrixWorld();
       }
       function setMode(mode: ViewMode) {
-        held.clear();
+        held.clear();stickRef.current={right:0,forward:0};
+        previousMotion.clear();
         blend = {
           t0: performance.now(),
           fromPos: cam.position.clone(),
@@ -3572,7 +3588,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       function switchPerson(personId: number) {
         const a = actors.find((q) => q.person.id === personId);
         if (!a) return;
-        held.clear();
+        held.clear();stickRef.current={right:0,forward:0};
+        previousMotion.clear();
         if (control.active && control.actorId !== personId) releaseControl();
         blend = {
           t0: performance.now(),
@@ -3715,8 +3732,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         return null;
       }
       function isObjectVisible(o:THREE.Object3D){for(let n:THREE.Object3D|null=o;n;n=n.parent)if(!n.visible)return false;return true;}
-      function castGround(screenX:number,screenY:number):WalkStation|null{
-        if(!building)return null;
+      function groundHit(screenX:number,screenY:number):THREE.Intersection|undefined{
+        if(!building)return undefined;
         const rect=canvas.getBoundingClientRect();
         ray.setFromCamera(new THREE.Vector2((screenX-rect.left)/rect.width*2-1,1-(screenY-rect.top)/rect.height*2),cam);
         // A ground tap may not pass through an actual wall, glass panel,
@@ -3726,29 +3743,48 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         let hit:THREE.Intersection|undefined;
         try{hit=ray.intersectObject(building,true).find(h=>h.distance>.02&&isObjectVisible(h.object));}
         finally{for(const [m,side] of originalSides)m.side=side;}
+        return hit;
+      }
+      function exactGround(hit:THREE.Intersection|undefined):WalkStation|null{
         if(!hit||!hit.face)return null;
         const normal=hit.face.normal.clone().applyMatrix3(new THREE.Matrix3().getNormalMatrix(hit.object.matrixWorld)).normalize();
-        if(normal.y<.65)return null;
         const point=hit.point,s=mapPlugin.stair;
-        if(s&&stairInterior(s,point.z)&&stairEnvelope(s,point.x,point.z,0)){
-          if(!stairLane(s,point.x))return null;
-          const y=stairHeight(s,FH,point.z);
-          if(Math.abs(point.y-y)>.28)return null;
-          return {id:"ground",x:s.centerX,z:stairTreadCenter(s,point.z),floor:clamp(Math.round(y/FH),0,mapPlugin.floors-1),walkY:y,yaw:0,action:"stand",zone:"ground"};
+        if(s&&point.x>=s.x0&&point.x<=s.x1&&point.z>=s.zTop-.03&&point.z<=s.zBottom+.03){
+          const def=s.pickTreads,mesh=hit.object as THREE.Mesh;
+          const mats=Array.isArray(mesh.material)?mesh.material:[mesh.material];
+          const mat=mats[hit.face.materialIndex??0]??mats[0];
+          const group=def?mapPack?.group(def.group):undefined;
+          let inGroup=false;
+          for(let n:THREE.Object3D|null=hit.object;n;n=n.parent)if(group?.includes(n)){inGroup=true;break;}
+          const authored=!!def&&inGroup&&!!mat&&def.materialPrefixes.some(p=>mat.name.startsWith(p));
+          if(authored||stairInterior(s,point.z)){
+            if(def&&!authored)return null;
+            const tread=stairClickTarget(s,FH,point,normal,authored);
+            if(!tread)return null;
+            return {id:"ground",x:tread.x,z:tread.z,floor:clamp(Math.round(tread.y/FH),0,mapPlugin.floors-1),walkY:tread.y,yaw:0,action:"stand",zone:"ground"};
+          }
         }
+        if(normal.y<.65)return null;
         const floor=Math.round(point.y/FH);
         if(floor<0||floor>=mapPlugin.floors||Math.abs(point.y-floor*FH)>(mapPlugin.walkArea ? .26 : .16)||
           !free(floor,point.x,point.z,BODY_R))return null;
         return {id:"ground",x:point.x,z:point.z,floor,yaw:0,action:"stand",zone:"ground"};
       }
-      function requestWalk(target:WalkStation,label=""){
+      // Strict picking is also used to disambiguate broad furniture card
+      // hotspots. It must never use the directional fallback.
+      function castGround(x:number,y:number){return exactGround(groundHit(x,y));}
+      function requestWalk(target:WalkStation,label="",quiet=false){
         if(propsRef.current.canControlBoss===false||flagsRef.current.paused||dialogueRef.current||!propsRef.current.worldActive)return false;
         const a=controlledActor(),pos=a.root.position;
         if(target.id!=="ground"&&stationBlocked(a,target)){notifyNavigation("这个位置有人或已被预留");return false;}
         if(control.seatTransition&&control.path.length){notifyNavigation("先完成当前座椅进出动作");return false;}
         const leaving=!a.walking?a.dest:null;
         const path=routeWithSeatAccess(pos,target,leaving);
-        if(!path.length){notifyNavigation("这里暂时走不过去");canvas.dataset.navigationRejected="unreachable";return false;}
+        if(!path.length){if(!quiet){notifyNavigation("这里暂时走不过去");canvas.dataset.navigationRejected="unreachable";}return false;}
+        return commitWalk(a,target,path,leaving,label,"direct");
+      }
+      function commitWalk(a:Actor,target:WalkStation,path:PathPt[],leaving:MapStation|null,label:string,mode:"direct"|"clamped"){
+        const pos=a.root.position;
         takeControl(a);clearManualDestination();a.dest=null;a.action="stand";a.walking=false;
         control.startAnchor=[pos.x,pos.z];control.destination=target;control.path=path;
         control.seatTransition=!!target.seatApproach||!!leaving?.seatApproach;
@@ -3757,7 +3793,56 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         canvas.dataset.navigationState="walking";
         canvas.dataset.navigationTarget=JSON.stringify({x:target.x,y:stationY(target),z:target.z,id:target.id});
         canvas.dataset.navigationRejected="";
+        canvas.dataset.navigationFallback=mode;
         return true;
+      }
+      function requestGroundWalk(screenX:number,screenY:number){
+        if(!building||propsRef.current.canControlBoss===false||flagsRef.current.paused||dialogueRef.current||!propsRef.current.worldActive)return;
+        if(control.seatTransition&&control.path.length)return;
+        const hit=groundHit(screenX,screenY),exact=exactGround(hit);
+        // Always prefer a genuine clicked destination, including the
+        // authored staircase and the selected visible floor.
+        if(exact&&requestWalk(exact,"",true))return;
+        const a=controlledActor(),pos=a.root.position,leaving=!a.walking?a.dest:null;
+        const onSeat=!!leaving?.seatApproach&&Math.hypot(pos.x-leaving.x,pos.z-leaving.z)<.12;
+        const access=onSeat&&leaving?seatAccess(leaving):null;
+        if(onSeat&&!access)return;
+        const start=access?{x:access.x,y:stationY(access),z:access.z}:{x:pos.x,y:pos.y,z:pos.z};
+        const maxDist=Math.hypot(bnd.x1-bnd.x0,bnd.z1-bnd.z0);
+        const floor=clamp(Math.round(start.y/FH),0,mapPlugin.floors-1);
+        // A hidden actor on another level should not move on a sky tap.
+        if(viewModeRef.current==="god"&&floorFocusRef.current!=="all"&&Number(floorFocusRef.current)!==floor)return;
+        const intent=hit?{x:hit.point.x,z:hit.point.z}:projectedGroundIntent(ray.ray.origin,ray.ray.direction,start,maxDist);
+        const stair=mapPlugin.stair;
+        const onStair=!!stair&&stairLane(stair,start.x)&&stairInterior(stair,start.z)&&Math.abs(start.y-stairHeight(stair,FH,start.z))<=.24;
+        const next=(from:{x:number;y:number;z:number},x:number,z:number)=>{
+          const y=groundFor(x,z,from,[[pos.x,pos.z]]);
+          // Directional fallback is local; only an explicit stair/upper
+          // ground click or a character already on the stair changes height.
+          if(y===null||(!onStair&&Math.abs(y-start.y)>.035))return null;
+          if(actors.some(o=>o!==a&&Math.abs(o.root.position.y-y)<1.05&&Math.hypot(o.root.position.x-x,o.root.position.z-z)<.48))return null;
+          return y;
+        };
+        let point=intent?furthestDirectionalGround(start,intent,maxDist,next):null;
+        if(point&&stair&&stairLane(stair,point.x)&&stairInterior(stair,point.z)){
+          // Finish on a tread centre, never half-way over the next riser.
+          const centre={x:stair.centerX,z:stairTreadCenter(stair,point.z)};
+          const checked=furthestDirectionalGround(start,centre,maxDist,next);
+          point=checked&&Math.hypot(checked.x-centre.x,checked.z-centre.z)<.015?checked:null;
+        }
+        if(!point){
+          // No reachable forward displacement: do not interrupt an in-flight
+          // route or create an error toast for a harmless boundary tap.
+          canvas.dataset.navigationFallback="stationary";
+          canvas.dataset.navigationRejected="not-walkable";
+          return;
+        }
+        const target:WalkStation={id:"ground",x:point.x,z:point.z,floor:clamp(Math.round(point.y/FH),0,mapPlugin.floors-1),walkY:point.y,yaw:0,action:"stand",zone:"ground"};
+        // The line has already been tested with the same physical step
+        // function at a finer interval than runtime movement. Commit that
+        // line, not an A* shortcut around the obstacle to a hidden far side.
+        const path:PathPt[]=[...(access?[[access.x,stationY(access),access.z] as PathPt]:[]),[point.x,point.y,point.z]];
+        commitWalk(a,target,path,leaving,"","clamped");
       }
       let markerClock=0;
       function refreshActionAnchors(dt:number){
@@ -3920,9 +4005,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           const id=castRay(e.clientX,e.clientY);
           if(id)handlePick(id);
           else if(propsRef.current.canControlBoss!==false&&!dialogueRef.current){
-            const target=castGround(e.clientX,e.clientY);
-            if(target)requestWalk(target);
-            else {canvas.dataset.navigationRejected="not-walkable";notifyNavigation("请点击可行走的地面");}
+            requestGroundWalk(e.clientX,e.clientY);
           }
         }
       };
@@ -4036,7 +4119,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       };
       const onKeyUp = (e: KeyboardEvent) => held.delete(e.code);
       const onBlur = () => {
-        held.clear();
+        held.clear();stickRef.current={right:0,forward:0};
         pointers.clear();
         tap = null;
         gesture = null;
@@ -4066,13 +4149,16 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       // Manual movement of the selected person, camera-relative,
       // with wall/furniture collision (axis-separated slide).
       function stepBossControl(dt:number) {
-        control.moving=false;control.running=false;
-        if(propsRef.current.canControlBoss===false||flagsRef.current.paused||dialogueRef.current)return;
+        control.moving=false;control.running=false;control.manualSpeed=0;
+        if(propsRef.current.canControlBoss===false||flagsRef.current.paused||dialogueRef.current){stickRef.current={right:0,forward:0};return;}
         const isGod=viewModeRef.current==="god";
-        const ix=isGod?0:(held.has("KeyD")||held.has("ArrowRight")?1:0)-(held.has("KeyA")||held.has("ArrowLeft")?1:0);
-        const iz=isGod?0:(held.has("KeyW")||held.has("ArrowUp")?1:0)-(held.has("KeyS")||held.has("ArrowDown")?1:0);
-        const mag=Math.hypot(ix,iz),a=controlledActor(),pos=a.root.position;
-        if(control.active&&control.destination&&control.path.length&&(mag<.12||control.seatTransition)){
+        const keys={right:(held.has("KeyD")||held.has("ArrowRight")?1:0)-(held.has("KeyA")||held.has("ArrowLeft")?1:0),
+          forward:(held.has("KeyW")||held.has("ArrowUp")?1:0)-(held.has("KeyS")||held.has("ArrowDown")?1:0)};
+        const stick=isGod?{right:0,forward:0}:stickRef.current;
+        const usingStick=Math.hypot(stick.right,stick.forward)>.001;
+        const motion=isGod?{right:0,forward:0}:combineMovement(keys,stick);
+        const ix=motion.right,iz=motion.forward,mag=Math.hypot(ix,iz),a=controlledActor(),pos=a.root.position;
+        if(control.active&&control.destination&&control.path.length&&(mag<.001||control.seatTransition)){
           let rem=2.05*dt,travelled=0,blocked=false;
           const dest=control.destination;
           const ignore:Pt[]=[control.startAnchor??[pos.x,pos.z],[dest.x,dest.z]];
@@ -4091,7 +4177,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             travelled+=move;rem-=move;
             if(move===dd&&Math.abs(y-p[1])<.25)control.path.shift();
           }
-          a.phase+=travelled*7.4;control.moving=travelled>.001;
+          a.phase+=travelled*7.4;control.moving=travelled>.001;control.manualSpeed=travelled/dt;
           if(blocked){
             control.blockedFor+=dt;
             if(control.blockedFor>3){clearManualDestination();canvas.dataset.navigationState="blocked";notifyNavigation("路线被挡住了，请换个位置");}
@@ -4117,19 +4203,22 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           return;
         }
         if(isGod)return;
-        if(mag<.12){
+        if(mag<.001){
           if(control.active&&!control.persistent&&!control.pose&&performance.now()-control.lastInputAt>IDLE_RELEASE_MS)releaseControl();
           return;
         }
         if(control.pose&&a.dest?.seatApproach){const access=seatAccess(a.dest);if(access)requestWalk(access);return;}
         if(control.destination||control.pose){clearManualDestination();a.dest=null;a.action="stand";control.startAnchor=[pos.x,pos.z];}
-        control.persistent=false;
+        // A released joystick remains under owner control at rest, until
+        // explicitly resuming autonomous patrol. Keyboard behaviour is preserved.
         takeControl();
-        control.moving = true;
-        const run = held.has("ShiftLeft") || held.has("ShiftRight") || mag > 0.92;
+        control.persistent=usingStick;
+        const run = held.has("ShiftLeft") || held.has("ShiftRight") || (!usingStick&&mag > 0.92);
         control.running = run;
         const speed = (run ? 3.3 : 2.05) * Math.min(1, mag);
-        const {x:mx,z:mz}=relativeMotion(camYaw,ix,iz);
+        // relativeMotion expects a direction. Apply radial strength once
+        // in speed, not a second time in the vector.
+        const {x:mx,z:mz}=relativeMotion(camYaw,ix/mag,iz/mag);
         const me=a;
         const stepX = mx * speed * dt;
         const stepZ = mz * speed * dt;
@@ -4147,6 +4236,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           pos.y = y;
           return true;
         };
+        const startX=pos.x,startZ=pos.z;
         const sub = Math.max(1, Math.ceil(Math.hypot(stepX, stepZ) / 0.06));
         for (let i = 0; i < sub; i++) {
           const sx = stepX / sub;
@@ -4155,10 +4245,12 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             if (!tryMove(pos.x + sx, pos.z)) tryMove(pos.x, pos.z + sz);
           }
         }
-        me.phase += speed * dt * 7.4;
-        // Strafing/backpedalling should not turn the shoulder rig.
-        // The character faces the viewed direction in manual third person.
-        me.heading=swingTo(me.heading,viewModeRef.current==="boss"?camYaw:Math.atan2(mx,mz),Math.min(1,dt*10));
+        const moved=Math.hypot(pos.x-startX,pos.z-startZ);
+        control.moving=moved>.0001;control.manualSpeed=moved/dt;
+        me.phase+=moved*7.4;
+        // Joystick steers the character; third-person camera remains an
+        // independent fixed-pitch rig. Keyboard retains shoulder strafing.
+        if(control.moving)me.heading=swingTo(me.heading,!usingStick&&viewModeRef.current==="boss"?camYaw:Math.atan2(pos.x-startX,pos.z-startZ),1-Math.exp(-10*dt));
       }
 
       // Encounter prompt + greeting when you walk up to someone.
@@ -4301,7 +4393,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           if (!bubble) continue;
           const el = bubbleRefs.current.get(bubble.speech.id);
           if (!el) continue;
-          const pos = a.root.position;
+          const pos = a.visualPose??a.root.position;
           v3.set(pos.x, pos.y + 1.62, pos.z).project(cam);
           const otherFloor =
             viewModeRef.current !== "god" &&
@@ -4408,7 +4500,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         // A sleeping tab may not receive animation frames. Discard the
         // elapsed wall interval on both hide and resume, not just while
         // hidden frames happen to run.
-        last=performance.now();runtimeClock.reset();
+        last=performance.now();runtimeClock.reset();previousMotion.clear();stickRef.current={right:0,forward:0};held.clear();
         if (document.visibilityState === "hidden") savePositions();
       };
       document.addEventListener("visibilitychange", onHideSave);
@@ -4434,12 +4526,14 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const tick=runtimeClock.advance(frameMs);
         globalT += dt;
         for(let step=0;step<tick.steps;step++){
+          for(const actor of actors)previousMotion.set(actor.person.id,motionPose(actor));
           stepBossControl(runtimeClock.stepSeconds);
           const desired=desiredStations();
           for(const a of actors)stepActorMotion(a,runtimeClock.stepSeconds,desired,ms);
         }
         const oldPose=poseUpdates,oldMixers=mixerUpdates;
-        for(const a of actors)updateActorPose(a,dt,ms);
+        const alpha=tick.remainderSeconds/runtimeClock.stepSeconds;
+        for(const a of actors)updateActorPose(a,dt,ms,alpha);
         if(perf.enabled){poseFrames++;maxPoseUpdatesPerFrame=Math.max(maxPoseUpdatesPerFrame,poseUpdates-oldPose);maxMixerUpdatesPerFrame=Math.max(maxMixerUpdatesPerFrame,mixerUpdates-oldMixers);}
         refreshActionAnchors(dt);
         if(goalMarker.visible&&!reduced){const pulse=1+.06*Math.sin(globalT*3);goalMarker.scale.set(pulse,pulse,1);}
@@ -4700,10 +4794,10 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         </section>}
         {settingsOpen&&hudPanel==="help"&&<section id={hudId+"-help"} role="region" aria-label="操作与状态" className="pointer-events-auto max-h-[min(35dvh,320px)] w-72 max-w-full overflow-y-auto rounded-2xl bg-[#fffaf0]/97 p-3 shadow-2xl ring-1 ring-black/10">
           <div className="flex items-center justify-between gap-2"><h3 className="text-sm font-black text-[color:var(--scene-hud-ink)]">操作与状态</h3><SceneHudButton icon="close" label="收起操作与状态" onClick={()=>closeHud(true)}/></div>
-          <p role="status" className="mt-2 rounded-lg bg-[var(--scene-hud-notice)] p-2 text-xs font-bold text-[color:var(--scene-hud-ink)]">{!canControlBoss?"观察模式":controlledAuto?`${controlledPerson?.name??"安静"}自由活动巡逻中`:`你正在控制${controlledPerson?.name??"安静"} · 点击可行走地面移动`}</p>
+          <p role="status" className="mt-2 rounded-lg bg-[var(--scene-hud-notice)] p-2 text-xs font-bold text-[color:var(--scene-hud-ink)]">{!canControlBoss?"观察模式":controlledAuto?`${controlledPerson?.name??"安静"}自由活动巡逻中`:`你正在控制${controlledPerson?.name??"安静"} · 点击地面或摇杆移动`}</p>
           {canControlBoss&&!controlledAuto&&<SceneHudButton icon="auto" label="恢复自由巡逻" onClick={()=>sceneApiRef.current?.resumePatrol()}/>}
           <ul className="mt-2 space-y-1.5 text-xs leading-relaxed text-[#5c5546]">
-            <li><b>人物视角：</b>点击或轻触可走地面自动寻路，PC也可用WASD；FPS 可上下左右环视、滚轮或捏合调焦距；第三人称固定肩后俯角与距离，仅水平拖转（遇障碍自动缩短、近处收肩并扩大视野）。空格跳跃。</li>
+            <li><b>人物视角：</b>点击或轻触可走地面自动寻路，虚拟摇杆连续移动、松手停下，PC也可用WASD；FPS 可上下左右环视、滚轮或捏合调焦距；第三人称固定肩后俯角与距离，仅水平拖转（遇障碍自动缩短、近处收肩并扩大视野）。空格跳跃。</li>
             <li><b>上帝视角：</b>拖动平移，右键或双指环视与缩放，点区域圆环跳转，楼层图标切换。</li>
             <li><b>互动：</b>附近可用座位/工位会有微光，点击后走过去坐下或操作；地面点击可起身。点击人物与物件的既有功能保留。</li>
             <li><b>画质：</b>齿轮里的钻石图标切换自动、精细、高清；若设备卡顿自动保护可恢复。</li>
@@ -4724,6 +4818,10 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         {mapSwitchNotice&&<div role={mapSwitchNotice.failed?"alert":"status"} className="pointer-events-auto self-end max-w-64 rounded-xl bg-[#fffaf0]/95 px-3 py-2 text-[11px] font-medium text-[color:var(--scene-hud-ink)] shadow-lg">{mapSwitchNotice.text}</div>}
       </div>
 
+      {canControlBoss&&props.worldActive&&viewMode!=="god"&&!settingsOpen&&!dialogue&&!paused&&!webglError&&sceneReady&&loadStatus.stage==="ready"&&
+        <VirtualJoystick key={mapId+":"+controlledId+":"+viewMode}
+          onChange={motion=>{stickRef.current=motion;}}
+          style={{left:"max(14px, env(safe-area-inset-left, 0px))",bottom:`calc(${safeBottom} + 82px)`}}/>}
       {navigationNotice&&<div role="status" className="pointer-events-none absolute z-10 max-w-[80%] rounded-full bg-black/55 px-3 py-2 text-xs text-white shadow-lg" style={{left:"50%",transform:"translateX(-50%)",bottom:`calc(${safeBottom} + 78px)`}}>{navigationNotice.text}</div>}
 
       {/* Encounter prompt: the boss walked up to a member. */}

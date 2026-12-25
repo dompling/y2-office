@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { gzipSync } from "node:zlib";
+import { createHash } from "node:crypto";
 import { AssetSession, assetCacheStats, clearAssetCache, sameOriginUrl, type AssetStatus } from "../client/src/plugins/assetRuntime.ts";
-import { PluginRegistry, glbResource, type AssetPlugin } from "../client/src/plugins/types.ts";
+import { compiledAsset, PluginRegistry, glbResource, type AssetPlugin } from "../client/src/plugins/types.ts";
 import { mapCompatibility } from "../client/src/maps/compatibility.ts";
 import type { OfficeMapPlugin } from "../client/src/maps/types.ts";
 
@@ -126,17 +127,12 @@ test("same relative resource changes cache identity with base; invalid warm cach
   base="https://preview.local/muse/b/";
   const b=await session.acquire(r,read);assert.equal(b.value,2);assert.equal(urls.length,2);
   assert.deepEqual(urls,["https://preview.local/muse/a/library/model.glb","https://preview.local/muse/b/library/model.glb"]);
-  // Shell asset base on another origin (the phone case): the relative
-  // compiled asset loads from the base, fetched with plain CORS.
+  // Arbitrary relative data-pack URLs never acquire compiled CORS privileges.
   base="https://other.local/muse/b/";
-  const modes:string[]=[];
-  mock(async (url,init)=>{modes.push(String(init?.mode));urls.push(url);return response(data(3));});
-  const c=await session.acquire(r,read);assert.equal(c.value,3);
-  assert.equal(urls.at(-1),"https://other.local/muse/b/library/model.glb");
-  assert.deepEqual(modes,["cors"]);
+  await assert.rejects(session.acquire(r,read),/current origin/);
   await assert.rejects(session.load({...r,url:"//preview.local/x"},read),/current origin/);
   await assert.rejects(session.load({...r,url:"https://other.local/x.glb"},read),/current origin/);
-  c.release();
+  assert.equal(urls.length,2);
   a.release();canon.release();b.release();assert.equal(assetCacheStats().leases,0);
  }finally{session.close();if(old)Object.defineProperty(globalThis,"document",old);else delete (globalThis as {document?:unknown}).document;clearAssetCache();}
 });
@@ -161,7 +157,7 @@ test("compiled bundle asset loads relative in a srcdoc shell and falls back to p
  clearAssetCache();
  const old=Object.getOwnPropertyDescriptor(globalThis,"document");
  const oldLocation=Object.getOwnPropertyDescriptor(globalThis,"location");
- Object.defineProperty(globalThis,"document",{configurable:true,value:{baseURI:"about:srcdoc"}});
+ Object.defineProperty(globalThis,"document",{configurable:true,value:{baseURI:"https://gateway.local/spaces/v2/abc/"}});
  Object.defineProperty(globalThis,"location",{configurable:true,value:new URL("about:srcdoc")});
  const seen:string[]=[];
  const s=new AssetSession(1);
@@ -169,14 +165,14 @@ test("compiled bundle asset loads relative in a srcdoc shell and falls back to p
   // Relative fetch is exactly how the browser loaded the bundle.
   mock(async(url,init)=>{seen.push(url);assert.equal(init?.mode,"cors");assert.equal(init?.redirect,"follow");return response(bytes);});
   const a=await s.acquire({...resource("compiled-a"),url:"./assets/compiled-a.glb.gz"},parse);
-  assert.equal(a.value,bytes.length);assert.deepEqual(seen,["./assets/compiled-a.glb.gz"]);a.release();
+  assert.equal(a.value,bytes.length);assert.deepEqual(seen,["https://gateway.local/spaces/v2/abc/assets/compiled-a.glb.gz"]);a.release();
   // Relative address dead (404): page-origin address is tried next.
   Object.defineProperty(globalThis,"location",{configurable:true,value:new URL("https://preview.local/spaces/v2/abc/")});
   seen.length=0;
-  mock(async url=>{seen.push(url);return url.startsWith("./")?new Response("no",{status:404}):response(bytes);});
+  mock(async url=>{seen.push(url);return url.startsWith("https://gateway.local/")?new Response("no",{status:404}):response(bytes);});
   const b=await s.acquire({...resource("compiled-b"),url:"./assets/compiled-b.glb.gz"},parse);
   assert.equal(b.value,bytes.length);
-  assert.deepEqual(seen,["./assets/compiled-b.glb.gz","https://preview.local/spaces/v2/abc/assets/compiled-b.glb.gz"]);
+  assert.deepEqual(seen,["https://gateway.local/spaces/v2/abc/assets/compiled-b.glb.gz","https://preview.local/spaces/v2/abc/assets/compiled-b.glb.gz"]);
   b.release();
   // A redirected compiled asset (signed gateway URL) is accepted;
   // bytes are still validated.
@@ -187,4 +183,51 @@ test("compiled bundle asset loads relative in a srcdoc shell and falls back to p
   if(old)Object.defineProperty(globalThis,"document",old);else delete (globalThis as {document?:unknown}).document;
   if(oldLocation)Object.defineProperty(globalThis,"location",oldLocation);
   clearAssetCache();}
+});
+
+
+test("compiled provenance cannot be granted by a matching data-only filename; cache and queue freeze candidate bases",async()=>{
+ const old=Object.getOwnPropertyDescriptor(globalThis,"document");
+ let base="https://gateway.local/build-a/";
+ Object.defineProperty(globalThis,"document",{configurable:true,value:{get baseURI(){return base;}}});
+ clearAssetCache();const seen:string[]=[];
+ const s=new AssetSession(1);
+ const r=glbResource("compiled-immutable","./assets/rig.glb.gz",10000,10000);
+ // JSON strips trusted in-process symbol even when all public fields match.
+ const data=JSON.parse(JSON.stringify(r));assert.equal(data[compiledAsset],undefined);
+ try{
+  mock(async(url,init)=>{seen.push(url);assert.equal(init?.mode,"cors");return response(bytes);});
+  await assert.rejects(s.acquire(data,parse),/current origin/);
+  await assert.rejects(s.acquire({...data,url:"./library/model.glb"},parse),/current origin/);
+  assert.equal(seen.length,0);
+  const first=await s.acquire(r,parse);first.release();
+  base="https://gateway.local/build-b/";
+  const second=await s.acquire(r,parse);second.release();
+  assert.deepEqual(seen,["https://gateway.local/build-a/assets/rig.glb.gz","https://gateway.local/build-b/assets/rig.glb.gz"]);
+  let release=()=>{};const hold=new Promise<void>(r=>release=r);
+  mock(async(url)=>{seen.push(url);if(url.includes("holding"))await hold;return response(bytes);});
+  const holding=s.acquire(glbResource("holding","./assets/holding.glb.gz",10000,10000),parse);
+  const queued=s.acquire(glbResource("queued-compiled","./assets/queued.glb.gz",10000,10000),parse);
+  base="https://gateway.local/build-c/";release();
+  const results=await Promise.all([holding,queued]);results.forEach(r=>r.release());
+  assert.ok(seen.includes("https://gateway.local/build-b/assets/queued.glb.gz"));
+  assert.ok(!seen.includes("https://gateway.local/build-c/assets/queued.glb.gz"));
+ }finally{s.close();if(old)Object.defineProperty(globalThis,"document",old);else delete (globalThis as {document?:unknown}).document;clearAssetCache();}
+});
+
+test("compiled fallback rejects a stale but structurally valid GLB and reaches correct decoded SHA before parsing",async()=>{
+ const old=Object.getOwnPropertyDescriptor(globalThis,"document");
+ Object.defineProperty(globalThis,"document",{configurable:true,value:{baseURI:"https://gateway.local/build/"}});
+ clearAssetCache();const seen:string[]=[];const s=new AssetSession(1);
+ const good=dataGLB({asset:{version:"2.0"},extras:{revision:2}});
+ const bad=dataGLB({asset:{version:"2.0"},extras:{revision:1}});
+ const r={...glbResource("compiled-pinned","./assets/rig.glb.gz",10000,10000),
+   sha256:createHash("sha256").update(good).digest("hex")};
+ let parsed=0;
+ try{
+  mock(async(url)=>{seen.push(url);return response(url.startsWith("https://gateway.local")?bad:good);});
+  const lease=await s.acquire(r,async b=>{parsed++;assert.deepEqual(Buffer.from(b),good);return b.byteLength;},{attempts:1});
+  lease.release();assert.equal(parsed,1);
+  assert.deepEqual(seen,["https://gateway.local/build/assets/rig.glb.gz","https://preview.local/assets/rig.glb.gz"]);
+ }finally{s.close();if(old)Object.defineProperty(globalThis,"document",old);else delete (globalThis as {document?:unknown}).document;clearAssetCache();}
 });

@@ -1,4 +1,4 @@
-import type { AssetResource } from "./types";
+import { compiledAsset, type AssetResource } from "./types";
 
 export type AssetPhase = "queued" | "fetching" | "decoding" | "ready" | "failed" | "cancelled";
 export interface AssetStatus {
@@ -19,7 +19,8 @@ const CACHE_BUDGET = 24 * 1024 * 1024;
 let cacheBytes = 0;
 // All callers use a validated, resolved absolute URL. The raw relative
 // manifest string is not a cache identity: document base can change.
-const cacheKey = (r: AssetResource) => JSON.stringify([r.id,r.version,r.kind,r.url,r.sha256??null]);
+type ResolvedResource = AssetResource & { readonly candidates:readonly string[]; readonly compiled:boolean };
+const cacheKey = (r: ResolvedResource) => JSON.stringify([r.id,r.version,r.kind,r.candidates,r.compiled,r.sha256??null]);
 function forget(key: string) {
   const prior = cache.get(key);
   if (prior) cacheBytes -= prior.byteLength;
@@ -75,7 +76,7 @@ export function sameOriginUrl(raw: string, pageHref=globalThis.location.href,
   try{page=new URL(pageHref);base=new URL(baseHref);resolved=new URL(raw,baseHref);}catch{throw denied();}
   const relative=!/^[a-z][a-z0-9+.-]*:/i.test(raw);
   const pageOk=/^https?:$/.test(page.protocol)&&resolved.origin===page.origin;
-  const baseOk=options.allowBaseOrigin===true&&relative&&
+  const baseOk=options.allowBaseOrigin===true&&relative&&COMPILED_ASSET.test(raw)&&
     /^https?:$/.test(base.protocol)&&resolved.origin===base.origin;
   if(!/^https?:$/.test(resolved.protocol)||(!pageOk&&!baseOk)||
       resolved.username||resolved.password||
@@ -96,14 +97,17 @@ const COMPILED_ASSET=/^\.\/assets\/[A-Za-z0-9][A-Za-z0-9._-]*$/;
  * itself (import.meta.url lives in the same assets/ folder), for
  * srcdoc-style documents with no usable base. Non-compiled resources
  * were already validated to one absolute URL. */
-function candidateUrls(r:AssetResource,attempt:number):string[]{
-  const retry=attempt>1?"asset-retry="+attempt+"-"+Date.now():null;
-  const withRetry=(u:string)=>retry?u+(u.includes("?")?"&":"?")+retry:u;
-  if(!COMPILED_ASSET.test(r.url))return [withRetry(r.url)];
-  const out=[withRetry(r.url)];
-  const push=(u:URL|null)=>{if(u&&/^https?:$/.test(u.protocol)){const s=withRetry(u.href);if(!out.includes(s))out.push(s);}};
-  try{push(new URL(r.url,globalThis.location.href));}catch{/* non-HTTP page */}
+function candidateUrls(r:AssetResource):string[]{
+  const pageHref=globalThis.location.href;
+  const baseHref=typeof document!=="undefined"?document.baseURI:pageHref;
+  const out:string[]=[];
+  const push=(u:URL)=>{if(/^https?:$/.test(u.protocol)&&!u.username&&!u.password&&!out.includes(u.href))out.push(u.href);};
+  // Snapshot the browser-equivalent relative target before entering the queue.
+  // A moving <base> cannot redirect an already authorized acquisition/retry.
+  try{push(sameOriginUrl(r.url,pageHref,baseHref,{allowBaseOrigin:true}));}catch{/* non-HTTP base */}
+  try{push(sameOriginUrl(r.url,pageHref,pageHref));}catch{/* non-HTTP page */}
   try{push(new URL(r.url.slice("./assets/".length),import.meta.url));}catch{/* no script URL */}
+  if(!out.length)throw new Error("Compiled asset has no usable HTTP(S) address");
   return out;
 }
 
@@ -240,7 +244,7 @@ export class AssetSession {
     if(this.closed)throw abortError();
     return this.loadResolved(this.resolveResource(resource),parse,options);
   }
-  private resolveResource(resource:AssetResource):AssetResource {
+  private resolveResource(resource:AssetResource):ResolvedResource {
     try{
       if(resource.sha256!==undefined&&(typeof resource.sha256!=="string"||!/^[0-9a-f]{64}$/.test(resource.sha256)))throw new Error("Invalid asset SHA-256 pin");
       // Compiled bundle assets ("./assets/<hashed file>", the exact
@@ -254,8 +258,9 @@ export class AssetSession {
       // passed. The fixed path shape plus byte validation (GLB/JPEG
       // magic, budgets, SHA pin when present) is the guard here.
       // Everything else (content packs, absolute URLs) stays strict.
-      if(COMPILED_ASSET.test(resource.url))return resource;
-      return {...resource,url:sameOriginUrl(resource.url,undefined,undefined,{allowBaseOrigin:true}).href};
+      const compiled=resource[compiledAsset]===true&&COMPILED_ASSET.test(resource.url);
+      const candidates=compiled?candidateUrls(resource):[sameOriginUrl(resource.url).href];
+      return {...resource,candidates,compiled};
     }
     catch(err){
       const message=err instanceof Error?err.message:String(err);
@@ -263,7 +268,7 @@ export class AssetSession {
       throw new Error(resource.id+": "+message);
     }
   }
-  private loadResolved<T>(resource: AssetResource, parse: (bytes: ArrayBuffer, signal: AbortSignal) => Promise<T>,
+  private loadResolved<T>(resource: ResolvedResource, parse: (bytes: ArrayBuffer, signal: AbortSignal) => Promise<T>,
     options: { priority?: number; attempts?: number; dispose?: (value:T) => void }): Promise<T> {
     if (this.closed) return Promise.reject(abortError());
     this.emit({ id: resource.id, phase: "queued", attempt: 1, loaded: 0, total: 0 });
@@ -280,7 +285,7 @@ export class AssetSession {
       this.pump();
     });
   }
-  private async perform<T>(r: AssetResource,
+  private async perform<T>(r: ResolvedResource,
     parse: (bytes: ArrayBuffer, signal: AbortSignal) => Promise<T>,
     options: { attempts?: number; dispose?: (value:T) => void }): Promise<T> {
     const key = cacheKey(r);
@@ -293,10 +298,6 @@ export class AssetSession {
       const controller = new AbortController();
       const abort = () => controller.abort();
       this.abort.signal.addEventListener("abort", abort, { once: true });
-      const bump = () => {
-        if (timer !== undefined) clearTimeout(timer);
-        timer = setTimeout(abort, 15_000);
-      };
       let loaded = 0, total = 0;
       let cacheHit = false;
       try {
@@ -308,20 +309,22 @@ export class AssetSession {
           cache.delete(key); cache.set(key, bytes);
           loaded = total = bytes.byteLength;
         } else {
-          const compiled=COMPILED_ASSET.test(r.url);
-          const candidates=candidateUrls(r,attempt);
+          const compiled=r.compiled;
+          const retry=attempt>1?"asset-retry="+attempt+"-"+Date.now():null;
+          const candidates=r.candidates.map(u=>retry?u+(u.includes("?")?"&":"?")+retry:u);
           deadline = setTimeout(abort, 60_000);
           this.emit({id:r.id, phase:"fetching", attempt, loaded, total});
           let decoded:Uint8Array|undefined;
           let lastCandidateError:unknown;
           for(const target of candidates){
-            if(this.closed||this.abort.signal.aborted)throw abortError();
+            if(this.closed||this.abort.signal.aborted||controller.signal.aborted)throw abortError();
             // Per-candidate stall timer: one dead address must not
             // poison the remaining fallbacks in this attempt.
             const fetchController=new AbortController();
             const linkAbort=()=>fetchController.abort();
             this.abort.signal.addEventListener("abort",linkAbort,{once:true});
             controller.signal.addEventListener("abort",linkAbort,{once:true});
+            if(controller.signal.aborted||this.abort.signal.aborted)linkAbort();
             let stall:ReturnType<typeof setTimeout>|undefined;
             const bumpStall=()=>{if(stall!==undefined)clearTimeout(stall);stall=setTimeout(linkAbort,15_000);};
             try{
@@ -332,12 +335,11 @@ export class AssetSession {
               // does for images). Byte validation below is the guard.
               // Non-compiled resources keep the strict same-origin,
               // no-redirect policy they were validated under.
-              let pageOrigin="";try{pageOrigin=new URL(globalThis.location.href).origin;}catch{/* non-HTTP page */}
-              let targetOrigin="";try{targetOrigin=new URL(target).origin;}catch{/* relative target */}
+              const targetOrigin=new URL(target).origin;
               const response = await fetch(target, { signal: fetchController.signal,
-                mode:compiled||targetOrigin!==pageOrigin?"cors":"same-origin",credentials: "same-origin",
+                mode:compiled?"cors":"same-origin",credentials: "same-origin",
                 cache: attempt === 1 ? "default" : "reload", redirect: compiled?"follow":"error" });
-              if(!compiled&&(response.redirected||response.type==="opaque"||response.type==="opaqueredirect"))
+              if((!compiled&&response.redirected)||response.type==="opaque"||response.type==="opaqueredirect")
                 throw new Error("Asset redirects and opaque responses are not permitted");
               if(!compiled&&response.url&&new URL(response.url).origin!==targetOrigin)
                 throw new Error("Asset URL must remain on the current origin");
@@ -360,6 +362,10 @@ export class AssetSession {
               }
               if (out.byteLength > r.maxDecodedBytes) throw new Error("Expanded asset exceeds byte budget");
               assertBytes(r, out);
+              // A valid but stale GLB from a higher-priority address must
+              // not prevent trying the next address with the correct pin.
+              if(r.sha256!==undefined)await assertIntegrity(r,out.buffer.slice(out.byteOffset,out.byteOffset+out.byteLength) as ArrayBuffer);
+              if(fetchController.signal.aborted)throw abortError();
               decoded=out;break;
             }catch(err){
               if(this.closed||this.abort.signal.aborted)throw abortError();
@@ -379,7 +385,7 @@ export class AssetSession {
         // Pinned resources are verified before invoking any parser,
         // including cache hits in case a prior consumer altered its view.
         // Legacy compiled packs retain their original byte validation.
-        if(r.sha256!==undefined)await assertIntegrity(r,bytes);
+        if(cacheHit&&r.sha256!==undefined)await assertIntegrity(r,bytes);
         if(controller.signal.aborted||this.closed)throw abortError();
         this.emit({id:r.id, phase:"decoding", attempt, loaded, total, cacheHit});
         // Parsing may not be abortable in Three. Dispose late results on

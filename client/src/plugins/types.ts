@@ -3,11 +3,14 @@
  * a plugin never evaluates downloaded code or inserts arbitrary HTML.
  */
 export type ResourceKind = "glb" | "texture";
+/** In-process provenance; declarative JSON cannot set this Symbol. */
+export const compiledAsset = Symbol("compiled bundle import");
 export interface AssetResource {
+  readonly [compiledAsset]?: true;
   id: string;
   version: number;
   kind: ResourceKind;
-  /** Bundler-owned, same-origin asset URL. */
+  /** Bundler-owned URL or validated same-origin declarative URL. */
   url: string;
   /** Per-resource transfer and expanded-data budgets. */
   maxTransferBytes: number;
@@ -33,10 +36,10 @@ export interface AssetPlugin {
 export const MiB = 1024 * 1024;
 export function glbResource(id: string, url: string, maxTransferBytes: number,
   maxDecodedBytes: number, required = true): AssetResource {
-  return { id, version: 1, kind: "glb", url, maxTransferBytes, maxDecodedBytes, required };
+  return { id, version: 1, kind: "glb", url, maxTransferBytes, maxDecodedBytes, required, [compiledAsset]: true };
 }
 export function textureResource(id: string, url: string, required=true): AssetResource {
-  return { id, version: 1, kind: "texture", url, maxTransferBytes: MiB, maxDecodedBytes: MiB, required };
+  return { id, version: 1, kind: "texture", url, maxTransferBytes: MiB, maxDecodedBytes: MiB, required, [compiledAsset]: true };
 }
 export class PluginRegistry {
   private readonly plugins = new Map<string, AssetPlugin>();
