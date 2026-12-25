@@ -66,13 +66,14 @@ import type {TaskBoardRow} from "./engine/taskBoardData";
 import { applyMapArtDirection,applyMapFurniture,mapHudPalette } from "./engine/mapArtDirection";
 import { CAMERA_LOCK_KEY,readCameraLock,cameraFollowActive,followCameraTarget,followCameraDistance,pointDistance,stairFollowLimit } from "./engine/cameraFollow";
 import { CameraBlockerIndex } from "./engine/cameraBlockerIndex";
+import {actorFloor,godActorVisible,godFloorBounds,centerGodFloor,fitGodFloor,type FloorFocus,type ActorFloor} from "./engine/godFloorView";
 import { nextWalkSurface, stairBlockedOnFloor, stairEnvelope, stairHeight, stairInterior, stairLane, stairBodyHeading, stairTravelHeading, stairTreadCenter } from "./engine/navigationSurface";
 import { furthestDirectionalGround,projectedGroundIntent,stairClickTarget } from "./engine/directionalNavigation";
 import { mountSceneObject, type MountedSceneObject } from "./plugins/sceneObjectsRuntime";
 
 import type {ThemeMode} from "./ui/officeTheme";
 const FIELDS = actionFields<typeof Actions>();
-type HudIconName="gear"|"info"|"help"|"eye"|"third"|"god"|"map"|"quality"|"all"|"floor1"|"floor2"|"office"|"island"|"rocket"|"auto"|"balanced"|"hd"|"close"|"focus"|"lock"|"unlock"|"sun"|"moon"|"system";
+type HudIconName="gear"|"info"|"help"|"eye"|"third"|"god"|"map"|"quality"|"all"|"floor1"|"floor2"|"office"|"island"|"rocket"|"auto"|"balanced"|"hd"|"close"|"focus"|"lock"|"unlock"|"sun"|"moon"|"system"|"fit";
 function SceneHudIcon({name}:{name:HudIconName}){
   let shape;
   switch(name){
@@ -84,6 +85,7 @@ function SceneHudIcon({name}:{name:HudIconName}){
     case "help":shape=<><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 4.4 2.65c-1 .55-1.4 1-1.4 2.35m0 3h.01" strokeWidth="2"/></>;break;
     case "lock":shape=<><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3m-4 5v2"/></>;break;
     case "unlock":shape=<><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 7.8-1.2M12 15v2"/></>;break;
+    case "fit":shape=<><path d="M9 3H3v6m12-6h6v6M3 15v6h6m12-6v6h-6"/><rect x="8" y="8" width="8" height="8" rx="1"/></>;break;
     case "focus":shape=<><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/><path d="M12 2v4m0 12v4M2 12h4m12 0h4"/></>;break;
     case "eye":shape=<><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z"/><circle cx="12" cy="12" r="2.7"/></>;break;
     case "third":shape=<><circle cx="9" cy="7" r="3"/><path d="M3 20v-3a6 6 0 0 1 12 0v3H3z"/><rect x="16" y="5" width="6" height="5" rx="1"/><path d="m16 8-3 1"/></>;break;
@@ -215,7 +217,7 @@ interface Person {
 }
 
 type ViewMode = "fps" | "boss" | "god";
-type FloorFocus = "all" | "0" | "1";
+
 
 const PI = Math.PI;
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
@@ -513,6 +515,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
   });
   const floorFocusRef = useRef(floorFocus);
   floorFocusRef.current = floorFocus;
+  const [controlledFloor,setControlledFloor]=useState<ActorFloor>("0");
   // Controlled person free-roaming (nobody driving) vs under the hand.
   const [controlledAuto, setControlledAuto] = useState(true);
   const [navigationNotice,setNavigationNotice]=useState<{text:string;at:number}|null>(null);
@@ -560,6 +563,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
     setMode: (mode: ViewMode) => void;
     switchPerson: (personId: number) => void;
     setFloorFocus: (focus: FloorFocus) => void;
+    fitFloor:()=>void;
+    focusActorFloor:()=>void;
     overview: () => void;
     focusPerson: () => void;
     setCameraLock:(locked:boolean)=>void;
@@ -700,10 +705,13 @@ function OfficeSceneRuntime(props: RuntimeProps) {
     if (mode === "god") closeDialogue();
     sceneApiRef.current?.setMode(mode);
   };
-  const switchFloorFocus = (focus: FloorFocus) => {
-    setFloorFocus(focus);
+  const syncFloorFocus = (focus: FloorFocus) => {
     floorFocusRef.current = focus;
-    sceneApiRef.current?.setFloorFocus(focus);
+    setFloorFocus(focus);
+  };
+  const switchFloorFocus = (focus: FloorFocus) => {
+    if(sceneApiRef.current)sceneApiRef.current.setFloorFocus(focus);
+    else syncFloorFocus(focus);
   };
   const switchMap = (id:string) => {
     setMapMenuOpen(false);
@@ -724,7 +732,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
     closeDialogue,
     showLocalBubble,
     openPersonDetail,
-    setFloorFocus: switchFloorFocus,
+    setFloorFocus: syncFloorFocus,
+    setControlledFloor,
   });
   uiRef.current = {
     setControlledAuto,
@@ -736,7 +745,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
     closeDialogue,
     showLocalBubble,
     openPersonDetail,
-    setFloorFocus: switchFloorFocus,
+    setFloorFocus: syncFloorFocus,
+    setControlledFloor,
   };
 
   const rosterKey = people.map((p) => `${p.id}:${p.name}:${p.color}`).join("|");
@@ -795,6 +805,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       // UI may request an incoming mode before its safe, covered placement.
       // Physics, visibility and picking always use the actually displayed mode.
       let cameraMode=viewModeRef.current;
+      let displayedFloorFocus=floorFocusRef.current;
+      let lastActorFloor:ActorFloor|undefined;
       const roster = peopleRef.current;
       const reducedMotion=window.matchMedia("(prefers-reduced-motion: reduce)");
       let reduced=reducedMotion.matches;
@@ -2239,11 +2251,11 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         for (const o of godHidden) o.visible = !god;
         floorGroups.forEach((group, floor) => {
           if (!group) return;
-          group.visible = !god||floorFocusRef.current==="all"||Number(floorFocusRef.current)===floor;
+          group.visible = !god||displayedFloorFocus==="all"||Number(displayedFloorFocus)===floor;
         });
         ringGroup.visible = god;
-        for(const o of floorSpecific) o.visible=!god||floorFocusRef.current==="all"||Number(floorFocusRef.current)===o.userData.mapFloor;
-        for(const object of mountedObjects)object.root.visible=!god||floorFocusRef.current==="all"||Number(floorFocusRef.current)===object.root.userData.mapFloor;
+        for(const o of floorSpecific) o.visible=!god||displayedFloorFocus==="all"||Number(displayedFloorFocus)===o.userData.mapFloor;
+        for(const object of mountedObjects)object.root.visible=!god||displayedFloorFocus==="all"||Number(displayedFloorFocus)===object.root.userData.mapFloor;
         skyGroup.visible = !god;
         // No global clip plane: it used to clip actors and the portal,
         // bookshelf, lobby prints and elevator when near the front wall.
@@ -2920,7 +2932,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             cam: persistedCamera?{yaw:persistedCamera.yaw,el:persistedCamera.elevation,dist:persistedCamera.distance,
               zoomDistance:persistedCamera.zoomDistance}:existing.cam,
             god: persistedCamera?{x:persistedCamera.target[0],y:persistedCamera.target[1],z:persistedCamera.target[2],
-              yaw:persistedCamera.yaw+PI,el:persistedCamera.elevation,dist:persistedCamera.distance,autoFit:false,focus:floorFocusRef.current}:existing.god,
+              yaw:persistedCamera.yaw+PI,el:persistedCamera.elevation,dist:persistedCamera.distance,autoFit:false,focus:displayedFloorFocus}:existing.god,
             manualCamera:persistedCamera??existing.manualCamera,
           };
           window.localStorage.setItem(sceneStateKey(mapPlugin.id), JSON.stringify(state));
@@ -3794,13 +3806,12 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         return {target,yaw,elevation:cameraElevation(elevation,mode),distance,
           zoomDistance:zoomLimit(distance,cameraZoomLimits(mode,cameraBounds),THIRD_PERSON.distance)};
       }
-      function godBounds() {
-        const focus=floorFocusRef.current,single=focus!=="all"&&mapPlugin.floors>1;
-        return {...bnd,y0:single?Number(focus)*FH:0,y1:single?(Number(focus)+1)*FH:mapPlugin.floors*FH};
+      function godBounds(focus=displayedFloorFocus) {
+        return godFloorBounds(cameraBounds,focus,mapPlugin.floors,FH);
       }
-      function overviewPose():ManualCameraPose {
-        const bounds=godBounds(),target:CameraPoint=[(bounds.x0+bounds.x1)/2,(bounds.y0+bounds.y1)/2,(bounds.z0+bounds.z1)/2];
-        const yaw=mapPlugin.godView.yaw,elevation=godElevation(mapPlugin.floors>1&&floorFocusRef.current!=="all"?.72:mapPlugin.godView.elevation);
+      function overviewPose(focus=displayedFloorFocus):ManualCameraPose {
+        const bounds=godBounds(focus),target:CameraPoint=[(bounds.x0+bounds.x1)/2,(bounds.y0+bounds.y1)/2,(bounds.z0+bounds.z1)/2];
+        const yaw=mapPlugin.godView.yaw,elevation=godElevation(mapPlugin.floors>1&&focus!=="all"?.72:mapPlugin.godView.elevation);
         const aspect=Math.max(1,wrap?.clientWidth??1)/Math.max(1,wrap?.clientHeight??1);
         const distance=zoomLimit(godFitDistance(bounds,target,yaw,elevation,viewFov(aspect,"god",1),aspect),CAMERA_ZOOM.god,21);
         return cameraPreset(target,yaw+PI,elevation,distance,"god");
@@ -3822,7 +3833,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       let lastPersonalPose=cameraMode==="god"?null:manualPose;
       let lastPersonalMode:ViewMode|null=cameraMode==="god"?null:cameraMode;
       type ViewTransition={kind:"blend"|"fade";from:ManualCameraPose;to:ManualCameraPose;mode:ViewMode;reason:string;
-        elapsed:number;duration:number;phase:"out"|"in";failed?:boolean;};
+        elapsed:number;duration:number;phase:"out"|"in";failed?:boolean;floorFocus?:FloorFocus;};
       let transition:ViewTransition|null=null;
       let transitionMask:HTMLDivElement|undefined;
       let transitionStarted=0,transitionCompleted=0,transitionCancelled=0,transitionFailed=0,transitionFallbacks=0,transitionCpuMs=0,transitionSamples=0;
@@ -3840,7 +3851,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         if(!transition)return;
         transition=null;transitionCancelled++;maskView(0);followCache=null;
         // Interrupted before a covered cut: the old mode is still displayed.
-        if(syncMode){viewModeRef.current=cameraMode;setViewMode(cameraMode);}
+        if(syncMode){viewModeRef.current=cameraMode;setViewMode(cameraMode);uiRef.current.setFloorFocus(displayedFloorFocus);}
         publishManualCamera();
       }
       let followObstructed=false;
@@ -3878,7 +3889,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         canvas.dataset.godElevation=manualPose.elevation.toFixed(4);
         canvas.dataset.godDistance=manualPose.distance.toFixed(4);
         canvas.dataset.godZoomTarget=String(manualPose.zoomDistance);
-        canvas.dataset.godFocus=floorFocusRef.current;
+        canvas.dataset.godFocus=displayedFloorFocus;
+        canvas.dataset.godRequestedFocus=floorFocusRef.current;
       }
       // God cutaway deliberately views the building from outside; the
       // interior modes only query static occlusion for user camera input.
@@ -3937,17 +3949,22 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           if(!accepted)publishManualCamera();
         }
       }
-      function commitCameraView(next:ManualCameraPose,mode:ViewMode,reason:string){
-        const modeChanged=cameraMode!==mode;
+      function commitCameraView(next:ManualCameraPose,mode:ViewMode,reason:string,focus?:FloorFocus){
+        const modeChanged=cameraMode!==mode,layerChanged=focus!==undefined&&displayedFloorFocus!==focus;
         cameraMode=mode;
         manualPose=next;
-        if(modeChanged){viewModeRef.current=mode;setViewMode(mode);applyVisibility();}
+        if(focus!==undefined){
+          displayedFloorFocus=focus;
+          uiRef.current.setFloorFocus(focus);
+        }
+        if(modeChanged){viewModeRef.current=mode;setViewMode(mode);}
+        if(modeChanged||layerChanged)applyVisibility();
         cameraChanged(reason);applyCamera();
       }
       /** Only explicit selections/presets enter this finite transition.
        * A safe same-layer blend sweeps each displayed intermediate endpoint.
        * Long, cross-floor and obstructed routes are covered cuts, not flights. */
-      function beginCameraTransition(next:ManualCameraPose,mode:ViewMode,reason:string){
+      function beginCameraTransition(next:ManualCameraPose,mode:ViewMode,reason:string,focus?:FloorFocus){
         const started=performance.now(),cameraCostBefore=cameraCpuMs;
         try{
           const checked=checkedCameraPose(next,mode,true,true);
@@ -3957,9 +3974,12 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           // Open-map unlocked camera intentionally has no solid-mesh sweep.
           // Don't create a new interpolated flight there; use the checked cut.
           if(kind==="blend"&&mapPlugin.walkArea&&!followsMode(mode))kind="fade";
+          // The layer and pose become visible together under the same cover.
+          if(kind==="none"&&focus!==undefined&&focus!==displayedFloorFocus&&mode==="god"&&!reduced&&cameraInitialized&&worldPlayable)kind="fade";
           viewModeRef.current=mode;setViewMode(mode);
-          if(kind==="none"){commitCameraView(checked,mode,reason);return true;}
-          transition={kind,from:manualPose,to:checked,mode,reason,elapsed:0,
+          uiRef.current.setFloorFocus(focus??displayedFloorFocus);
+          if(kind==="none"){commitCameraView(checked,mode,reason,focus);return true;}
+          transition={kind,from:manualPose,to:checked,mode,reason,floorFocus:focus,elapsed:0,
             duration:cameraBlendSeconds(manualPose,checked),phase:"out"};
           transitionStarted++;
           publishManualCamera();return true;
@@ -3976,8 +3996,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           if(reduced){
             const next=checkedCameraPose(tr.to,tr.mode,true,true);
             transition=null;maskView(0);
-            if(next){transitionCompleted++;commitCameraView(next,tr.mode,tr.reason);}
-            else{viewModeRef.current=cameraMode;setViewMode(cameraMode);cameraRejected++;transitionFailed++;publishManualCamera();}
+            if(next){transitionCompleted++;commitCameraView(next,tr.mode,tr.reason,tr.floorFocus);}
+            else{viewModeRef.current=cameraMode;setViewMode(cameraMode);uiRef.current.setFloorFocus(displayedFloorFocus);cameraRejected++;transitionFailed++;publishManualCamera();}
             return true;
           }
           if(tr.kind==="blend"){
@@ -3992,7 +4012,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
               publishManualCamera();return true;
             }
             if(t>=1){transition=null;transitionCompleted++;}
-            commitCameraView(checked,tr.mode,tr.reason);return true;
+            commitCameraView(checked,tr.mode,tr.reason,tr.floorFocus);return true;
           }
           const fade=cameraFadeStep(tr.phase,tr.elapsed,dt);
           tr.elapsed=fade.elapsed;maskView(fade.opacity);
@@ -4001,8 +4021,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             // frame, even when a slow device skips the nominal midpoint.
             const checked=checkedCameraPose(tr.to,tr.mode,true,true);
             tr.phase="in";tr.elapsed=0;
-            if(checked)commitCameraView(checked,tr.mode,tr.reason);
-            else{cameraRejected++;transitionFailed++;tr.failed=true;viewModeRef.current=cameraMode;setViewMode(cameraMode);
+            if(checked)commitCameraView(checked,tr.mode,tr.reason,tr.floorFocus);
+            else{cameraRejected++;transitionFailed++;tr.failed=true;viewModeRef.current=cameraMode;setViewMode(cameraMode);uiRef.current.setFloorFocus(displayedFloorFocus);
               canvas.dataset.manualCameraReason="blocked:"+tr.reason;}
           }else if(fade.complete){transition=null;if(!tr.failed)transitionCompleted++;maskView(0);}
           publishManualCamera();return true;
@@ -4137,10 +4157,34 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         if(following())alignLock("lock-switch-person");
         savePositions();
       }
+      function godIntent(){return transition?.mode==="god"?transition.to:cameraMode==="god"?manualPose:null;}
+      function changeGodFloor(focus:FloorFocus,fit=false){
+        if(mapPlugin.floors<=1||!propsRef.current.worldActive||propsRef.current.worldHold)return;
+        const from=godIntent();
+        if(!from){
+          displayedFloorFocus=focus;uiRef.current.setFloorFocus(focus);publishManualCamera();savePositions();return;
+        }
+        const aspect=Math.max(1,wrap?.clientWidth??1)/Math.max(1,wrap?.clientHeight??1);
+        const next=fit||focus==="all"?fitGodFloor(from,godBounds(focus),aspect):centerGodFloor(from,focus,mapPlugin.floors,FH);
+        if(beginCameraTransition(next,"god",fit?"fit-floor":"select-floor",focus))
+          uiRef.current.setZoneName(focus==="all"?"全屋":focus==="0"?"一楼":"二楼");
+        savePositions();
+      }
+      function focusActorFloor(){
+        const from=godIntent();
+        if(!from||mapPlugin.floors<=1||!propsRef.current.worldActive||propsRef.current.worldHold)return;
+        const a=controlledActor(),p=a.root.position,location=actorFloor(p,mapPlugin.floors,FH,mapPlugin.stair);
+        // On the connecting flight both levels show the actor. Keep the
+        // chosen floor; when viewing all, select the nearest landing.
+        const focus=location==="stairs"?(displayedFloorFocus==="all"?(p.y>=FH/2?"1":"0"):displayedFloorFocus):location;
+        if(beginCameraTransition({...from,target:[p.x,p.y+THIRD_PERSON.lookHeight,p.z]},"god","focus-actor-floor",focus))
+          uiRef.current.setZoneName(location==="stairs"?"楼梯中":focus==="0"?"一楼":"二楼");
+        savePositions();
+      }
       function overview(){
         if(!beginCameraTransition(overviewPose(),"god","overview")){viewModeRef.current=cameraMode;setViewMode(cameraMode);return;}
         savePositions();
-        uiRef.current.setZoneName(mapPlugin.floors>1?(floorFocusRef.current==="all"?"全屋":floorFocusRef.current==="0"?"一楼":"二楼"):mapPlugin.name);
+        uiRef.current.setZoneName(mapPlugin.floors>1?(displayedFloorFocus==="all"?"全屋":displayedFloorFocus==="0"?"一楼":"二楼"):mapPlugin.name);
       }
       function focusPerson(){
         // Explicit reset, not continuous tracking. Reset the user's
@@ -4154,11 +4198,11 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       }
       function jumpZone(zoneId:string){
         const zone=mapPlugin.zones.find(z=>z.id===zoneId);if(!zone)return;
-        if(mapPlugin.floors>1)uiRef.current.setFloorFocus(zone.floor===0?"0":"1");
+        const focus=mapPlugin.floors>1?(zone.floor===0?"0":"1"):undefined;
         const yaw=Math.atan2(zone.look[0]-zone.point[0],zone.look[1]-zone.point[1]);
         const aspect=Math.max(1,wrap?.clientWidth??1)/Math.max(1,wrap?.clientHeight??1);
         const distance=zoomLimit(11*clamp(1.3/Math.max(.4,aspect),1,1.7),cameraZoomLimits(cameraMode,cameraBounds),manualPose.distance);
-        if(beginCameraTransition(cameraPreset([zone.point[0],zone.floor*FH+1.1,zone.point[1]],yaw,.78,distance),cameraMode,"zone"))
+        if(beginCameraTransition(cameraPreset([zone.point[0],zone.floor*FH+1.1,zone.point[1]],yaw,.78,distance),cameraMode,"zone",focus))
           uiRef.current.setZoneName(zone.name);
         savePositions();
       }
@@ -4362,7 +4406,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const maxDist=Math.hypot(bnd.x1-bnd.x0,bnd.z1-bnd.z0);
         const floor=clamp(Math.round(start.y/FH),0,mapPlugin.floors-1);
         // A hidden actor on another level should not move on a sky tap.
-        if(cameraMode==="god"&&floorFocusRef.current!=="all"&&Number(floorFocusRef.current)!==floor)return;
+        if(cameraMode==="god"&&displayedFloorFocus!=="all"&&Number(displayedFloorFocus)!==floor)return;
         const intent=hit?{x:hit.point.x,z:hit.point.z}:projectedGroundIntent(ray.ray.origin,ray.ray.direction,start,maxDist);
         const stair=mapPlugin.stair;
         const onStair=!!stair&&stairLane(stair,start.x)&&stairInterior(stair,start.z)&&Math.abs(start.y-stairHeight(stair,FH,start.z))<=.24;
@@ -4403,14 +4447,14 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         // A dispenser grants a cup only when its actual machine mesh is
         // clicked, never by tapping a pickup-position ground hint.
         const nearby=actionAnchors.filter(o=>permitted&&!loungerRun?.state&&!o.station.coffeePickup&&(!o.station.lounger||loungerSupported(a,o.station))&&o.station.floor===floor&&
-          (cameraMode!=="god"||floorFocusRef.current==="all"||Number(floorFocusRef.current)===floor)&&
+          (cameraMode!=="god"||displayedFloorFocus==="all"||Number(displayedFloorFocus)===floor)&&
           Math.abs(p.y-floor*FH)<.05&&Math.hypot(o.station.x-p.x,o.station.z-p.z)<4.3&&
           !stationBlocked(a,o.station)&&!(control.pose&&a.dest?.id===o.station.id)&&
           (o.station.lounger?clearLine(floor,p.x,p.z,o.station.x,o.station.z,[],BODY_R):o.station.seatApproach?!!seatAccess(o.station)&&clearLine(floor,p.x,p.z,o.station.seatApproach[0],o.station.seatApproach[1],[[p.x,p.z]],BODY_R):clearLine(floor,p.x,p.z,o.station.x,o.station.z,[[p.x,p.z],[o.station.x,o.station.z]],BODY_R)));
         const selected=new Set(nearby.sort((x,y)=>Math.hypot(x.station.x-p.x,x.station.z-p.z)-Math.hypot(y.station.x-p.x,y.station.z-p.z)).slice(0,5));
         for(const o of actionAnchors)o.root.visible=selected.has(o);
         goalMarker.visible=control.active&&control.path.length>0&&!!control.destination&&
-          (cameraMode!=="god"||floorFocusRef.current==="all"||Number(floorFocusRef.current)===control.destination.floor);
+          (cameraMode!=="god"||displayedFloorFocus==="all"||Number(displayedFloorFocus)===control.destination.floor);
         canvas.dataset.availableActions=JSON.stringify([...selected].map(o=>({id:o.station.id,label:o.label,kind:o.kind,floor:o.station.floor})));
       }
       function handlePick(id: string | null) {
@@ -4935,7 +4979,9 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       sceneApiRef.current = {
         setMode,
         switchPerson,
-        setFloorFocus: () => {applyVisibility();publishManualCamera();savePositions();},
+        setFloorFocus: changeGodFloor,
+        fitFloor:()=>changeGodFloor(floorFocusRef.current,true),
+        focusActorFloor,
         overview: () => overview(),
         focusPerson,
         setCameraLock,
@@ -5135,17 +5181,23 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         }
         // A free camera shows the controlled model as any other actor.
         // Only the explicitly selected God floor limits visibility.
-        for (const a of actors) {
-          const hide =
-            (cameraMode==="god"&&floorFocusRef.current!=="all"&&
-              clamp(Math.round(a.root.position.y/FH),0,mapPlugin.floors-1)!==Number(floorFocusRef.current));
-          a.root.visible = !hide;
-          if (a.model) a.model.visible = !hide;
-        }
+
         if(taskBoards?.update(propsRef.current.taskBoardRows))
           canvas.dataset.taskBoards=JSON.stringify(taskBoards.snapshot());
         const simEnd=sampleCpu?performance.now():0;
         if(!stepCameraTransition(dt))stepLockedCamera(dt);
+        // Use the committed layer, including on the covered-cut frame.
+        // Authoritative tread positions remain observable from either level.
+        const selected=controlledActor();
+        for (const a of actors) {
+          const location=actorFloor(a.root.position,mapPlugin.floors,FH,mapPlugin.stair);
+          const visible=cameraMode!=="god"||godActorVisible(displayedFloorFocus,location);
+          a.root.visible=visible;
+          if(a.model)a.model.visible=visible;
+          if(a===selected&&lastActorFloor!==location){
+            lastActorFloor=location;uiRef.current.setControlledFloor(location);canvas.dataset.controlledFloor=location;
+          }
+        }
         applyCamera();
         if(officeDisplays?.update(cam,ms,!worldPlayable||reduced||flagsRef.current.paused||propsRef.current.worldHold||!propsRef.current.worldActive))
           canvas.dataset.officeDisplays=JSON.stringify(officeDisplays.snapshot());
@@ -5398,6 +5450,16 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           {canControlBoss&&<SceneHudButton icon="focus" label="重置视角到当前人物（仅一次）"
             className="rounded-full shadow-lg backdrop-blur-md" disabled={!sceneReady||!playable||paused||!!dialogue}
             onClick={()=>{closeHud();sceneApiRef.current?.focusPerson();}}/>}
+          {viewMode==="god"&&map.floors>1&&<div role="group" aria-label="楼层显示" className="flex flex-col items-end gap-1 rounded-2xl bg-[var(--scene-hud-panel)] p-1.5 shadow-md ring-1 ring-white/15">
+            <span className="px-1 text-[11px] font-bold text-[color:var(--scene-hud-ink)]" data-testid="actor-floor">人物：{controlledFloor==="stairs"?"楼梯中":`${Number(controlledFloor)+1}F`}</span>
+            <div className="flex gap-1">
+              {(["0","1","all"] as const).map(focus=><SceneHudButton key={focus} icon={focus==="all"?"all":focus==="0"?"floor1":"floor2"} label={focus==="all"?"显示双层全屋":`只看${Number(focus)+1}F`} active={floorFocus===focus} aria-pressed={floorFocus===focus} disabled={!playable} onClick={()=>switchFloorFocus(focus)}/>)}
+            </div>
+            <div className="flex gap-1">
+              <SceneHudButton icon="fit" label="适配当前楼层" disabled={!playable} onClick={()=>sceneApiRef.current?.fitFloor()}/>
+              {canControlBoss&&<SceneHudButton icon="focus" label="定位人物所在层" disabled={!playable||paused||!!dialogue} onClick={()=>sceneApiRef.current?.focusActorFloor()}/>}
+            </div>
+          </div>}
           {settingsOpen&&<div id={hudId+"-settings"} role="region" aria-label="场景设置图标" className="max-w-full flex flex-col gap-1.5 rounded-2xl bg-[var(--scene-hud-panel)] p-2 shadow-2xl ring-1 ring-white/15 backdrop-blur-md">
             <div className="flex flex-wrap gap-1.5 justify-end" role="group" aria-label="场景选项">
               <SceneHudButton ref={infoButton} icon="info" label="地图信息 · 展开或收起" active={hudPanel==="info"} aria-expanded={hudPanel==="info"} aria-controls={hudId+"-info"} onClick={()=>toggleHud("info")}/>
@@ -5414,9 +5476,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
               <SceneHudButton icon="god" label="全屋俯瞰（一次定位）" active={viewMode==="god"} aria-pressed={viewMode==="god"} onClick={()=>{closeHud();if(viewMode==="god")sceneApiRef.current?.overview();else switchMode("god");}}/>
 
             </div>
-            {viewMode==="god"&&map.floors>1&&<div role="group" aria-label="楼层显示" className="flex flex-wrap justify-end gap-1.5 border-t border-white/10 pt-1.5">
-              {(["all","0","1"] as const).map(focus=><SceneHudButton key={focus} icon={focus==="all"?"all":focus==="0"?"floor1":"floor2"} label={focus==="all"?"显示双层全屋":`只看${Number(focus)+1}F`} active={floorFocus===focus} aria-pressed={floorFocus===focus} onClick={()=>switchFloorFocus(focus)}/>)}
-            </div>}
+
           </div>}
         </div>
         {settingsOpen&&hudPanel==="info"&&<section id={hudId+"-info"} role="region" aria-label="地图信息" className="pointer-events-auto max-h-[min(35dvh,320px)] w-72 max-w-full office-scroll-shell rounded-2xl bg-[var(--surface)] shadow-2xl ring-1 ring-black/10">
