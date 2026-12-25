@@ -906,7 +906,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       const fogDensity = mapPlugin.environment.fogDensity ?? 0;
       scene.fog =
         fogDensity > 0 ? new THREE.FogExp2(mapPlugin.environment.fog, fogDensity) : null;
-      const cam = new THREE.PerspectiveCamera(60, 1, 0.05, 160);
+      const cam = new THREE.PerspectiveCamera(60, 1, 0.2, 160);
       cam.rotation.order = "YXZ";
       renderer.outputColorSpace = THREE.SRGBColorSpace;
       renderer.toneMapping = THREE.ACESFilmicToneMapping;

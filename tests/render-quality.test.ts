@@ -86,3 +86,11 @@ test("AA telemetry labels actual backing pixels per physical display pixel",asyn
  assert.equal(aaDisplaySampling(fallback,390,844,390,844,2).mode,"no-msaa");
  assert.equal(aaDisplaySampling({antialias:null,samples:null},780,1688,390,844,2).mode,"unknown");
 });
+
+test("PC HD keeps shadows enabled while mobile and software renderers stay off",()=>{
+ for(const mode of ["auto","balanced","hd"] as const){
+   assert.equal(qualityProfile(1366,768,1,false,1.4,mode).shadows,true,`desktop ${mode} should enable shadows`);
+   assert.equal(qualityProfile(390,844,2,false,1.4,mode).shadows,false,`phone ${mode} should keep shadows off`);
+   assert.equal(qualityProfile(1366,768,1,true,1.4,mode).shadows,false,`software ${mode} should keep shadows off`);
+ }
+});

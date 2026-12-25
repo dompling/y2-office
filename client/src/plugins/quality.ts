@@ -51,7 +51,7 @@ export function qualityProfile(width:number,height:number,dpr:number,software:bo
   }
   const ratio=Math.min(requested,ceiling,Math.sqrt(pixelBudget/Math.max(1,width*height)),maxDimension/Math.max(1,width,height));
   const minRatio=mode==="auto"?Math.min(ratio,phone?1:software?.6:.85):ratio;
-  return {phone,mode,ratio,shadows:!software&&!phone&&mode!=="hd",minRatio,targetMs:software?66.67:phone?33.33:16.67};
+  return {phone,mode,ratio,shadows:!software&&!phone,minRatio,targetMs:software?66.67:phone?33.33:16.67};
 }
 /** HD deliberately holds its chosen resolution. Six truly slow completed-frame
  * intervals in succession imply a practically unusable view; return to auto.
