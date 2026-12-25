@@ -73,6 +73,21 @@ function activeGuard(ctx: Ctx, id: string) {
       eq(schema.autonomySettings.activeRun, id), gte(schema.autonomySettings.activeExpiresAt, Date.now()))));
 }
 
+/** Read eligibility at the same SQLite statement as the state transition.
+ * An intervening meeting or status update must not publish an activity. */
+function eligibleGuard(ctx:Ctx,memberId:number){
+  const db=ctx.db<typeof schema>();
+  return and(
+    exists(db.select({id:schema.members.id}).from(schema.members).where(and(
+      eq(schema.members.id,memberId),inArray(schema.members.status,["idle","slacking"])))),
+    notExists(db.select({id:schema.tasks.id}).from(schema.tasks).where(
+      inArray(schema.tasks.status,["discussing","concluded","boss_doing"]))),
+  );
+}
+function progressGuard(ctx:Ctx,id:string,memberId:number){
+  return and(activeGuard(ctx,id),eligibleGuard(ctx,memberId));
+}
+
 async function release(ctx: Ctx, id: string) {
   await ctx.db<typeof schema>().update(schema.autonomySettings)
     .set({ activeRun: null, activeExpiresAt: 0, revision: sql`${schema.autonomySettings.revision}+1` })
@@ -85,6 +100,15 @@ async function closeRun(ctx: Ctx, id: string, status: "failed"|"cancelled"|"skip
     .where(and(eq(schema.autonomyActivities.id,id),inArray(schema.autonomyActivities.status,[...OPEN]))).returning();
   await release(ctx,id);
   if (changed.length) ctx.invalidateQueries();
+}
+
+/** Only cancel the stage that failed to transition. A concurrent valid
+ * receipt may already have advanced/completed it; do not overwrite that. */
+async function cancelExpected(ctx:Ctx,id:string,expected:typeof OPEN[number]){
+  const changed=await ctx.db<typeof schema>().update(schema.autonomyActivities).set({
+    status:"cancelled",detail:"提交行动时租约、成员或任务状态已变化；未确认成功。",updatedAt:Date.now(),
+  }).where(and(eq(schema.autonomyActivities.id,id),eq(schema.autonomyActivities.status,expected))).returning();
+  if(changed.length){await release(ctx,id);ctx.invalidateQueries();}
 }
 
 async function expire(ctx: Ctx, row: Settings) {
@@ -231,8 +255,7 @@ export const autonomyActions = {
         const [mayInfer]=await db.select({id:schema.autonomySettings.id}).from(schema.autonomySettings).where(and(
           eq(schema.autonomySettings.id,1),eq(schema.autonomySettings.enabled,true),
           eq(schema.autonomySettings.activeRun,id),gte(schema.autonomySettings.activeExpiresAt,Date.now()),
-          exists(db.select({id:schema.members.id}).from(schema.members).where(and(eq(schema.members.id,member.id),inArray(schema.members.status,["idle","slacking"])))),
-          notExists(db.select({id:schema.tasks.id}).from(schema.tasks).where(inArray(schema.tasks.status,["discussing","concluded","boss_doing"]))),
+          eligibleGuard(ctx,member.id),
         ));
         if(!mayInfer||ctx.viewer?.isOwner!==true){await closeRun(ctx,id,"cancelled","读取活动背景期间设置或成员/任务状态发生变化；未调用 AI。");return{triggered:false,reason:"本轮已失效"};}
         // No AbortSignal is documented for this existing SDK call. Once
@@ -243,10 +266,11 @@ export const autonomyActions = {
         if(!freshMember||!eligible(freshMember.status)||await officeBusy(ctx)){
           await closeRun(ctx,id,"cancelled","推理期间成员开始忙碌、离开或会议开始；不打断正事。");return{triggered:false,reason:"成员不可用"};
         }
+        if(ctx.viewer?.isOwner!==true){await cancelExpected(ctx,id,"thinking");return{triggered:false,reason:"主人权限已变化"};}
         const [planned]=await db.update(schema.autonomyActivities).set({
           action:thought.action,targetZone:thought.zone==="auto"?"":thought.zone,proposedSpeech:thought.speech,status:"planned",updatedAt:Date.now(),detail:"真实 AI 已选择意图，等待当前游戏场景执行。",
-        }).where(and(eq(schema.autonomyActivities.id,id),eq(schema.autonomyActivities.status,"thinking"),activeGuard(ctx,id))).returning();
-        if(!planned){await closeRun(ctx,id,"cancelled","推理结果返回时本轮已失效。");return{triggered:false,reason:"本轮已失效"};}
+        }).where(and(eq(schema.autonomyActivities.id,id),eq(schema.autonomyActivities.status,"thinking"),progressGuard(ctx,id,member.id))).returning();
+        if(!planned){await cancelExpected(ctx,id,"thinking");return{triggered:false,reason:"本轮已失效"};}
         ctx.invalidateQueries();return{triggered:true,reason:"真实 AI 已产生行动意图；尚未确认行动完成。"};
       }catch(err){
         // Database write failure may have occurred before the row existed.
@@ -267,7 +291,7 @@ export const autonomyActions = {
       owner(ctx);const db=ctx.db<typeof schema>(),run=await findRun(ctx,args.id);
       if(!run||run.clientId!==args.clientId||run.mapId!==args.mapId)return{accepted:false};
       // Idempotent final acknowledgement (no duplicate speech).
-      if(run.status===args.status&&!OPEN.includes(run.status as typeof OPEN[number]))return{accepted:true};
+      if(run.status===args.status&&!OPEN.includes(run.status as typeof OPEN[number]))return{accepted:ctx.viewer?.isOwner===true&&(run.status!=="completed"||run.targetStation===args.station)};
       const current=await settings(ctx);
       if(!current.enabled||current.activeRun!==run.id||current.activeExpiresAt<=Date.now())return{accepted:false};
       if(args.status==="failed"||args.status==="cancelled"){
@@ -277,19 +301,32 @@ export const autonomyActions = {
       const [member]=await db.select().from(schema.members).where(eq(schema.members.id,run.memberId));
       if(!member||!eligible(member.status)||await officeBusy(ctx)){await closeRun(ctx,run.id,"cancelled","成员开始忙碌或会议开始，停止自由发挥。");return{accepted:false};}
       if(args.status==="executing"){
-        if(run.status==="executing")return{accepted:run.targetStation===args.station};
+        if(run.status==="executing"){
+          if(run.targetStation!==args.station||run.targetZone!==args.zone)return{accepted:false};
+          const [valid]=await db.select({id:schema.autonomyActivities.id}).from(schema.autonomyActivities).where(and(
+            eq(schema.autonomyActivities.id,run.id),eq(schema.autonomyActivities.status,"executing"),progressGuard(ctx,run.id,run.memberId)));
+          if(!valid||ctx.viewer?.isOwner!==true){await cancelExpected(ctx,run.id,"executing");return{accepted:false};}
+          return{accepted:true};
+        }
         if(!args.station||!args.zone||!/^[\w:.-]+$/.test(args.station)||(run.targetZone&&run.targetZone!==args.zone))return{accepted:false};
+        if(ctx.viewer?.isOwner!==true){await cancelExpected(ctx,run.id,"planned");return{accepted:false};}
         const [changed]=await db.update(schema.autonomyActivities).set({
           status:"executing",targetStation:args.station,targetZone:args.zone,updatedAt:Date.now(),detail:"已由游戏场景接受安全锚点，等待真实到达。",
-        }).where(and(eq(schema.autonomyActivities.id,run.id),eq(schema.autonomyActivities.status,"planned"),activeGuard(ctx,run.id))).returning();
-        if(changed)ctx.invalidateQueries();return{accepted:!!changed};
+        }).where(and(eq(schema.autonomyActivities.id,run.id),eq(schema.autonomyActivities.status,"planned"),progressGuard(ctx,run.id,run.memberId))).returning();
+        if(changed){ctx.invalidateQueries();return{accepted:true};}
+        await cancelExpected(ctx,run.id,"planned");return{accepted:false};
       }
       if(run.status!=="executing"||!run.targetStation||args.station!==run.targetStation)return{accepted:false};
+      if(ctx.viewer?.isOwner!==true){await cancelExpected(ctx,run.id,"executing");return{accepted:false};}
       const [changed]=await db.update(schema.autonomyActivities).set({
         status:"completed",spokenText:run.proposedSpeech,updatedAt:Date.now(),detail:"游戏场景确认已到达锚点并进入对应动作；记录真实 AI 原话。",
-      }).where(and(eq(schema.autonomyActivities.id,run.id),eq(schema.autonomyActivities.status,"executing"),activeGuard(ctx,run.id))).returning();
-      if(changed){await release(ctx,run.id);ctx.invalidateQueries();}
-      return{accepted:!!changed};
+      }).where(and(eq(schema.autonomyActivities.id,run.id),eq(schema.autonomyActivities.status,"executing"),progressGuard(ctx,run.id,run.memberId))).returning();
+      if(changed){await release(ctx,run.id);ctx.invalidateQueries();return{accepted:true};}
+      await cancelExpected(ctx,run.id,"executing");
+      // A concurrent matching receipt may already have completed the row.
+      // Never cancel or duplicate its already-confirmed speech.
+      const final=await findRun(ctx,run.id);
+      return{accepted:ctx.viewer?.isOwner===true&&final?.status==="completed"&&final.targetStation===args.station};
     },
   }),
   getAutonomyCalendar: defineAction({
