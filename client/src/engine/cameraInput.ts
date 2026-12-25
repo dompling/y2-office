@@ -17,7 +17,14 @@ export function relativeMotion(yaw:number,right:number,forward:number) {
 }
 /** Fixed, centered rear-follow rig. Actor pose supplies the heading;
  * only explicit user zoom changes the requested rig length. */
-export const THIRD_PERSON={pitch:.34,distance:4.15,shoulder:0,lookHeight:.93,fov:65} as const;
+export const THIRD_PERSON={pitch:.45,distance:5.2,shoulder:0,lookHeight:.90,fov:72} as const;
+/** Vertical FOV for the independent manual view. Portrait needs more
+ * horizontal scene coverage; the aspect transition changes projection
+ * only, never camera world coordinates or the owner's zoom. */
+export function manualViewFov(aspect:number){
+  const t=Math.max(0,Math.min(1,(1.2-Math.max(.1,aspect))/.65));
+  return THIRD_PERSON.fov+8*t;
+}
 /** Latch the visible orientation for a continuous movement input. A
  * camera which follows the actor must never feed its newest rotating
  * yaw back into the same held stick/key direction. */
@@ -41,7 +48,7 @@ export function rearFollowYaw(current:number,heading:number,moving:boolean,dt:nu
   const step=Math.min(Math.abs(delta)*(-Math.expm1(-3.8*elapsed)),1.65*elapsed);
   return current+Math.sign(delta)*step;
 }
-export const CAMERA_ZOOM={third:{min:1.55,max:8},fps:{min:.82,max:1.75},god:{min:6,max:110}} as const;
+export const CAMERA_ZOOM={third:{min:1.30,max:12},fps:{min:.82,max:1.75},god:{min:6,max:110}} as const;
 type ZoomLimits={min:number;max:number};
 /** Stored values may be missing or corrupt. Never send NaN or an
  * unbounded user value into a view matrix. */
@@ -160,6 +167,21 @@ export function cameraPosition(pose:ManualCameraPose):CameraPoint{
   const direction=cameraDirection(pose.yaw,pose.elevation);
   return [pose.target[0]+direction[0]*pose.distance,pose.target[1]+direction[1]*pose.distance,
     pose.target[2]+direction[2]*pose.distance];
+}
+/** Clip the camera ray to the exact padded indoor volume, including the
+ * final fraction of a collision sampling step. Never change the target,
+ * yaw or owner's requested zoom when a wall shortens this placement. */
+export function indoorCameraLimit(pose:ManualCameraPose,bounds:CameraBounds){
+  const d=cameraDirection(pose.yaw,pose.elevation);
+  const edges:[[number,number],[number,number],[number,number]]=[
+    [bounds.x0+.121,bounds.x1-.121],[bounds.y0+.121,bounds.y1-.041],[bounds.z0+.121,bounds.z1-.121]];
+  let limit=pose.distance;
+  for(let i=0;i<3;i++){
+    const direction=d[i]!,origin=pose.target[i]!,edge=edges[i]!;
+    if(direction>1e-9)limit=Math.min(limit,(edge[1]-origin)/direction);
+    else if(direction< -1e-9)limit=Math.min(limit,(edge[0]-origin)/direction);
+  }
+  return Math.max(0,limit);
 }
 export function savedManualCamera(pose:ManualCameraPose):SavedManualCamera{
   return {...pose,target:[...pose.target],position:cameraPosition(pose)};

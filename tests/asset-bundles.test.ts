@@ -184,9 +184,14 @@ test("authored office stair clearance matches the original GLB 20 continuous tre
   assert.ok(rail);
   const a=d.accessors[d.meshes[rail.mesh].primitives[0].attributes.POSITION];
   assert.ok(a.max[0]<stair.x0+stair.railClearance!-.48);
-  const ids=new Set([office.stations.bossSeat,...office.stations.desks,...office.stations.meet,...office.stations.sofa,...office.stations.coffeeStools,office.stations.designSeat].filter(s=>s.action!=="stand").map(s=>s.id));
-  assert.ok(office.interactions!.every(s=>ids.has(s.stationId)));
-  assert.ok(office.interactions!.length>=16);
+  const normal=[office.stations.bossSeat,...office.stations.desks,...office.stations.meet,...office.stations.sofa,...office.stations.coffeeStools,office.stations.designSeat];
+  const ids=new Set(normal.filter(s=>s.action!=="stand").map(s=>s.id));
+  const pickup=office.interactionStations!.find(s=>s.id==="coffee-machine-pickup")!;
+  assert.ok(pickup&&pickup.action==="stand"&&pickup.coffeePickup===true);
+  assert.ok(!normal.some(s=>s.coffeePickup)&&!ids.has(pickup.id));
+  assert.ok(office.interactions!.every(s=>ids.has(s.stationId)||s.stationId===pickup.id&&s.kind==="coffee"&&!!s.meshHits?.length));
+  assert.ok(office.interactions!.filter(s=>ids.has(s.stationId)).length>=16);
+  assert.ok(office.interactions!.every(s=>!!s.meshHits?.length));
 });
 
 test("office lounge rest anchors contact the two real armchair cushions instead of floating",()=>{

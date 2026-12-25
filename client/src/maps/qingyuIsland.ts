@@ -63,40 +63,48 @@ export const qingyuIslandMap: OfficeMapPlugin = {
   bounds: { x0: -12, x1: 12, z0: -12, z1: 12 },
   spawn: {"id": "spawn", "floor": 0, "x": -0.1, "z": -3.0, "yaw": 3.1416, "action": "stand", "zone": "entry"},
   stations: {
-    // Boss sips at the teahouse; discussions ring the beach with the
-    // boss presenting from the middle.
-    bossSeat: {"id": "boss-seat", "floor": 0, "x": -1.55, "z": -1.25, "yaw": -2.191, "action": "sip", "zone": "cafe", "seatLift": 0},
+    // Boss and employees gather or pause on real ground. The old
+    // cafe/lounge/meeting camera points have no seats; some were on
+    // raised boardwalk meshes ignored by the flat navigation plane.
+    // Keep the same leisure zones and station IDs, adjust only those
+    // unsupported points to nearby measured sand surfaces.
+    bossSeat: {"id": "boss-seat", "floor": 0, "x": -1.55, "z": -1.25, "yaw": -2.191, "action": "stand", "zone": "cafe"},
     bossBoard: {"id": "boss-board", "floor": 0, "x": 0.2, "z": 1.7, "yaw": 0, "action": "stand", "zone": "beach"},
     desks: [
       {"id": "desk-seat-0", "floor": 0, "x": 0.1, "z": -1.28, "yaw": 2.2426, "action": "stand", "zone": "surf"},
-      {"id": "desk-seat-1", "floor": 0, "x": 0.75, "z": 1.35, "yaw": 1.238, "action": "rest", "zone": "beach", "seatLift": 0.02},
+      {"id": "desk-seat-1", "floor": 0, "x": 0.75, "z": 1.35, "yaw": 1.238, "action": "stand", "zone": "beach"},
       {"id": "desk-seat-2", "floor": 0, "x": -1.9, "z": 0.35, "yaw": -1.024, "action": "stand", "zone": "grove"},
       {"id": "desk-seat-3", "floor": 0, "x": 3.5, "z": -1.55, "yaw": 2.4702, "action": "stand", "zone": "light"},
     ],
     meet: [
-      {"id": "meet-0", "floor": 0, "x": 1.12, "z": 2.2, "yaw": -2.069, "action": "meet", "zone": "beach", "seatLift": 0.02},
-      {"id": "meet-1", "floor": 0, "x": 0.22, "z": 2.75, "yaw": -3.123, "action": "meet", "zone": "beach", "seatLift": 0.02},
-      {"id": "meet-2", "floor": 0, "x": -0.7, "z": 2.25, "yaw": 2.119, "action": "meet", "zone": "beach", "seatLift": 0.02},
-      {"id": "meet-3", "floor": 0, "x": -0.72, "z": 1.2, "yaw": 1.08, "action": "meet", "zone": "beach", "seatLift": 0.02},
-      {"id": "meet-4", "floor": 0, "x": 0.18, "z": 0.65, "yaw": 0.019, "action": "meet", "zone": "beach", "seatLift": 0.02},
-      {"id": "meet-5", "floor": 0, "x": 1.1, "z": 1.15, "yaw": -1.02, "action": "meet", "zone": "beach", "seatLift": 0.02},
+      {"id": "meet-0", "floor": 0, "x": 1.12, "z": 1.7, "yaw": -1.5707963, "action": "stand", "zone": "beach"},
+      {"id": "meet-1", "floor": 0, "x": 1.7, "z": 1.7, "yaw": -1.5707963, "action": "stand", "zone": "beach"},
+      {"id": "meet-2", "floor": 0, "x": -1.1, "z": 1.65, "yaw": 1.5323537, "action": "stand", "zone": "beach"},
+      {"id": "meet-3", "floor": 0, "x": -0.72, "z": 1.2, "yaw": 1.08, "action": "stand", "zone": "beach"},
+      {"id": "meet-4", "floor": 0, "x": 0.18, "z": 0.65, "yaw": 0.019, "action": "stand", "zone": "beach"},
+      {"id": "meet-5", "floor": 0, "x": 1.1, "z": 1.15, "yaw": -1.02, "action": "stand", "zone": "beach"},
     ],
+    // These four destinations are scenery overlooks, not furniture.
+    // Keep them in the leisure patrol pool, but never pose a character
+    // as seated or reclining at an unsupported world-space point.
+    // The five raised loungers and hammock need validated mount/dismount
+    // motion before they may become interactive seats.
     sofa: [
-      {"id": "sofa-0", "floor": 0, "x": -2.46, "z": 2.0, "yaw": -1.0442, "action": "rest", "zone": "hammock", "seatLift": 0.02},
-      {"id": "sofa-1", "floor": 0, "x": 0.15, "z": 0.9, "yaw": 1.238, "action": "rest", "zone": "beach", "seatLift": 0.02},
-      {"id": "sofa-2", "floor": 0, "x": -0.25, "z": 5.45, "yaw": 0.7682, "action": "rest", "zone": "pier", "seatLift": 0.02},
-      {"id": "sofa-3", "floor": 0, "x": -2.1, "z": -0.55, "yaw": -1.024, "action": "rest", "zone": "grove", "seatLift": 0.02},
+      {"id": "sofa-0", "floor": 0, "x": -2.46, "z": 1.7, "yaw": -1.0442, "action": "stand", "zone": "hammock"},
+      {"id": "sofa-1", "floor": 0, "x": 0.15, "z": 0.9, "yaw": 1.238, "action": "stand", "zone": "beach"},
+      {"id": "sofa-2", "floor": 0, "x": 1.05, "z": 5.45, "yaw": 0.7682, "action": "stand", "zone": "pier"},
+      {"id": "sofa-3", "floor": 0, "x": -2.1, "z": -0.55, "yaw": -1.024, "action": "stand", "zone": "grove"},
     ],
     coffeeStools: [
-      {"id": "coffee-0", "floor": 0, "x": -1.2, "z": -0.9, "yaw": -2.191, "action": "sip", "zone": "cafe", "seatLift": 0},
-      {"id": "coffee-1", "floor": 0, "x": -0.5, "z": -0.5, "yaw": -2.191, "action": "sip", "zone": "cafe", "seatLift": 0},
+      {"id": "coffee-0", "floor": 0, "x": -1.2, "z": -0.9, "yaw": -2.191, "action": "stand", "zone": "cafe"},
+      {"id": "coffee-1", "floor": 0, "x": -0.5, "z": -0.5, "yaw": -2.191, "action": "stand", "zone": "cafe"},
     ],
-    coffeeBack: {"id": "coffee-back", "floor": 0, "x": -0.85, "z": -1.3, "yaw": -2.191, "action": "sip", "zone": "cafe", "seatLift": 0},
+    coffeeBack: {"id": "coffee-back", "floor": 0, "x": -0.85, "z": -1.3, "yaw": -2.191, "action": "stand", "zone": "cafe"},
     designSeat: {"id": "design-seat", "floor": 0, "x": -1.5, "z": -0.1, "yaw": -1.024, "action": "stand", "zone": "grove"},
     wander: [
       {"id": "wander-entry", "floor": 0, "x": -0.75, "z": -3.5, "yaw": 3.1416, "action": "stand", "zone": "entry"},
-      {"id": "wander-cafe", "floor": 0, "x": -1.85, "z": -0.6, "yaw": -2.191, "action": "sip", "zone": "cafe", "seatLift": 0},
-      {"id": "wander-beach", "floor": 0, "x": -0.55, "z": 1.45, "yaw": 1.238, "action": "rest", "zone": "beach", "seatLift": 0.02},
+      {"id": "wander-cafe", "floor": 0, "x": -1.85, "z": -0.6, "yaw": -2.191, "action": "stand", "zone": "cafe"},
+      {"id": "wander-beach", "floor": 0, "x": -0.55, "z": 1.45, "yaw": 1.238, "action": "stand", "zone": "beach"},
       {"id": "wander-hammock", "floor": 0, "x": -1.85, "z": 2.55, "yaw": -1.0442, "action": "stand", "zone": "hammock"},
       {"id": "wander-pier", "floor": 0, "x": 0.3, "z": 6.3, "yaw": 0.7682, "action": "stand", "zone": "pier"},
       {"id": "wander-surf", "floor": 0, "x": 0.85, "z": -1.75, "yaw": 2.2426, "action": "stand", "zone": "surf"},

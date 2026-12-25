@@ -1,4 +1,4 @@
-import type { OfficeMapPlugin } from "./types";
+import type { MapInteractionMeshHit,OfficeMapPlugin } from "./types";
 import { validateMapArtDirection } from "../engine/mapArtDirection";
 const supported=new Set(["building","physics","navigation","two-floor","hotspots"]);
 const finite=(...values:number[])=>values.every(Number.isFinite);
@@ -46,15 +46,24 @@ export function mapCompatibility(map:OfficeMapPlugin):string|null{
     const s=map.cameraOcclusion.stairCamera;
     if(!map.stair||!finite(s.inset,s.maxSideYaw)||s.inset<.08||s.inset>=(map.stair.x1-map.stair.x0)/2||s.maxSideYaw<.25||s.maxSideYaw>1.2)return "Invalid stair camera corridor";
   }
+  const npcStations=[map.spawn,map.stations.bossSeat,map.stations.bossBoard,...(map.stations.desks??[]),...(map.stations.meet??[]),...(map.stations.sofa??[]),...(map.stations.coffeeStools??[]),map.stations.coffeeBack,map.stations.designSeat,...(map.stations.wander??[])];
+  if(npcStations.some(s=>s?.coffeePickup))return "Coffee pickup must be a player-only station";
+  if(map.interactionStations&&(!Array.isArray(map.interactionStations)||map.interactionStations.length>64||
+    new Set(map.interactionStations.map(s=>s.id)).size!==map.interactionStations.length||
+    map.interactionStations.some(s=>!s.id||npcStations.some(n=>n?.id===s.id)||!finite(s.x,s.z,s.yaw,s.floor)||!Number.isInteger(s.floor)||s.floor<0||s.floor>=map.floors||
+      s.x<b.x0||s.x>b.x1||s.z<b.z0||s.z>b.z1||s.coffeePickup&&(s.action!=="stand"||s.seatApproach!==undefined))))return "Invalid player interaction station";
   if(map.interactions){
     if(!Array.isArray(map.interactions))return "Invalid interaction anchors";
-    const stations=[map.spawn,map.stations.bossSeat,map.stations.bossBoard,...(map.stations.desks??[]),...(map.stations.meet??[]),...(map.stations.sofa??[]),...(map.stations.coffeeStools??[]),map.stations.coffeeBack,map.stations.designSeat,...(map.stations.wander??[])];
+    const stations=[...npcStations,...(map.interactionStations??[])];
     if(new Set(map.interactions.map(i=>i.stationId)).size!==map.interactions.length)return "Duplicate interaction anchors";
     for(const i of map.interactions){
       const s=stations.find(s=>s?.id===i.stationId);
       if(s?.seatApproach&&(!Array.isArray(s.seatApproach)||s.seatApproach.length!==2||!finite(...s.seatApproach)||s.seatApproach[0]<b.x0||s.seatApproach[0]>b.x1||s.seatApproach[1]<b.z0||s.seatApproach[1]>b.z1))return "Invalid seat approach";
       if(s?.seatForward!==undefined&&(!finite(s.seatForward)||s.seatForward<0||s.seatForward>.6)||s?.tailLift!==undefined&&(!finite(s.tailLift)||s.tailLift<0||s.tailLift>1.3))return "Invalid seat pose";
-      if(!s||!i.label||s.action==="stand"||!["sit","work","coffee","rest"].includes(i.kind)||(i.markerHeight!==undefined&&(!finite(i.markerHeight)||i.markerHeight<.2||i.markerHeight>1.8)))return "Unknown or unusable interaction anchor";
+      if(!s||!i.label||(s.action==="stand"&&!s.coffeePickup)||s.coffeePickup&&(i.kind!=="coffee"||!i.meshHits?.length)||!["sit","work","coffee","rest"].includes(i.kind)||(i.markerHeight!==undefined&&(!finite(i.markerHeight)||i.markerHeight<.2||i.markerHeight>1.8)))return "Unknown or unusable interaction anchor";
+      if(i.meshHits&&(!Array.isArray(i.meshHits)||!i.meshHits.length||i.meshHits.length>16||
+        i.meshHits.some((m:MapInteractionMeshHit)=>!m.ancestorPrefix?.trim()||m.material!==undefined&&!m.material.trim()||
+          !Array.isArray(m.bounds)||m.bounds.length!==6||!finite(...m.bounds)||m.bounds[0]>=m.bounds[3]||m.bounds[1]>=m.bounds[4]||m.bounds[2]>=m.bounds[5])))return "Invalid physical interaction mesh";
     }
   }
   return validateMapArtDirection(map.artDirection);

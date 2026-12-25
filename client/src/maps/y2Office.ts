@@ -9,13 +9,22 @@
 // vinish.dev, CC BY 4.0 — selected meshes rearranged into two storeys,
 // architectural envelope/stair/prints added; PBR materials and panorama
 // from Poly Haven / ambientCG (CC0).
-import type { MapStation, OfficeMapPlugin } from "./types";
+import type { MapInteractionMeshHit,MapStation, OfficeMapPlugin } from "./types";
 import modelUrl from "../assets/y2-office.glb.gz";
 import { glbResource, MiB } from "../plugins/types";
 import type { FurnitureVolume } from "../engine/mapFurniture";
 const rounded=(min:FurnitureVolume["min"],max:FurnitureVolume["max"],round:number,rake?:number):FurnitureVolume=>({min,max,round,rake});
 
 const PI = Math.PI;
+// GLTFLoader sanitized source node names; positions match the authored
+// individual chair roots, or measured components inside combined meshes.
+const chairHit=(ancestorPrefix:string,x:number,z:number,floor=0,r=.64):MapInteractionMeshHit=>({
+  ancestorPrefix,bounds:[x-r,floor*3.8,z-r,x+r,floor*3.8+1.45,z+r],
+});
+const stoolHit=(x:number):MapInteractionMeshHit=>({
+  ancestorPrefix:"custom_F06__warm_linen",material:"F06 / warm linen",
+  bounds:[x-.29,.72,-2.10,x+.29,1.28,-1.54],
+});
 
 const st = (
   id: string,
@@ -223,14 +232,27 @@ export const y2OfficeMap: OfficeMapPlugin = {
     { id: "desk:4", floor: 0, x: -4.82, y: 0.95, z: -2.77, w: 1.3, h: 1.1, d: 0.9 },
     { id: "desk:5", floor: 0, x: -6.55, y: 0.95, z: -2.77, w: 1.3, h: 1.1, d: 0.9 },
   ],
+  interactionStations:[
+    // Real espresso machine is on the island top at x3.9/z−2.6.
+    // Stand in the clear aisle between both stools to collect a cup.
+    {...st("coffee-machine-pickup",0,3.9,-1.05,PI,"stand","coffee"),coffeePickup:true},
+  ],
   interactions:[
-    ...Array.from({length:6},(_,i)=>({stationId:`desk-seat-${i}`,label:"坐下办公",kind:"work" as const})),
-    ...Array.from({length:5},(_,i)=>({stationId:`meet-${i}`,label:"坐下开会",kind:"sit" as const})),
-    ...Array.from({length:2},(_,i)=>({stationId:`sofa-${i}`,label:"坐下休息",kind:"rest" as const,markerHeight:1.02})),
-    {stationId:"boss-seat",label:"坐下办公",kind:"work"},
-    {stationId:"coffee-stool-0",label:"坐下喝咖啡",kind:"coffee"},
-    {stationId:"coffee-stool-1",label:"坐下喝咖啡",kind:"coffee"},
-    {stationId:"design-seat",label:"坐下办公",kind:"work"},
+    ...[[-3.09,-1.16],[-4.82,-1.16],[-6.55,-1.16],[-3.09,-3.54],[-4.82,-3.54],[-6.55,-3.54]].map(([x,z],i)=>({
+      stationId:`desk-seat-${i}`,label:"坐下办公",kind:"work" as const,meshHits:[chairHit("Source__Office_Chair_12",x!,z!)]})),
+    ...[[-4.43,-1.86],[-3.46,-3.29],[-4.53,-4.65],[-6.15,-4.06],[-6.09,-2.33]].map(([x,z],i)=>({
+      stationId:`meet-${i}`,label:"坐下开会",kind:"sit" as const,meshHits:[chairHit("Source__Conference_Chair_69",x!,z!,1)]})),
+    {stationId:"sofa-0",label:"坐下休息",kind:"rest",markerHeight:1.02,meshHits:[{ancestorPrefix:"Source__Lounge_Set_107",material:"RL_Velvet_Green",bounds:[-5.48,0,1.15,-4.16,1.45,2.41]}]},
+    {stationId:"sofa-1",label:"坐下休息",kind:"rest",markerHeight:1.02,meshHits:[{ancestorPrefix:"Source__Lounge_Set_107",material:"RL_Velvet_Green",bounds:[-5.48,0,3.66,-4.16,1.45,4.91]}]},
+    {stationId:"boss-seat",label:"坐下办公",kind:"work",meshHits:[chairHit("Source__Conference_Chair_69",-4.82,4.34,1)]},
+    {stationId:"coffee-stool-0",label:"坐下休息",kind:"coffee",meshHits:[stoolHit(2.25)]},
+    {stationId:"coffee-stool-1",label:"坐下休息",kind:"coffee",meshHits:[stoolHit(4.65)]},
+    {stationId:"design-seat",label:"坐下办公",kind:"work",meshHits:[chairHit("Source__Lounge_Chair_102",2.6,-3.46,1)]},
+    {stationId:"coffee-machine-pickup",label:"取咖啡",kind:"coffee",markerHeight:.95,meshHits:[
+      {ancestorPrefix:"custom_F09__charcoal_frames",material:"F09 / charcoal frames",bounds:[3.565,1.015,-3.01,4.235,1.52,-2.37]},
+      {ancestorPrefix:"custom_F10__champagne_brass",material:"F10 / champagne brass",bounds:[3.56,1.30,-2.95,4.24,1.485,-2.465]},
+      {ancestorPrefix:"custom_F06__warm_linen",material:"F06 / warm linen",bounds:[3.62,1.09,-2.605,4.18,1.27,-2.55]},
+    ]},
   ],
   godHidePatterns: ["Envelope", "OUTSIDE"],
   godKeepMaterialIncludes: "F02",

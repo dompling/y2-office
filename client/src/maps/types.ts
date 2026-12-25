@@ -56,6 +56,8 @@ export interface MapStation {
   seatForward?:number;
   seatApproach?:readonly [number,number];
   tailLift?:number;
+  /** Explicit player-only arrival at a real coffee dispenser. */
+  coffeePickup?:true;
 }
 
 /** Axis-aligned footprint people walk around. */
@@ -132,6 +134,19 @@ export interface MapStair {
   pickTreads?: {group:string;materialPrefixes:readonly string[]};
 }
 
+/** A verified visible source mesh and its precise world-metre interaction area. */
+export interface MapInteractionMeshHit {
+  ancestorPrefix:string;
+  material?:string;
+  bounds:readonly [number,number,number,number,number,number];
+}
+export interface MapInteraction {
+  stationId:string;
+  label:string;
+  kind:"sit"|"work"|"coffee"|"rest";
+  markerHeight?:number;
+  meshHits?:readonly MapInteractionMeshHit[];
+}
 export interface OfficeMapPlugin {
   id: string;
   name: string;
@@ -158,7 +173,9 @@ export interface OfficeMapPlugin {
     stairCamera?:{inset:number;maxSideYaw:number}
   };
   /** Explicit authored seats only: not every NPC anchor is a user action. */
-  interactions?:readonly {stationId:string;label:string;kind:"sit"|"work"|"coffee"|"rest";markerHeight?:number}[];
+  interactions?:readonly MapInteraction[];
+  /** Player-only operation targets, never part of NPC home/idle/meeting pools. */
+  interactionStations?:readonly MapStation[];
   schemaVersion: 1;
   engineVersion: 1;
   coordinates: "metre-y-up-forward-z";

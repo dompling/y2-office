@@ -1,3 +1,4 @@
+import { supportedStationAction } from "./engine/stationPose";
 import type { AutonomyCommand, AutonomyMap, AutonomyReceipt, AutonomyScene } from "./AutonomyPanel";
 // Y2 事务所 scene engine — game-style, map-plugin driven.
 //
@@ -46,6 +47,7 @@ import { StaticMapBatches,STATIC_PICK_LAYER,staticBatchEnabled } from "./engine/
 import { PreparedAssets } from "./engine/preparedAssets";
 import { FloorBoundsIndex,NearestNavIndex } from "./engine/navigationIndex";
 import { RuntimeClock } from "./engine/runtimeClock";
+import { coffeeAnimations,coffeeExpiry,coffeeStorage,pickupCoffee,readCoffee,writeCoffee,COFFEE_SIP_MS } from "./engine/coffeeCarry";
 import { VirtualJoystick } from "./VirtualJoystick";
 import { combineMovement, interpolateMotion, interpolateStairMotion, locomotionCue, type MotionPose, type MotionVector } from "./engine/motionPresentation";
 import { WorldManager } from "./engine/worldManager";
@@ -53,7 +55,7 @@ import { disposeObjectTrees } from "./plugins/disposal";
 import { decodeEmbeddedTexture,disposeDecodedTexture,parseEmbeddedGltf } from "./plugins/embeddedTextures";
 import { qualityProfile, QUALITY_LABEL, readRenderQuality, saveRenderQuality, slowManualFrames, textureAnisotropy, readNativeAA, alphaCoverageAllowed, aaDisplaySampling, hasNativeMsaa, knownNoMsaa, type RenderQuality } from "./plugins/quality";
 import { MapPackIndex } from "./plugins/mapPack";
-import {initialCameraMode, relativeMotion, THIRD_PERSON, thirdPersonMovementYaw, godElevation, godFitDistance, isTap, viewFov, CAMERA_ZOOM, zoomLimit, wheelZoom, classifyGesture, cameraPosition, cameraDirection, cameraElevation, cameraZoomLimits, panManualCamera, orbitManualCamera, zoomManualCamera, restoreManualCamera, savedManualCamera, type ManualCameraPose, type SavedManualCamera, type CameraPoint } from "./engine/cameraInput";
+import {initialCameraMode, relativeMotion, THIRD_PERSON, thirdPersonMovementYaw, godElevation, godFitDistance, isTap, viewFov, manualViewFov, CAMERA_ZOOM, zoomLimit, wheelZoom, classifyGesture, cameraPosition, cameraDirection, cameraElevation, indoorCameraLimit, cameraZoomLimits, panManualCamera, orbitManualCamera, zoomManualCamera, restoreManualCamera, savedManualCamera, type ManualCameraPose, type SavedManualCamera, type CameraPoint } from "./engine/cameraInput";
 import {OfficeDisplays} from "./engine/officeDisplays";
 import {TaskBoardDisplay} from "./engine/taskBoardDisplay";
 import type {TaskBoardRow} from "./engine/taskBoardData";
@@ -1504,6 +1506,9 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         arms: [THREE.Group, THREE.Group][];
         legs: [THREE.Group, THREE.Group][];
         cup: THREE.Group;
+        coffeeMug?:THREE.Object3D;
+        coffeeUntil:number;
+        sipUntil:number;
         drawBadgeCard: (status: SceneStatus) => void;
         badgeTex: THREE.CanvasTexture;
         model?: THREE.Group;
@@ -1723,6 +1728,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           arms,
           legs,
           cup,
+          coffeeUntil:readCoffee(coffeeStorage(),person.id,Date.now()),sipUntil:0,
           drawBadgeCard,
           badgeTex,
           modelLift: 0,
@@ -1893,8 +1899,10 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             const mixer = new THREE.AnimationMixer(inner);
             actor.mixer = mixer;
             actor.clips = new Map(
-              gltf.animations.map((clip) => [clip.name, mixer.clipAction(clip)]),
+              [...gltf.animations,...coffeeAnimations(gltf.animations)].map((clip) => [clip.name, mixer.clipAction(clip)]),
             );
+            actor.coffeeMug=inner.getObjectByName("CoffeeMug");
+            if(actor.coffeeMug)actor.coffeeMug.visible=false;
             const chest = inner.getObjectByName("Chest");
             if (chest) {
               const card = new THREE.Mesh(
@@ -2283,7 +2291,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       const goalArrow=new THREE.Sprite(new THREE.SpriteMaterial({map:arrowTex,transparent:true,depthWrite:false,depthTest:true}));
       goalArrow.name="navigation:destination-arrow";goalArrow.scale.set(.72,.72,1);goalArrow.position.y=.44;goalMarker.add(goalArrow);
       scene.add(goalMarker);
-      type ActionAnchor={station:MapStation;label:string;kind:"sit"|"work"|"coffee"|"rest";root:THREE.Group;hit:THREE.Mesh};
+      type ActionAnchor={meshHits?:readonly import("./maps/types").MapInteractionMeshHit[];station:MapStation;label:string;kind:"sit"|"work"|"coffee"|"rest";root:THREE.Group;hit:THREE.Mesh};
       const actionAnchors:ActionAnchor[]=[];
       const actionRingGeometry=new THREE.RingGeometry(.18,.24,24);
       const actionRingMaterial=new THREE.MeshBasicMaterial({color:0xffd9a6,transparent:true,opacity:.58,side:THREE.DoubleSide,depthWrite:false});
@@ -2493,8 +2501,9 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         S.designSeat,
         ...S.wander,
       ];
+      const playerStations=[...ALL_STATIONS,...(mapPlugin.interactionStations??[])];
       for(const def of mapPlugin.interactions??[]){
-        const station=ALL_STATIONS.find(s=>s.id===def.stationId);
+        const station=playerStations.find(s=>s.id===def.stationId);
         if(!station)continue;
         const root=new THREE.Group();
         root.name="action:"+station.id;
@@ -2505,7 +2514,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const hit=new THREE.Mesh(BOX,actionHitMaterial);
         hit.scale.set(.55,.22,.55);hit.userData.ownerId="act:"+station.id;
         hit.userData.mapFloor=station.floor;root.add(hit);targets.push(hit);
-        scene.add(root);actionAnchors.push({station,label:def.label,kind:def.kind,root,hit});
+        scene.add(root);actionAnchors.push({station,label:def.label,kind:def.kind,root,hit,meshHits:def.meshHits});
       }
       function homeStation(person: Person): MapStation {
         if (person.isBoss) return S.bossSeat;
@@ -2521,7 +2530,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       }
       function enter(a: Actor, st: MapStation) {
         a.dest = st;
-        a.action = st.action;
+        a.action = supportedStationAction(mapPlugin.id,st.action,st);
         a.walking = false;
         a.path = [];
         a.departureAnchor=null;a.stuckRecoveries=0;
@@ -2637,7 +2646,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         }
         a.stuckRecoveries=0;
         a.dest = st;
-        a.action = st.action;
+        a.action = supportedStationAction(mapPlugin.id,st.action,st);
         a.path = path;
         a.walking = true;
         a.hold = 0;
@@ -2961,15 +2970,18 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             );
             // Saved seated positions refer to authored station IDs, not stale
             // XZ/pose data from an older furniture layout.
-            const savedSeated=!spot.walking&&validAction(spot.action)!=="stand";
+            const oldAction=validAction(spot.action??seat?.action);
+            const restoredAction=supportedStationAction(mapPlugin.id,oldAction,seat);
+            const invalidOldPose=oldAction!=="stand"&&restoredAction==="stand"&&!spot.walking;
+            const savedSeated=!spot.walking&&restoredAction!=="stand";
             const seatClear=!!seat&&placed.every(([px,py,pz])=>Math.abs(py-seat.floor*FH)>=1||Math.hypot(px-seat.x,pz-seat.z)>=.5)&&free(seat.floor,seat.x,seat.z,BODY_R,[[seat.x,seat.z]]);
-            if (seatClear&&seat&&(savedSeated||!spot.walking&&!clash&&Math.hypot(seat.x - spot.x, seat.z - spot.z) < 0.6)) {
+            if (seatClear&&seat&&(savedSeated||invalidOldPose||!spot.walking&&!clash&&Math.hypot(seat.x - spot.x, seat.z - spot.z) < 0.6)) {
               enter(a, seat);
-              a.action = validAction(spot.action ?? seat.action);
+              a.action = restoredAction;
               a.heading = savedSeated?seat.yaw:Number.isFinite(spot.yaw)?spot.yaw:seat.yaw;
               a.root.rotation.y = a.heading;
               restored = true;
-            } else if (!clash&&!savedSeated) {
+            } else if (!clash&&!savedSeated&&!invalidOldPose) {
               // Standing/walking spot: honour it even if it grazes a
               // collider (they were really there; the old free()
               // check silently reset people standing near furniture).
@@ -2979,7 +2991,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
                 x: spot.x,
                 z: spot.z,
                 yaw: Number.isFinite(spot.yaw) ? spot.yaw : 0,
-                action: validAction(spot.action),
+                action: restoredAction,
                 zone: seat?.zone ?? "lobby",
                 seatLift: seat?.seatLift,
               });
@@ -3385,10 +3397,12 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           (walking && !reacting && nowMs >= a.yieldUntil) ||
           (isControlled && (control.moving||control.locomotion.grace>0));
         const manualPose=isControlled&&control.pose&&!control.moving;
+        const ownsCoffee=!!coffeeExpiry(a.coffeeUntil,Date.now());
+        const coffeeSeat=!walking&&(!isControlled||manualPose)&&a.action==="sip";
         const sit =
           !walking &&
           (!isControlled||manualPose) &&
-          (a.action === "type" || a.action === "meet" || a.action === "rest");
+          (a.action === "type" || a.action === "meet" || a.action === "rest" || coffeeSeat&&isControlled&&(!ownsCoffee||nowMs>=a.sipUntil));
         const typing =
           !walking &&
           (!isControlled||manualPose) &&
@@ -3396,8 +3410,10 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           (manualPose||person.status === "busy" ||
             person.status === "idle" ||
             (person.isBoss && flagsRef.current.bossDeveloping));
-        const meetingGesture = !walking && a.action === "meet" && person.status === "meeting";
-        const sip=!walking&&(!isControlled||manualPose)&&a.action==="sip";
+        const meetingGesture = !walking && person.status === "meeting" &&
+          (a.action==="meet"||(mapPlugin.id==="qingyu-island"&&a.action==="stand"&&a.dest?.id.startsWith("meet-")));
+        const sip=coffeeSeat&&(!isControlled||ownsCoffee&&nowMs<a.sipUntil);
+        const standingSip=isControlled&&ownsCoffee&&a.action==="stand"&&!walkingNow&&nowMs<a.sipUntil&&!reacting;
         const offline = person.status === "offline";
         const u = Math.sin(a.phase);
         const breath = reduced ? 0 : Math.sin(globalT * 2.3 + a.person.id);
@@ -3455,7 +3471,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
               : Math.sin(globalT * 1.07 + a.person.id) * 0.085,
           reacting && !offline && !reduced ? Math.sin(reactT * 5.5) * 0.12 * reactEnv : 0,
         );
-        a.cup.visible = sip;
+        const fallbackCarry=ownsCoffee&&!typing&&!reacting&&(walkingNow||!sit||coffeeSeat);
+        a.cup.visible = !a.model&&(sip||standingSip||fallbackCarry);
         if (reacting) {
           const pulse = reduced ? 1.15 : 1 + 0.38 * (0.5 + 0.5 * Math.sin(reactT * 7));
           a.ring.scale.set(pulse, pulse, 1);
@@ -3504,6 +3521,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           } else if (reacting && !sit && !typing && !sip && !offline && !walkingNow) {
             clip = a.reactClip;
             mode = a.reactClip === "Dance" ? "loop" : "once";
+          } else if (standingSip&&a.clips?.has("CoffeeStanding")) {
+            clip="CoffeeStanding";mode="once";
           } else if (isControlled&&control.persistent&&!walkingNow&&!manualPose&&!inDialogue) {
             // A completed owner-directed walk remains Idle instead of
             // letting background meeting/greeting/chat flags steal its pose.
@@ -3537,15 +3556,15 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           } else if (sit) {
             // Sofa/hammock/beach rest uses the V4 lounge pose;
             // meeting chairs keep SitDown.
-            const lounge = a.action === "rest" && (a.dest?.restPose==="recline"||(a.dest?.restPose!== "sit" && (a.dest?.id.startsWith("sofa-") ?? false)));
+            const lounge = a.action === "rest" && (a.dest?.restPose==="recline"||(mapPlugin.id!=="qingyu-island"&&a.dest?.restPose!== "sit" && (a.dest?.id.startsWith("sofa-") ?? false)));
             clip = lounge ? "LoungeIdle" : "SitDown";
-            lift = a.dest?.seatLift ?? 0.29;
+            lift = a.dest?.seatLift ?? (coffeeSeat?0.38:0.29);
             // Chibi shins are short: seated at the chair centre they
             // hang through the seat pan. Sit toward the front edge
             // so knees clear it and shins drop in front of the chair.
             seatFwd = a.dest?.seatForward??(lounge ? 0.08 : 0.15);
             const seated = ["Typing", "Coffee", "SitDown", "LoungeIdle"].includes(
-              a.clipName ?? "",
+              (a.clipName??"").replace(/CoffeeCarry$/,""),
             );
             mode = lounge ? "loop" : seated ? "hold" : "once";
           } else if (
@@ -3557,6 +3576,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           } else if (offline) {
             timeScale = 0.35;
           }
+          const carrying=ownsCoffee&&a.clips?.has(clip+"CoffeeCarry");
+          if(carrying)clip+="CoffeeCarry";
           setClip(a, clip, timeScale, mode);
           const k = dt === 0 ? 1 : Math.min(1, dt * 6);
           a.modelLift += (lift - a.modelLift) * k;
@@ -3572,6 +3593,11 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           );
           a.model.rotation.y = visual.heading;
           a.mixer.update(reduced ? dt * 0.4 : dt);
+          if(a.coffeeMug){
+            // Original GLB animates scale almost to zero outside Coffee;
+            // incompatible gestures stay hidden even during cross-fade.
+            a.coffeeMug.visible=clip==="Coffee"&&(!isControlled||ownsCoffee)||ownsCoffee&&(clip==="CoffeeStanding"||!!carrying);
+          }
           if(perf.enabled)mixerUpdates++;
           if(tail){
             const targetLift=onPhysicalTread?(bodyStair?.tailLift??0):sit?(a.dest?.tailLift??0):0;
@@ -3615,11 +3641,12 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             continue;
           }
           arm[0].rotation.z = s * (walkingNow ? 0.11 : 0.07);
+          if(fallbackCarry&&!sip&&!standingSip&&j===1){arm[0].rotation.x=-.32;arm[1].rotation.x=-1.0;continue;}
           arm[0].rotation.x = walkingNow
             ? -ph * 0.59
             : typing
               ? -0.69 + 0.08 * Math.sin(globalT * 10 + a.person.id + j * PI)
-              : sip && j === 1
+              : (sip||standingSip) && j === 1
                 ? -1.0 - 0.25 * Math.sin(globalT * 2)
                 : meetingGesture && j === 0
                   ? -0.72 + 0.31 * breath
@@ -3630,7 +3657,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             ? -0.2
             : typing
               ? -0.64
-              : sip && j === 1
+              : (sip||standingSip) && j === 1
                 ? -1.12
                 : meetingGesture && j === 0
                   ? -0.55
@@ -3705,15 +3732,19 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const origin=new THREE.Vector3(...pose.target),dir=new THREE.Vector3(...cameraDirection(pose.yaw,pose.elevation));
         let want=geometryClearance(origin,dir,pose.distance);
         if(mapPlugin.walkArea)return want;
+        want=Math.min(want,indoorCameraLimit(pose,cameraBounds));
         const stair=mapPlugin.stair;
-        for(let d=.14;d<=want+.001;d+=.14){
+        let previous=0;
+        for(let d=Math.min(.14,want);d>0;d=Math.min(d+.14,want)){
           const x=origin.x+dir.x*d,y=origin.y+dir.y*d,z=origin.z+dir.z*d;
           const inside=x>bnd.x0+.12&&x<bnd.x1-.12&&z>bnd.z0+.12&&z<bnd.z1-.12;
-          if(!inside){if(mapPlugin.walkArea)continue;want=Math.max(.14,d-.14);break;}
-          if(stair&&stairEnvelope(stair,x,z)&&y>stairHeight(stair,FH,z)+.10)continue;
           const floor=clamp(Math.floor(y/FH),0,mapPlugin.floors-1);
-          if(y-floor*FH>1.9)continue;
-          if(!free(floor,x,z,.14,[[origin.x,origin.z]])){want=Math.max(.14,d-.14);break;}
+          const aboveStair=stair&&stairEnvelope(stair,x,z)&&y>stairHeight(stair,FH,z)+.10;
+          if(!inside||(!aboveStair&&y-floor*FH<=1.9&&!free(floor,x,z,.14,[[origin.x,origin.z]]))){
+            want=previous;break;
+          }
+          if(d===want)break;
+          previous=d;
         }
         return want;
       }
@@ -3764,7 +3795,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const started=performance.now();cameraDirty=false;
         cam.position.set(...cameraPosition(manualPose));
         cam.lookAt(new THREE.Vector3(...manualPose.target));
-        const fov=cameraMode==="god"?viewFov(cam.aspect,"god",1):THIRD_PERSON.fov;
+        const fov=cameraMode==="god"?viewFov(cam.aspect,"god",1):manualViewFov(cam.aspect);
         if(cam.fov!==fov){cam.fov=fov;cam.updateProjectionMatrix();}
         cam.updateMatrixWorld();cameraWrites++;
         persistedCamera=savedManualCamera(manualPose);
@@ -3830,6 +3861,26 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       }
       const ray = new THREE.Raycaster();
       ray.layers.enable(STATIC_PICK_LAYER);
+      function physicalAction(bh:THREE.Intersection):ActionAnchor|undefined{
+        if(!(bh.object instanceof THREE.Mesh)||!isObjectVisible(bh.object))return undefined;
+        const mesh=bh.object;
+        const material=Array.isArray(mesh.material)?mesh.material[bh.face?.materialIndex??0]:mesh.material;
+        if(!material||!material.visible||material.transparent)return undefined;
+        const p=bh.point;
+        const matches=actionAnchors.filter(a=>a.meshHits?.some(rule=>{
+          const box=rule.bounds;
+          if(p.x<box[0]||p.y<box[1]||p.z<box[2]||p.x>box[3]||p.y>box[4]||p.z>box[5]||
+             rule.material&&material.name!==rule.material)return false;
+          // GLTFLoader appends numeric suffixes to deduplicate repeated
+          // source node names. Never match arbitrary substring/mesh names.
+          for(let o:THREE.Object3D|null=mesh;o;o=o.parent){
+            if(o.name===rule.ancestorPrefix||
+              o.name.startsWith(rule.ancestorPrefix+"_")&&/^(_\d+)+$/.test(o.name.slice(rule.ancestorPrefix.length)))return true;
+          }
+          return false;
+        }));
+        return matches.length===1?matches[0]:undefined;
+      }
       function castRay(x: number, y: number, occlude = true): string | null {
         const rect = canvas.getBoundingClientRect();
         ray.setFromCamera(
@@ -3843,13 +3894,13 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         // Building occlusion: no clicking people/hotspots through
         // walls (transparent glass doesn't block).
         let buildingDist = Infinity;
+        let firstVisibleBuilding:THREE.Intersection|undefined;
         if (building && occlude) {
           for (const bh of ray.intersectObject(building, true)) {
             if (!(bh.object instanceof THREE.Mesh)) continue;
             const mats: THREE.Material[] = Array.isArray(bh.object.material)
               ? bh.object.material
               : [bh.object.material];
-            if (mats.some((m) => m.transparent)) continue;
             let node: THREE.Object3D | null = bh.object;
             let hidden = false;
             while (node) {
@@ -3857,6 +3908,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
               node = node.parent;
             }
             if (hidden) continue;
+            firstVisibleBuilding??=bh;
+            if (mats.some((m) => m.transparent)) continue;
             buildingDist = bh.distance;
             break;
           }
@@ -3866,6 +3919,11 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         // not consume a click on the smaller explicit action marker. Only
         // a nearer real person or actual building triangles may occlude it.
         const frontPerson=hits.find(h=>h.distance>.08&&String(h.object.userData.ownerId??"").startsWith("p:")&&isObjectVisible(h.object));
+        // A direct action requires the actual first visible triangle, not
+        // an invisible proxy through a wall or another furniture item.
+        const direct=firstVisibleBuilding&&physicalAction(firstVisibleBuilding);
+        if(direct&&firstVisibleBuilding&&(!frontPerson||firstVisibleBuilding.distance<=frontPerson.distance+.1))
+          return "act:"+direct.station.id;
         if(actionHit&&(!frontPerson||actionHit.distance<=frontPerson.distance+.10))return actionHit.object.userData.ownerId as string;
         for (const h of hits) {
           if(h.distance>buildingDist+.45)continue;
@@ -3946,7 +4004,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const cue=control.locomotion;
         takeControl(a);clearManualDestination();
         if(redirect)control.locomotion=cue;
-        a.dest=null;a.action="stand";a.walking=false;
+        a.dest=null;a.action="stand";a.walking=false;a.sipUntil=0;
         control.startAnchor=[pos.x,pos.z];control.destination=target;control.path=path;
         control.seatTransition=!!target.seatApproach||!!leaving?.seatApproach;
         control.targetLabel=label;control.persistent=true;control.lastInputAt=performance.now();
@@ -4011,7 +4069,9 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         markerClock+=dt;if(markerClock<.25)return;markerClock=0;
         const a=controlledActor(),p=a.root.position,floor=clamp(Math.round(p.y/FH),0,mapPlugin.floors-1);
         const permitted=propsRef.current.worldActive&&propsRef.current.canControlBoss!==false&&!flagsRef.current.paused&&!dialogueRef.current;
-        const nearby=actionAnchors.filter(o=>permitted&&o.station.floor===floor&&
+        // A dispenser grants a cup only when its actual machine mesh is
+        // clicked, never by tapping a pickup-position ground hint.
+        const nearby=actionAnchors.filter(o=>permitted&&!o.station.coffeePickup&&o.station.floor===floor&&
           (viewModeRef.current!=="god"||floorFocusRef.current==="all"||Number(floorFocusRef.current)===floor)&&
           Math.abs(p.y-floor*FH)<.05&&Math.hypot(o.station.x-p.x,o.station.z-p.z)<4.3&&
           !stationBlocked(a,o.station)&&!(control.pose&&a.dest?.id===o.station.id)&&
@@ -4026,7 +4086,10 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         if (!id) return;
         const p = propsRef.current;
         if(id.startsWith("act:")){
-          const action=actionAnchors.find(o=>o.station.id===id.slice(4)&&o.root.visible);
+          // The existing near markers remain visual hints. A verified
+          // visible physical mesh can be selected from farther away even
+          // when no hint is visible; requestWalk enforces real routes.
+          const action=actionAnchors.find(o=>o.station.id===id.slice(4));
           if(action)requestWalk(action.station,action.label);
           return;
         }
@@ -4319,7 +4382,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         control.manualSpeed=travelled/dt;
         control.moving=travelled>.001;
         control.locomotion=locomotionCue(control.locomotion,dt,true,control.manualSpeed);
-        if(control.moving){a.reactUntil=0;a.actionUntil=0;a.actionClip="";}
+        if(control.moving){a.sipUntil=0;a.reactUntil=0;a.actionUntil=0;a.actionClip="";}
       }
       function stepBossControl(dt:number) {
         control.moving=false;control.running=false;control.manualSpeed=0;
@@ -4378,11 +4441,22 @@ function OfficeSceneRuntime(props: RuntimeProps) {
                 clearManualDestination();canvas.dataset.navigationState="blocked";notifyNavigation("这个位置已被占用");
               }else{
                 clearManualDestination();control.moving=false;control.pose=interaction;
-                if(interaction){a.dest=dest;a.action=dest.action;a.heading=dest.yaw;control.destination=dest;}
+                const pickup=dest.coffeePickup===true&&dest.action==="stand"&&propsRef.current.worldActive&&worldReported;
+                let pickupNotice="";
+                if(pickup){
+                  const now=Date.now(),prior=coffeeExpiry(a.coffeeUntil,now)||readCoffee(coffeeStorage(),a.person.id,now);
+                  a.coffeeUntil=pickupCoffee(prior,now,true);
+                  writeCoffee(coffeeStorage(),a.person.id,a.coffeeUntil);
+                  if(!prior)a.sipUntil=performance.now()+COFFEE_SIP_MS;
+                  pickupNotice=prior?"已有咖啡，仍剩约"+Math.ceil((prior-now)/1000)+"秒":"已领取咖啡（5分钟）";
+                  a.dest=null;a.action="stand";a.heading=dest.yaw;control.pose=false;
+                }else if(interaction){a.dest=dest;a.action=supportedStationAction(mapPlugin.id,dest.action,dest);a.heading=dest.yaw;control.destination=dest;
+                  a.sipUntil=dest.action==="sip"&&coffeeExpiry(a.coffeeUntil,Date.now())?performance.now()+COFFEE_SIP_MS:0;
+                }
                 else {a.dest=null;a.action="stand";}
-                canvas.dataset.navigationState=interaction?"interacting":"arrived";
+                canvas.dataset.navigationState=interaction&&!pickup?"interacting":"arrived";
                 canvas.dataset.navigationArrived=JSON.stringify({x:pos.x,y:pos.y,z:pos.z,id:dest.id});
-                notifyNavigation(interaction?(label||"已开始互动"):"已到达");
+                notifyNavigation(pickup?pickupNotice:interaction?(label||"已开始互动"):"已到达");
               }
             }else{clearManualDestination();canvas.dataset.navigationState="blocked";notifyNavigation("终点不可达，请换个位置");}
           }
@@ -4482,8 +4556,10 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const h = wrap?.clientHeight ?? 0;
         if (!w || !h) return;
         cam.aspect = w / h;
-        // Hand-selected target, orientation, zoom and FOV are not refit
-        // when the device rotates or the viewport resizes.
+        // Responsive projection, never an automatic change of target,
+        // orientation, world position or the user's zoom. God preserves
+        // the last explicit overview projection until the next preset.
+        if(cameraMode!=="god")cam.fov=manualViewFov(cam.aspect);
         cam.updateProjectionMatrix();
         publishManualCamera();
         profile=makeProfile(w,h);
@@ -4782,6 +4858,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             controlled:control.active&&control.actorId===a.person.id,desired:desired.get(a.person.id)?.id??null,
             graceMs:Math.max(0,a.graceUntil-ms),holdSeconds:Math.max(0,a.hold),walking:a.walking,
             action:a.action,dest:a.dest?.id??null,pathLength:a.path.length,
+            coffeeRemainingMs:Math.max(0,coffeeExpiry(a.coffeeUntil,Date.now())-Date.now()),
+            coffeeVisible:a.coffeeMug?.visible??a.cup.visible,coffeeBound:a.coffeeMug?.parent?.name==="R_Hand",coffeeClip:a.clipName??null,
             position:a.root.position.toArray(),...a.patrol
           }))});
           canvas.dataset.renderCalls=String(renderer.info.render.calls);

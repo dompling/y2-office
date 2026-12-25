@@ -21,7 +21,7 @@ test("third person rear rig holds pitch, perpendicular axes, and distance at any
 });
 test("obstacles and viewport size never change rear-center FOV or shoulder",()=>{
   for(const a of [.46,1.78])for(const d of [.08,.14,.42,.7,1.4,4.15,8]){
-    assert.deepEqual(thirdPersonProjection(d,a),{fov:65,shoulder:0});
+    assert.deepEqual(thirdPersonProjection(d,a),{fov:THIRD_PERSON.fov,shoulder:0});
   }
 });
 test("continuous movement latches one turn reference even while the camera follows the actor",()=>{
@@ -64,7 +64,7 @@ test("drag-release and modified/right mouse clicks don't open hotspots",()=>{
 });
 test("FPS pinch/wheel changes visible FOV, third-person keeps its base FOV",()=>{
   assert.equal(viewFov(390/844,"fps",1),72);
-  assert.equal(viewFov(1366/768,"boss",1.6),65);
+  assert.equal(viewFov(1366/768,"boss",1.6),THIRD_PERSON.fov);
   assert.ok(viewFov(390/844,"fps",1.5)<72);
   assert.equal(viewFov(.5,"fps",10),35);
 });
@@ -129,7 +129,7 @@ test("pinch spread and two-finger orbit have distinct activation slop",()=>{
 test("stair camera remains forward/backwards along the safe corridor rather than across its rail",()=>{
   for(let yaw=-Math.PI*2;yaw<=Math.PI*2;yaw+=.03){
     const v=stairCameraYaw(yaw,.55);assert.ok(Math.abs(Math.sin(v))<=Math.sin(.55)+1e-8);
-    assert.ok(Math.abs(Math.asin(thirdPersonBasis(v).back[1])-.34)<1e-8);
+    assert.ok(Math.abs(Math.asin(thirdPersonBasis(v).back[1])-THIRD_PERSON.pitch)<1e-8);
   }
   assert.ok(Math.abs(stairCameraYaw(.3,.55)-.3)<1e-8);
   assert.ok(Math.abs(stairCameraYaw(Math.PI/2,.55)-.55)<1e-8);
@@ -190,7 +190,7 @@ test("new owner defaults to rear third-person and valid prior views survive reop
   assert.equal(initialCameraMode(false,"fps","boss",3),"god");
 });
 
-import {cameraPosition,cameraDirection,cameraElevation,panManualCamera,orbitManualCamera,zoomManualCamera,restoreManualCamera,savedManualCamera,type ManualCameraPose} from "../client/src/engine/cameraInput";
+import {cameraPosition,cameraDirection,cameraElevation,indoorCameraLimit,manualViewFov,panManualCamera,orbitManualCamera,zoomManualCamera,restoreManualCamera,savedManualCamera,type ManualCameraPose} from "../client/src/engine/cameraInput";
 const manualBounds={x0:-8,x1:8,y0:0,y1:7.6,z0:-6,z1:6};
 const manual:ManualCameraPose={target:[0,.93,1],yaw:Math.PI,elevation:.34,distance:4.15,zoomDistance:4.15};
 test("manual camera depends only on its world pose, not actor coordinates",()=>{
@@ -220,4 +220,25 @@ test("manual zoom settles on input only and restore validates actual world posit
  assert.equal(restoreManualCamera({...stored,position:[0,0,0]},"boss",manualBounds),null);
  assert.equal(restoreManualCamera({...stored,target:[999,0,0]},"boss",manualBounds),null);
  assert.equal(restoreManualCamera({...stored,distance:NaN},"boss",manualBounds),null);
+});
+
+test("portrait and landscape widen projection without changing world pose",()=>{
+ const camera=savedManualCamera(manual);
+ assert.equal(manualViewFov(1366/768),72);
+ assert.equal(manualViewFov(390/844),80);
+ assert.equal(manualViewFov(844/390),72);
+ assert.ok(manualViewFov(.8)>72&&manualViewFov(.8)<80);
+ assert.deepEqual(savedManualCamera(manual),camera);
+ assert.equal(THIRD_PERSON.distance,5.2);
+ assert.equal(CAMERA_ZOOM.third.max,12);
+});
+
+test("indoor padding clips even a final fractional ray sample without resetting mode",()=>{
+  const pose:ManualCameraPose={target:[1,.9,2.45],yaw:Math.PI,elevation:.45,distance:5.2,zoomDistance:5.2};
+  const bounds={x0:-7.76,x1:7.76,y0:0,y1:7.6,z0:-6.5,z1:6.5};
+  const d=indoorCameraLimit(pose,bounds),p=cameraPosition({...pose,distance:d});
+  assert.ok(d>4&&d<4.5);
+  assert.ok(p[2]<bounds.z1-.12);
+  assert.equal(pose.zoomDistance,5.2);
+  assert.equal(indoorCameraLimit({...pose,distance:2},bounds),2);
 });
