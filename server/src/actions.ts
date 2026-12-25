@@ -2,13 +2,10 @@ import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk"
 import { and, asc, desc, eq } from "drizzle-orm";
 import * as schema from "./schema";
 
-// Build tag for stale-page detection: getOffice reports it, the
-// client compares against its own copy (OFFICE_BUILD_TAG in
-// client/src/App.tsx — bump BOTH together on edits that change what
-// the page looks like). A web browser holding a cached old page sees
-// a newer tag from the server and offers a refresh instead of
-// silently showing the old characters/tasks UI.
-const OFFICE_BUILD_TAG = 2026122502;
+// Both builds share the legacy tag and inline the deterministic source ID.
+import { OFFICE_BUILD_TAG } from "./buildTag";
+import { officeBuildId } from "./buildIdentity.macro" with { type: "macro" };
+const OFFICE_BUILD_ID = officeBuildId();
 
 const memberStatus = z.enum(["idle", "busy", "meeting", "slacking", "offline"]);
 // Workflow: 新任务先开会讨论（discussing），员工按岗位提意见，得出结论
@@ -390,6 +387,7 @@ export const Actions = {
     response: z.object({
       initialized: z.boolean(),
       buildTag: z.number(),
+      buildId: z.string().optional(),
       viewerMemberId: z.number().nullable(),
       members: z.array(memberOut),
       tasks: z.array(taskOut),
@@ -420,6 +418,7 @@ export const Actions = {
       return {
         initialized: settingRows.length > 0,
         buildTag: OFFICE_BUILD_TAG,
+        buildId: OFFICE_BUILD_ID,
         viewerMemberId: await viewerMemberId(ctx),
         members: memberRows.map(toMember),
         tasks: taskRows.map((row) => toTask(row, opinionsByTask.get(row.id) ?? [])),

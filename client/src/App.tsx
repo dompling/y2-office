@@ -20,11 +20,11 @@ import { BOSS_AVATAR, avatarForMember } from "./avatars";
 
 const FIELDS = actionFields<typeof Actions>();
 
-// Stale-page detection: must match OFFICE_BUILD_TAG in
-// server/src/actions.ts (bump both together). If the server reports a
-// newer tag, this page came from a browser cache and a refresh banner
-// shows instead of silently presenting the old office.
-const OFFICE_BUILD_TAG = 2026122502;
+// Protocol freshness remains monotonic for older cached clients; the
+// deterministic content ID is automatically inlined by both Bun builds.
+import { OFFICE_BUILD_TAG } from "../../server/src/buildTag";
+import { officeBuildId } from "../../server/src/buildIdentity.macro" with { type: "macro" };
+const OFFICE_BUILD_ID = officeBuildId();
 
 // Fetch the current office past the browser cache. A plain
 // location.reload() in the webview happily re-serves the cached
@@ -2855,6 +2855,16 @@ export function App() {
               "calc(100% + max(var(--bottom-padding, 0px), var(--twsa-safe-area-inset-bottom, 0px)))",
           }}
         >
+          <div
+            data-testid="office-build-version"
+            className="pointer-events-none absolute left-3 z-10 rounded-md bg-black/55 px-2 py-1 text-[10px] leading-tight text-white"
+            style={{top:"calc(max(var(--top-padding, 0px), var(--twsa-safe-area-inset-top, 0px)) + 8px)"}}
+            title={"客户端 "+OFFICE_BUILD_TAG+" · "+OFFICE_BUILD_ID+(data.buildId?" · 服务端 "+data.buildTag+" · "+data.buildId:"")}
+          >
+            版本 {OFFICE_BUILD_TAG} · {OFFICE_BUILD_ID.slice(0,8)}
+            {data.buildTag === OFFICE_BUILD_TAG && data.buildId && data.buildId !== OFFICE_BUILD_ID &&
+              <span className="block">客户端/服务端构建不一致</span>}
+          </div>
           {SceneComp ? (
             <SceneComp
               members={sceneMembers}
