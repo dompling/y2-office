@@ -21,27 +21,42 @@ assert.ok(boot||entry);
 const device=process.env.DEVICE||"desktop",mobile=device==="mobile";
 const viewport=mobile?{width:390,height:844}:{width:1366,height:768};
 const errors=[],checks=[],rpc=[],badHttp=[],traces={};
-const transport=realHttpsTransport();
+// Explicit route-only mode for a cloud sandbox without raw interfaces.
+ // Both modes exercise the exact same compiled entry and synthetic RPC.
+const routeOnly=process.env.Y2_ROUTE_ONLY==="1";
+const transport=routeOnly?null:realHttpsTransport();
 const doc='<!doctype html><html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/fixture-tailwind.css"><body><div data-generated-space-root></div><script type="module" src="/'+(boot||entry)+'"></script></body></html>';
-const server=transport.createServer(async(req,res)=>{
- const url=new URL(req.url,"https://"+req.headers.host);
- const send=(status,type,body)=>{res.statusCode=status;res.setHeader("content-type",type);res.setHeader("content-length",Buffer.byteLength(body));res.end(body);};
+function responseFor(url,body){
+ const response=(status,contentType,body)=>({status,contentType,body});
  try{
-  if(url.pathname==="/")return send(200,"text/html; charset=utf-8",doc);
-  if(url.pathname==="/favicon.ico")return send(200,"image/png",Buffer.from([]));
+  if(url.pathname==="/")return response(200,"text/html; charset=utf-8",doc);
+  if(url.pathname==="/favicon.ico")return response(200,"image/png",Buffer.from([]));
   if(url.pathname==="/fixture-rpc"){
-   const chunks=[];for await(const ch of req)chunks.push(ch);const c=JSON.parse(Buffer.concat(chunks).toString());rpc.push(c.action);
+   const c=JSON.parse(body);rpc.push(c.action);
    const data=c.action==="getOffice"?office:c.action==="getAutonomyState"?{settings:{enabled:false,intervalMinutes:10,nextAt:0,busy:false},command:null,recentSpeech:[]}:c.action==="getAutonomyCalendar"?{activities:[],limited:false}:c.action==="getPortalSpaces"?{spaces:[]}:null;
-   return data?send(200,"application/json",JSON.stringify(data)):send(400,"text/plain","Unexpected fixture mutation "+c.action);
+   return data?response(200,"application/json",JSON.stringify(data)):response(400,"text/plain","Unexpected fixture mutation "+c.action);
   }
-  const file=path.resolve(site,"."+decodeURIComponent(url.pathname));if(!file.startsWith(site+path.sep)||!fs.existsSync(file)||!fs.statSync(file).isFile())return send(404,"text/plain","missing");
-  return send(200,({".js":"text/javascript",".css":"text/css",".jpg":"image/jpeg",".webp":"image/webp",".png":"image/png",".gz":"application/octet-stream"})[path.extname(file)]||"application/octet-stream",fs.readFileSync(file));
- }catch(e){send(500,"text/plain",String(e));}
+  const file=path.resolve(site,"."+decodeURIComponent(url.pathname));if(!file.startsWith(site+path.sep)||!fs.existsSync(file)||!fs.statSync(file).isFile())return response(404,"text/plain","missing");
+  return response(200,({".js":"text/javascript",".css":"text/css",".jpg":"image/jpeg",".webp":"image/webp",".png":"image/png",".gz":"application/octet-stream"})[path.extname(file)]||"application/octet-stream",fs.readFileSync(file));
+ }catch(e){return response(500,"text/plain",String(e));}
+}
+const server=transport?.createServer(async(req,res)=>{
+ const chunks=[];for await(const ch of req)chunks.push(ch);
+ const {status,contentType,body}=responseFor(new URL(req.url,"https://"+req.headers.host),Buffer.concat(chunks).toString());
+ res.statusCode=status;res.setHeader("content-type",contentType);res.setHeader("content-length",Buffer.byteLength(body));res.end(body);
 });
-await new Promise(r=>server.listen(0,transport.ip,r));
-const origin=transport.origin(server);
-const browser=await chromium.launch({headless:true,args:transport.browserArgs});
+if(server)await new Promise(r=>server.listen(0,transport.ip,r));
+const origin=server?transport.origin(server):"https://y2-camera-transition-fixture.test";
+const browser=await chromium.launch({headless:true,args:transport?.browserArgs??["--no-sandbox","--disable-dev-shm-usage","--use-gl=angle","--use-angle=swiftshader","--enable-unsafe-swiftshader"]});
 const ctx=await browser.newContext({viewport,isMobile:mobile,hasTouch:mobile,deviceScaleFactor:mobile?2:1,reducedMotion:"no-preference"});
+const routed=[];
+if(routeOnly)await ctx.route("**/*",async route=>{
+ const url=new URL(route.request().url());
+ if(url.origin!==origin){routed.push({url:url.href,status:"blocked non-fixture"});return route.abort();}
+ const result=responseFor(url,route.request().postData()||"");
+ routed.push({url:url.href,status:result.status,mime:result.contentType});
+ return route.fulfill(result);
+});
 await ctx.addInitScript(()=>{
  if(sessionStorage.getItem("camera-transition-seed"))return;
  sessionStorage.setItem("camera-transition-seed","1");
@@ -153,7 +168,7 @@ try{
  }
 }catch(e){errors.push(String(e));exit=1;console.log("FAIL",String(e));try{await screen("failure");}catch{}}
 finally{
- fs.writeFileSync(path.join(report,device+"-result.json"),JSON.stringify({sha,identity,device,viewport,baseline:process.env.EXPECT_BASELINE==="1",origin,checks,errors,badHttp,traces,rpc,tls:transport.records},null,2));
- await ctx.close();await browser.close();await new Promise(r=>server.close(r));transport.close();
+ fs.writeFileSync(path.join(report,device+"-result.json"),JSON.stringify({sha,identity,device,viewport,baseline:process.env.EXPECT_BASELINE==="1",origin,checks,errors,badHttp,traces,rpc,transport:routeOnly?"playwright HTTPS route fixture":"actual non-loopback HTTPS",requests:routeOnly?routed:transport.records},null,2));
+ await ctx.close();await browser.close();if(server)await new Promise(r=>server.close(r));transport?.close();
 }
 process.exitCode=exit;
