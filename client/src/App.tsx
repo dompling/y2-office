@@ -3185,7 +3185,7 @@ export function App() {
                   <p className="min-w-0 flex-1 truncate text-[11px] font-bold text-white/85">
                     {readOnly
                       ? "点头像看成员卡"
-                      : "点头像切换操作人物 · 镜头保持不变"}
+                      : "点头像切换操作人物 · 锁定镜头时平滑定位"}
                   </p>
                   <button
                     type="button"
