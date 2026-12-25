@@ -175,17 +175,36 @@ try{
   const gestureBefore=await snap();
   const xy=await page.evaluate(()=>{const c=document.querySelector('canvas[data-world-playable="true"]');for(let y=innerHeight*.38;y<innerHeight*.75;y+=12)for(let x=innerWidth*.35;x<innerWidth*.65;x+=12)if(document.elementFromPoint(x-22,y)===c&&document.elementFromPoint(x+22,y)===c)return {x,y};return null;});
   assert.ok(xy,"real unobstructed canvas gesture surface");
-  await recordStart();await page.keyboard.press("KeyV");
+  // Submit the native events together instead of awaiting an extra pointer
+  // move roundtrip (on slow CI that can finish the entire transition). A
+  // capture observer proves overlap and trusted input before product handlers.
+  if(!mobile)await page.mouse.move(xy.x,xy.y);
+  await page.evaluate(()=>{
+   window.__cameraNativeInput=[];
+   const log=e=>{const c=document.querySelector('canvas[data-world-playable="true"]');
+    window.__cameraNativeInput.push({type:e.type,trusted:e.isTrusted,pointer:e.pointerType,time:performance.now(),target:e.target===c,
+      transition:JSON.parse(c?.dataset.cameraTransition||"null"),pose:JSON.parse(c?.dataset.manualCameraPose||"null")});};
+   window.addEventListener("wheel",log,true);window.addEventListener("pointerdown",log,true);
+  });
+  await recordStart();
+  const cdp=await ctx.newCDPSession(page);
+  const key={key:"v",code:"KeyV",windowsVirtualKeyCode:86,nativeVirtualKeyCode:86};
+  const keyDown=cdp.send("Input.dispatchKeyEvent",{...key,type:"rawKeyDown"});
   if(mobile){
-   const cdp=await ctx.newCDPSession(page);
    const points=spread=>[{x:xy.x-spread,y:xy.y,id:1},{x:xy.x+spread,y:xy.y,id:2}];
-   await cdp.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:points(20)});
+   const touchStart=cdp.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:points(20)});
+   await Promise.all([keyDown,touchStart]);
    await cdp.send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:points(38)});
    await cdp.send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:points(54)});
-   await cdp.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});await cdp.detach();
-  }else{await page.mouse.move(xy.x,xy.y);await page.mouse.wheel(0,-120);}
+   await cdp.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
+  }else{
+   const wheel=cdp.send("Input.dispatchMouseEvent",{type:"mouseWheel",x:xy.x,y:xy.y,deltaY:-120,deltaX:0});
+   await Promise.all([keyDown,wheel]);
+  }
+  await cdp.send("Input.dispatchKeyEvent",{...key,type:"keyUp"});await cdp.detach();
   await waitIdle();await page.waitForTimeout(250);const gestureAfter=await snap();const gestureTrace=await recordEnd("native-interrupt");
-  check("native wheel/pinch interrupts a pending view transition from displayed pose and creates no ground destination",gestureAfter.tr?.cancelled>(gestureBefore.tr?.cancelled??0)&&gestureAfter.p.zoomDistance!==gestureBefore.p.zoomDistance&&gestureAfter.nav===gestureBefore.nav&&gestureAfter.tr?.kind==="none"&&gestureAfter.tr?.opacity===0,{before:gestureBefore.p,after:gestureAfter.p,metrics:gestureAfter.tr,frames:gestureTrace.length});
+  const inputs=await page.evaluate(()=>window.__cameraNativeInput.splice(0));const overlap=inputs.some(e=>e.trusted&&e.target&&e.transition?.kind!=="none"&&e.transition);
+  check("native wheel/pinch interrupts a pending view transition from displayed pose and creates no ground destination",overlap&&gestureAfter.tr?.cancelled>(gestureBefore.tr?.cancelled??0)&&gestureAfter.p.zoomDistance!==gestureBefore.p.zoomDistance&&gestureAfter.nav===gestureBefore.nav&&gestureAfter.tr?.kind==="none"&&gestureAfter.tr?.opacity===0,{before:gestureBefore.p,after:gestureAfter.p,metrics:gestureAfter.tr,frames:gestureTrace.length,inputs,overlap});
   // A transactional map change must resume the destination's saved camera,
   // then recover the source map's manual position/angle/zoom on return.
   if(gestureAfter.p.mode!=="boss"){await mode("自由镜头（手动控制）");await waitIdle("boss");await closeSettings();}
