@@ -1,7 +1,12 @@
 import {showStartup,finishStartup} from "./startupStatus";
+import { NoticeCard } from "./ui/NoticeCard";
+import { enqueueNotice,dismissNotice,type Notice } from "./ui/noticeQueue";
+import { useOfficeTheme } from "./ui/officeTheme";
 import { AutonomyPanel, useAutonomy } from "./AutonomyPanel";
 import {
   useEffect,
+  useRef,
+  useCallback,
   useMemo,
   useState,
   type ComponentType,
@@ -174,7 +179,7 @@ function isOverdue(task: Task): boolean {
 }
 
 const inputCls =
-  "w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-base text-[var(--text)] outline-none focus:border-[var(--accent)]";
+  "w-full rounded-xl border border-[var(--control-border)] bg-[var(--input)] px-3 py-2 text-base text-[var(--text)] outline-none focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--link)]";
 const labelCls = "block text-sm font-medium text-[var(--dim)] mb-1";
 const primaryBtn =
   "rounded-xl bg-[var(--accent)] px-4 py-2 font-semibold text-[var(--on-accent)] disabled:opacity-50";
@@ -270,6 +275,7 @@ function SpeechRecorder({
 }
 
 export function App() {
+  const officeTheme=useOfficeTheme();
   const queryClient = useQueryClient();
   // Poll so replies recorded elsewhere (the boss collecting 报到/回话/
   // opinions from the employee connections) land in the office — and
@@ -436,34 +442,18 @@ export function App() {
   const [taskError, setTaskError] = useState("");
   const [annError, setAnnError] = useState("");
   const [memberError, setMemberError] = useState("");
-  const [notice, setNotice] = useState<{ text: string; kind: "success" | "error" } | null>(null);
-  const [noticeSeq, setNoticeSeq] = useState(0);
-  const [noticeLeaving, setNoticeLeaving] = useState(false);
-  const showNotice = (msg: string, kind: "success" | "error" = "success") => {
-    setNotice({ text: msg, kind });
-    setNoticeLeaving(false);
-    setNoticeSeq((n) => n + 1);
-  };
-  const pickControlled = (personId: number, name: string) => {
+  const [notices,setNotices]=useState<Notice[]>([]);
+  const noticeId=useRef(0);
+  const showNotice=useCallback((msg:string,kind:"success"|"error"="success")=>{
+    const value={id:++noticeId.current,text:msg,kind,count:1,omitted:0};
+    setNotices(queue=>enqueueNotice(queue,value));
+  },[]);
+  const closeNotice=useCallback((id:number)=>setNotices(queue=>dismissNotice(queue,id)),[]);
+  const pickControlled = (personId: number) => {
     setControlledId(personId);
-    try {
-      window.localStorage.setItem("y2-office-controlled-id", String(personId));
-    } catch {
-      // Storage unavailable: selection just won't persist.
-    }
+    try {window.localStorage.setItem("y2-office-controlled-id", String(personId));} catch {/* unavailable */}
     setHudExpanded(false);
-    showNotice(`正在操作${name} · 镜头保持不变`);
   };
-  // WeChat-style toast: fades in at screen centre, holds ~1.5s, fades out.
-  useEffect(() => {
-    if (!notice) return;
-    const fadeTimer = window.setTimeout(() => setNoticeLeaving(true), 1500);
-    const clearTimer = window.setTimeout(() => setNotice(null), 1780);
-    return () => {
-      window.clearTimeout(fadeTimer);
-      window.clearTimeout(clearTimer);
-    };
-  }, [notice, noticeSeq]);
   const [confirmDelete, setConfirmDelete] = useState<{
     kind: "member" | "task" | "announcement";
     id: number;
@@ -1185,14 +1175,14 @@ export function App() {
         aria-label={`${info.label}，已提意见 ${spoke.length}/${members.length} 人`}
         className={`mt-3 rounded-2xl px-3.5 py-3 ring-1 ${
           info.expired
-            ? "bg-[var(--coral)]/15 ring-[var(--coral)]/60"
-            : "bg-[#3b82f6]/10 ring-[#3b82f6]/40"
+            ? "bg-[var(--danger-solid)]/15 ring-[var(--coral)]/60"
+            : "bg-[var(--primary-solid)]/10 ring-[#3b82f6]/40"
         }`}
       >
         <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
           <span
             className={`text-base font-black tabular-nums ${
-              info.expired ? "text-[var(--coral)]" : "text-[#3b82f6]"
+              info.expired ? "text-[var(--coral)]" : "text-[var(--link)]"
             }`}
           >
             {info.label}
@@ -1205,7 +1195,7 @@ export function App() {
         </div>
         <div
           aria-hidden="true"
-          className="mt-2 h-2 overflow-hidden rounded-full bg-black/10 dark:bg-white/15"
+          className="mt-2 h-2 overflow-hidden rounded-full bg-[var(--surface-alt)]"
         >
           <div
             className="h-full rounded-full transition-[width] duration-1000 ease-linear"
@@ -1289,8 +1279,8 @@ export function App() {
           </p>
         )}
         {task.meetingTriggerStatus === "started" && !task.meetingCallConfirmedAt && (
-          <div className="mt-2 rounded-xl bg-[#d97706]/15 px-3 py-2 ring-1 ring-[#d97706]/50">
-            <p className="text-xs font-bold text-[#d97706]">
+          <div className="mt-2 rounded-xl bg-[var(--warning-solid)]/15 px-3 py-2 ring-1 ring-[#d97706]/50">
+            <p className="text-xs font-bold text-[var(--warning-ink)]">
               已触发老板去喊人{task.meetingTriggerAt ? `（${formatTime(task.meetingTriggerAt)} 触发` : "（"}
               {task.meetingKickCount > 1 ? `，第 ${task.meetingKickCount} 次` : ""}），等待老板确认已发消息……
               2 分半没确认会自动再喊。
@@ -1300,7 +1290,7 @@ export function App() {
                 type="button"
                 aria-label={`让老板安静立刻去喊员工开会讨论任务「${task.title}」`}
                 disabled={retryMeeting.isPending}
-                className="mt-2 w-full rounded-full bg-[#d97706] px-4 py-2 text-sm font-black text-white shadow-lg transition-transform active:scale-95 disabled:opacity-50"
+                className="mt-2 w-full rounded-full bg-[var(--warning-solid)] px-4 py-2 text-sm font-black text-white shadow-lg transition-transform active:scale-95 disabled:opacity-50"
                 onClick={() => retryMeeting.mutate({ id: task.id })}
               >
                 {retryMeeting.isPending ? "喊人中…" : "老板去喊人开会"}
@@ -1309,10 +1299,10 @@ export function App() {
           </div>
         )}
         {task.meetingTriggerStatus === "pending" && (
-          <p className="mt-2 text-xs font-bold text-[#d97706]">正在触发老板去喊人开会……</p>
+          <p className="mt-2 text-xs font-bold text-[var(--warning-ink)]">正在触发老板去喊人开会……</p>
         )}
         {(task.meetingTriggerStatus === "failed" || task.meetingTriggerStatus === "none") && (
-          <div className="mt-2 rounded-xl bg-[var(--coral)]/15 px-3 py-2 ring-1 ring-[var(--coral)]/50">
+          <div className="mt-2 rounded-xl bg-[var(--danger-solid)]/15 px-3 py-2 ring-1 ring-[var(--coral)]/50">
             <p role="alert" className="text-xs font-bold text-[var(--coral)]">
               {task.meetingTriggerStatus === "failed"
                 ? `喊人触发失败${task.meetingTriggerError ? `：${task.meetingTriggerError}` : ""}，还没人被喊来开会。`
@@ -1323,7 +1313,7 @@ export function App() {
                 type="button"
                 aria-label={`让老板安静去喊员工开会讨论任务「${task.title}」`}
                 disabled={retryMeeting.isPending}
-                className="mt-2 w-full rounded-full bg-[var(--coral)] px-4 py-2 text-sm font-black text-white shadow-lg transition-transform active:scale-95 disabled:opacity-50"
+                className="mt-2 w-full rounded-full bg-[var(--danger-solid)] px-4 py-2 text-sm font-black text-white shadow-lg transition-transform active:scale-95 disabled:opacity-50"
                 onClick={() => retryMeeting.mutate({ id: task.id })}
               >
                 {retryMeeting.isPending ? "喊人中…" : "老板去喊人开会"}
@@ -1460,15 +1450,15 @@ export function App() {
     const timedOut = conclusionTimedOut(task);
     const absent = absentMembers(task);
     return (
-      <div className="mt-3 rounded-2xl bg-[#3b82f6]/12 px-3.5 py-3 ring-1 ring-[#3b82f6]/40">
+      <div className="mt-3 rounded-2xl bg-[var(--primary-solid)]/12 px-3.5 py-3 ring-1 ring-[#3b82f6]/40">
         <div className="flex items-start gap-2.5">
-          <span className="shrink-0 rounded-full bg-[#3b82f6] px-2 py-0.5 text-xs font-black text-white">
+          <span className="shrink-0 rounded-full bg-[var(--primary-solid)] px-2 py-0.5 text-xs font-black text-white">
             结论方案
           </span>
           <span className="min-w-0 flex-1 whitespace-pre-wrap text-sm leading-relaxed">{task.conclusion}</span>
         </div>
         {timedOut && (
-          <p className="mt-2 inline-block rounded-full bg-[var(--coral)] px-2.5 py-0.5 text-xs font-black text-white">
+          <p className="mt-2 inline-block rounded-full bg-[var(--danger-solid)] px-2.5 py-0.5 text-xs font-black text-white">
             超时定结论，缺席：{absent.length > 0 ? absent.map((m) => m.name).join("、") : "无"}
           </p>
         )}
@@ -1514,7 +1504,7 @@ export function App() {
             aria-label={`汇总任务「${task.title}」的意见生成结论`}
             aria-expanded={conclusionTaskId === task.id}
             className={`mt-2.5 w-full rounded-full px-4 py-2.5 text-sm font-black text-white shadow-lg transition-transform active:scale-95 ${
-              expired && !readOnly ? "bg-[var(--coral)]" : "bg-[#d97706]"
+              expired && !readOnly ? "bg-[var(--danger-solid)]" : "bg-[var(--warning-solid)]"
             }`}
             onClick={() => handleGenerateConclusion(task)}
           >
@@ -1545,7 +1535,7 @@ export function App() {
                 aria-label="记老板安静自己的意见"
                 aria-pressed={opinionAuthorId === 0}
                 className={`flex items-center gap-1.5 rounded-full py-1 pl-1 pr-3 text-sm font-bold transition-transform active:scale-95 ${
-                  opinionAuthorId === 0 ? "bg-[var(--coral)] text-white" : "bg-[var(--surface-alt)]"
+                  opinionAuthorId === 0 ? "bg-[var(--danger-solid)] text-white" : "bg-[var(--surface-alt)]"
                 }`}
                 onClick={() => setOpinionAuthorId(0)}
               >
@@ -1567,7 +1557,7 @@ export function App() {
                     aria-label={`记 ${member.name}（${member.role}）的意见`}
                     aria-pressed={selected}
                     className="flex items-center gap-1.5 rounded-full py-1 pl-1 pr-3 text-sm font-semibold text-white transition-transform active:scale-95"
-                    style={{ backgroundColor: selected ? member.color : "var(--surface-alt)", color: selected ? "#fff" : "var(--text)" }}
+                    style={{ backgroundColor: selected ? "var(--accent)" : "var(--surface-alt)", color: selected ? "var(--on-accent)" : "var(--text)" }}
                     onClick={() => setOpinionAuthorId(member.id)}
                   >
                     {avatar ? (
@@ -1611,7 +1601,7 @@ export function App() {
           <button
             type="submit"
             disabled={addOpinion.isPending}
-            className="shrink-0 rounded-full bg-[#3b82f6] px-5 font-semibold text-white shadow-lg disabled:opacity-50"
+            className="shrink-0 rounded-full bg-[var(--primary-solid)] px-5 font-semibold text-white shadow-lg disabled:opacity-50"
           >
             {addOpinion.isPending ? "发…" : "发表"}
           </button>
@@ -1664,7 +1654,7 @@ export function App() {
           <button
             type="submit"
             disabled={setConclusion.isPending}
-            className="rounded-full bg-[#d97706] px-5 py-2.5 text-sm font-bold text-white shadow-lg transition-transform active:scale-95 disabled:opacity-50"
+            className="rounded-full bg-[var(--warning-solid)] px-5 py-2.5 text-sm font-bold text-white shadow-lg transition-transform active:scale-95 disabled:opacity-50"
           >
             {setConclusion.isPending ? "定…" : "定结论，交给老板"}
           </button>
@@ -1735,8 +1725,8 @@ export function App() {
             aria-expanded={opinionTaskId === task.id}
             className={`flex-1 rounded-full px-4 py-2.5 text-base font-black shadow-lg transition-transform active:scale-95 ${
               expired && !readOnly
-                ? "bg-[var(--surface)] text-[#3b82f6] ring-2 ring-[#3b82f6]/60"
-                : "bg-[#3b82f6] text-white"
+                ? "bg-[var(--surface)] text-[var(--link)] ring-2 ring-[#3b82f6]/60"
+                : "bg-[var(--primary-solid)] text-white"
             }`}
             onClick={() => handleOpinionTap(task)}
           >
@@ -1747,7 +1737,7 @@ export function App() {
             aria-label={`给任务「${task.title}」定结论方案`}
             aria-expanded={conclusionTaskId === task.id}
             className={`flex-1 rounded-full px-4 py-2.5 text-base font-black text-white shadow-lg transition-transform active:scale-95 ${
-              expired && !readOnly ? "animate-pulse bg-[var(--coral)]" : "bg-[#d97706]"
+              expired && !readOnly ? "animate-pulse bg-[var(--danger-solid)]" : "bg-[var(--warning-solid)]"
             }`}
             onClick={() => handleConclusionTap(task)}
           >
@@ -1757,14 +1747,14 @@ export function App() {
       );
     }
     if (task.status === "concluded") {
-      if (readOnly) return <span className="text-sm font-semibold text-[#d97706]">已交老板，等老板认领开发</span>;
+      if (readOnly) return <span className="text-sm font-semibold text-[var(--warning-ink)]">已交老板，等老板认领开发</span>;
       return (
         <span className="flex w-full gap-2">
           <button
             type="button"
             aria-label={`老板安静认领开发任务「${task.title}」`}
             disabled={bossClaimTask.isPending}
-            className="flex-1 rounded-full bg-[var(--coral)] px-4 py-2.5 text-base font-black text-white shadow-lg transition-transform active:scale-95 disabled:opacity-50"
+            className="flex-1 rounded-full bg-[var(--danger-solid)] px-4 py-2.5 text-base font-black text-white shadow-lg transition-transform active:scale-95 disabled:opacity-50"
             onClick={() => bossClaimTask.mutate({ id: task.id })}
           >
             一键认领开发
@@ -1874,14 +1864,14 @@ export function App() {
       return (
         <div>
           {!readOnly && (
-            <form onSubmit={submitAnnouncement} className="rounded-3xl bg-[var(--sunny)] p-4 text-[#1e2a33]">
+            <form onSubmit={submitAnnouncement} className="rounded-3xl bg-[var(--sunny)] p-4 text-[var(--text)]">
               <label className="mb-1 block text-sm font-semibold" htmlFor="drawer-ann-title">
                 发一条公告
               </label>
               <input
                 {...FIELDS.createAnnouncement.title}
                 id="drawer-ann-title"
-                className="w-full rounded-xl border border-black/15 bg-white px-3 py-2 text-base text-[#1e2a33] outline-none"
+                className="w-full rounded-xl border border-[var(--control-border)] bg-[var(--input)] px-3 py-2 text-base text-[var(--text)] outline-none"
                 value={annTitle}
                 onChange={(e) => setAnnTitle(e.target.value)}
                 placeholder="比如：周五下午茶，老板请客"
@@ -1889,14 +1879,14 @@ export function App() {
               <textarea
                 {...FIELDS.createAnnouncement.body}
                 aria-label="公告内容"
-                className="mt-2 w-full rounded-xl border border-black/15 bg-white px-3 py-2 text-base text-[#1e2a33] outline-none"
+                className="mt-2 w-full rounded-xl border border-[var(--control-border)] bg-[var(--input)] px-3 py-2 text-base text-[var(--text)] outline-none"
                 rows={2}
                 value={annBody}
                 onChange={(e) => setAnnBody(e.target.value)}
                 placeholder="公告内容（可不填）"
               />
               {annError && (
-                <p role="alert" className="pop-in mt-2 inline-block rounded-full bg-[var(--coral)] px-3 py-1 text-xs font-semibold text-white shadow-lg">
+                <p role="alert" className="pop-in mt-2 inline-block rounded-full bg-[var(--danger-solid)] px-3 py-1 text-xs font-semibold text-white shadow-lg">
                   {annError}
                 </p>
               )}
@@ -1925,18 +1915,18 @@ export function App() {
           ) : (
             <ul className="mt-4 space-y-3 rounded-3xl bg-[#343a38] p-3">
               {data.announcements.map((ann) => (
-                <li key={ann.id} className="relative mt-1.5 rounded-2xl bg-[#f7f2e4] p-4 text-[#2b2620]">
+                <li key={ann.id} className="relative mt-1.5 rounded-2xl bg-[var(--surface)] p-4 text-[var(--text)]">
                   <span aria-hidden="true" className="absolute -top-1.5 left-6 h-2.5 w-10 rounded-full bg-[#b08d3e] shadow" />
                   <div className="flex items-start justify-between gap-2">
                     <p className="font-bold">
                       {ann.pinned && (
-                        <span className="mr-2 rounded-full bg-[var(--sunny)] px-2 py-0.5 text-xs font-bold text-[#1e2a33]">
+                        <span className="mr-2 rounded-full bg-[var(--sunny)] px-2 py-0.5 text-xs font-bold text-[var(--text)]">
                           置顶
                         </span>
                       )}
                       {ann.title}
                     </p>
-                    <span className="shrink-0 text-xs text-[#7a6f5c]">{formatTime(ann.createdAt)}</span>
+                    <span className="shrink-0 text-xs text-[var(--dim)]">{formatTime(ann.createdAt)}</span>
                   </div>
                   {ann.body && <p className="mt-1.5 text-sm leading-relaxed">{ann.body}</p>}
                   {!readOnly && (
@@ -2113,14 +2103,14 @@ export function App() {
               role="status"
               className={`mt-4 flex items-start gap-2.5 rounded-3xl px-4 py-3 ring-1 ${
                 stats.concluded > 0 || expiredDiscussing.length > 0
-                  ? "bg-[var(--coral)]/15 ring-[var(--coral)]/50"
-                  : "bg-[#3b82f6]/12 ring-[#3b82f6]/40"
+                  ? "bg-[var(--danger-solid)]/15 ring-[var(--coral)]/50"
+                  : "bg-[var(--primary-solid)]/12 ring-[#3b82f6]/40"
               }`}
             >
               <span
                 aria-hidden="true"
                 className={`mt-1.5 h-2.5 w-2.5 shrink-0 animate-pulse rounded-full ${
-                  stats.concluded > 0 || expiredDiscussing.length > 0 ? "bg-[var(--coral)]" : "bg-[#3b82f6]"
+                  stats.concluded > 0 || expiredDiscussing.length > 0 ? "bg-[var(--danger-solid)]" : "bg-[var(--primary-solid)]"
                 }`}
               />
               <p className="min-w-0 flex-1 text-sm leading-relaxed">
@@ -2154,11 +2144,11 @@ export function App() {
                 { label: "待验收", count: stats.done, sub: "已交汇报，等主人验收" },
               ] as const
             ).map((col) => (
-              <div key={col.label} className="relative rounded-2xl bg-[#f7f2e4] px-3 pb-2.5 pt-3 text-center text-[#2b2620]">
+              <div key={col.label} className="relative rounded-2xl bg-[var(--surface)] px-3 pb-2.5 pt-3 text-center text-[var(--text)]">
                 <span aria-hidden="true" className="absolute -top-1.5 left-1/2 h-2.5 w-8 -translate-x-1/2 rounded-full bg-[#b08d3e] shadow" />
-                <p className="text-xs font-black tracking-wide text-[#7a6f5c]">{col.label}</p>
+                <p className="text-xs font-black tracking-wide text-[var(--dim)]">{col.label}</p>
                 <p className="text-2xl font-black leading-tight tabular-nums">{col.count}</p>
-                <p className="text-[11px] leading-snug text-[#7a6f5c]">{col.sub}</p>
+                <p className="text-[11px] leading-snug text-[var(--dim)]">{col.sub}</p>
               </div>
             ))}
           </div>
@@ -2255,7 +2245,7 @@ export function App() {
                     {meetingResult(task)}
                     {task.status === "done" && (
                       <div className="mt-3 flex items-start gap-2.5 rounded-2xl bg-[var(--sunny)]/35 px-3.5 py-3 ring-1 ring-[var(--sunny)]/60">
-                        <span className="shrink-0 rounded-full bg-[var(--sunny)] px-2 py-0.5 text-xs font-black text-[#1e2a33]">
+                        <span className="shrink-0 rounded-full bg-[var(--sunny)] px-2 py-0.5 text-xs font-black text-[var(--text)]">
                           汇报
                         </span>
                         <span className="min-w-0 flex-1 text-sm leading-relaxed">
@@ -2283,7 +2273,7 @@ export function App() {
     if (drawer.kind === "team") {
       return (
         <div>
-          <div className="flex items-center gap-3 rounded-3xl bg-[var(--coral)] px-4 py-3 text-white shadow-lg">
+          <div className="flex items-center gap-3 rounded-3xl bg-[var(--danger-solid)] px-4 py-3 text-white shadow-lg">
             <span className="block h-12 w-12 shrink-0 overflow-hidden rounded-full border-[3px] border-white bg-white">
               <img loading="lazy" decoding="async"
                 src={BOSS_AVATAR.url} onError={onAvatarError}
@@ -2433,7 +2423,7 @@ export function App() {
                 </div>
               </div>
               {memberError && (
-                <p role="alert" className="pop-in mt-2 inline-block rounded-full bg-[var(--coral)] px-3 py-1 text-xs font-semibold text-white shadow-lg">
+                <p role="alert" className="pop-in mt-2 inline-block rounded-full bg-[var(--danger-solid)] px-3 py-1 text-xs font-semibold text-white shadow-lg">
                   {memberError}
                 </p>
               )}
@@ -2652,7 +2642,7 @@ export function App() {
 
           {task.status === "done" ? (
             <div className="mt-4 flex items-start gap-2.5 rounded-3xl bg-[var(--sunny)]/35 px-4 py-3.5 ring-1 ring-[var(--sunny)]/60">
-              <span className="shrink-0 rounded-full bg-[var(--sunny)] px-2 py-0.5 text-xs font-black text-[#1e2a33]">
+              <span className="shrink-0 rounded-full bg-[var(--sunny)] px-2 py-0.5 text-xs font-black text-[var(--text)]">
                 汇报
               </span>
               <span className="min-w-0 flex-1 whitespace-pre-wrap text-sm leading-relaxed">
@@ -2767,7 +2757,7 @@ export function App() {
                   style={{ backgroundColor: STATUS_DOT[member.status] }}
                 />
               </p>
-              <p className="text-sm" style={{ color: member.color }}>
+              <p className="text-sm text-[var(--dim)]">
                 {member.role} · {STATUS_LABEL[member.status]}
               </p>
             </div>
@@ -2802,7 +2792,7 @@ export function App() {
           <div className="mt-4 flex items-center gap-3">
             <button
               type="button"
-              className="rounded-full bg-[#3b82f6] px-5 py-2 text-sm font-bold text-white shadow-lg transition-transform active:scale-95"
+              className="rounded-full bg-[var(--primary-solid)] px-5 py-2 text-sm font-bold text-white shadow-lg transition-transform active:scale-95"
               onClick={() => setDrawer({ kind: "tasks" })}
             >
               去任务板提意见
@@ -2868,8 +2858,8 @@ export function App() {
     versionStatus==="mismatch"?"客户端/服务端构建不一致":"未能确认当前是否为最新版本";
 
   return (
-    <OneScreen maxWidth="none" className="bg-[#cabda6] text-[var(--text)]">
-      <SafeAreaTopScrim backgroundColor="#f2e5cc" />
+    <OneScreen maxWidth="none" className="bg-[var(--bg)] text-[var(--text)]">
+      <SafeAreaTopScrim backgroundColor={officeTheme.theme==="dark"?"#232725":"#f2e5cc"} />
       <OneScreen.Fill>
         {/* ---------- 办公室全景: enter the room, look around, walk ---------- */}
         {/* OneScreen ends above the Muse app's own bottom bar; the
@@ -2905,7 +2895,7 @@ export function App() {
               <p className="break-all text-white/80">服务端 {data.buildTag} · {data.buildId?.slice(0,8)??"未提供构建标识"}</p>
               {office.isError&&<p className="mt-1">版本检查失败，当前展示最近一次收到的数据。</p>}
               {newerBuild&&<button type="button" aria-label="办公室有新版本，点击刷新页面" disabled={refreshingVersion}
-                className="mt-2 rounded-lg bg-[#c2502e] px-3 py-2 text-xs font-bold text-white disabled:opacity-80"
+                className="mt-2 rounded-lg bg-[var(--danger-solid)] px-3 py-2 text-xs font-bold text-white disabled:opacity-80"
                 onClick={()=>{setRefreshingVersion(true);void refreshToNewVersion();}}>
                 {refreshingVersion?"正在刷新到新版本…":"刷新到新版本"}
               </button>}
@@ -2913,7 +2903,7 @@ export function App() {
           </div>
           {viewer?.you.owner===true&&<button type="button" aria-label="AI 自由发挥与活动日历" onClick={()=>setDrawer({kind:"autonomy"})} className="absolute left-3 top-16 z-10 rounded-full bg-[#1f2d38]/90 px-3 py-2 text-xs font-bold text-white shadow-lg">AI · 日历</button>}
           {SceneComp ? (
-            <SceneComp
+            <SceneComp themeMode={officeTheme.mode} onThemeMode={officeTheme.setMode}
               members={sceneMembers}
               doingTitles={doingTitles}
               taskBoardRows={taskBoardRows}
@@ -2968,11 +2958,11 @@ export function App() {
             /* 3D scene still loading (or its chunk failed): the office
                functions open from here right away — nobody waits on
                three.js to see the task board. */
-            <div className="flex h-full w-full flex-col items-center justify-center gap-4 bg-[#f2e5cc] px-6 text-center">
-              <p role="status" className="text-base font-black text-[#2b2620]">
+            <div className="flex h-full w-full flex-col items-center justify-center gap-4 bg-[var(--surface)] px-6 text-center">
+              <p role="status" className="text-base font-black text-[var(--text)]">
                 {sceneLoadFailed ? "3D 办公室没加载出来" : "正在布置办公室…"}
               </p>
-              <p className="-mt-2 text-sm text-[#7a6f5c]">
+              <p className="-mt-2 text-sm text-[var(--dim)]">
                 {sceneLoadFailed
                   ? "功能都在下面，点开照样用；也可以重试加载 3D。"
                   : "任务和公告已经好了，先点下面看，3D 随后就到。"}
@@ -2981,7 +2971,7 @@ export function App() {
                 {sceneLoadFailed && (
                   <button
                     type="button"
-                    className="rounded-full bg-[#c2502e] px-5 py-2.5 font-bold text-white shadow-lg transition-transform active:scale-95"
+                    className="rounded-full bg-[var(--danger-solid)] px-5 py-2.5 font-bold text-white shadow-lg transition-transform active:scale-95"
                     onClick={() => {
                       setSceneLoadFailed(false);
                       setSceneLoadEpoch((n) => n + 1);
@@ -3005,7 +2995,7 @@ export function App() {
                   <button
                     key={kind}
                     type="button"
-                    className="rounded-full bg-[#17453a] px-5 py-2.5 font-bold text-[#f3eee3] shadow-lg transition-transform active:scale-95"
+                    className="rounded-full bg-[var(--accent)] px-5 py-2.5 font-bold text-[var(--on-accent)] shadow-lg transition-transform active:scale-95"
                     onClick={() => {
                       setHudExpanded(false);
                       setDrawer({ kind });
@@ -3079,7 +3069,7 @@ export function App() {
           )}
 
           {!data.initialized && (
-            <div className="absolute inset-x-4 top-14 z-10 mx-auto max-w-md rounded-[24px] bg-[var(--sunny)]/95 px-5 py-4 text-[#1e2a33] shadow-2xl backdrop-blur-md">
+            <div className="absolute inset-x-4 top-14 z-10 mx-auto max-w-md rounded-[24px] bg-[var(--sunny)]/95 px-5 py-4 text-[var(--text)] shadow-2xl backdrop-blur-md">
               <h2 className="text-lg font-black">办公室还没开张</h2>
               <p className="mt-0.5 text-sm">
                 四位成员已经到齐：多啦A、Hana、Ziggy 和恒恒的 Muse。
@@ -3222,7 +3212,7 @@ export function App() {
                         setHudExpanded(false);
                         setDrawer({ kind: "team" });
                       } else {
-                        pickControlled(0, "安静");
+                        pickControlled(0);
                       }
                     }}
                   >
@@ -3271,7 +3261,7 @@ export function App() {
                             setHudExpanded(false);
                             setDrawer({ kind: "member", id: member.id });
                           } else {
-                            pickControlled(member.id, member.name);
+                            pickControlled(member.id);
                           }
                         }}
                       >
@@ -3389,7 +3379,7 @@ export function App() {
               </button>
               <button
                 type="button"
-                className="flex-1 rounded-full bg-[var(--coral)] px-4 py-2 font-semibold text-white shadow-lg disabled:opacity-50"
+                className="flex-1 rounded-full bg-[var(--danger-solid)] px-4 py-2 font-semibold text-white shadow-lg disabled:opacity-50"
                 disabled={doDelete.isPending}
                 onClick={() => doDelete.mutate()}
               >
@@ -3400,34 +3390,7 @@ export function App() {
         </div>
       )}
 
-      {/* WeChat-style toast: small dark block at screen centre, icon + short line */}
-      {notice && !confirmDelete && (
-        <div className="pointer-events-none fixed inset-0 z-[60] flex items-center justify-center px-6">
-          <div
-            key={noticeSeq}
-            role="status"
-            className={`${noticeLeaving ? "toast-out" : "toast-in"} flex min-w-[118px] max-w-[180px] flex-col items-center gap-2 rounded-[14px] bg-[rgba(17,17,17,0.72)] px-5 pb-4 pt-5 text-center text-white`}
-          >
-            {notice.kind === "success" ? (
-              <svg aria-hidden="true" viewBox="0 0 48 48" className="h-10 w-10" fill="none">
-                <path
-                  d="M10 25.5 20 35 38 14"
-                  stroke="currentColor"
-                  strokeWidth="4.5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-            ) : (
-              <svg aria-hidden="true" viewBox="0 0 48 48" className="h-10 w-10" fill="none">
-                <path d="M24 10v18" stroke="currentColor" strokeWidth="4.5" strokeLinecap="round" />
-                <circle cx="24" cy="37" r="2.8" fill="currentColor" />
-              </svg>
-            )}
-            <span className="whitespace-nowrap text-sm leading-tight">{notice.text}</span>
-          </div>
-        </div>
-      )}
+      {notices[0]&&<NoticeCard key={notices[0].id} notice={notices[0]} hidden={!!confirmDelete} onDismiss={closeNotice}/>}
     </OneScreen>
   );
 }

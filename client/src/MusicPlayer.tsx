@@ -824,7 +824,7 @@ export function MusicDrawer({ player }: { player: MusicPlayerState }) {
       </div>
 
       {player.error && (
-        <p role="alert" className="pop-in mt-3 inline-block rounded-full bg-[var(--coral)] px-3 py-1 text-xs font-semibold text-white shadow-lg">
+        <p role="alert" className="pop-in mt-3 inline-block rounded-full bg-[var(--danger-solid)] px-3 py-1 text-xs font-semibold text-white shadow-lg">
           {player.error}
         </p>
       )}
@@ -862,8 +862,7 @@ export function MusicDrawer({ player }: { player: MusicPlayerState }) {
                   <span className="block truncate text-xs text-[var(--dim)]">{item.mood}</span>
                 </span>
                 <span
-                  className="shrink-0 rounded-full px-2 py-0.5 text-xs font-semibold text-white"
-                  style={{ backgroundColor: item.color }}
+                  className="shrink-0 rounded-full border border-[var(--control-border)] bg-[var(--surface)] px-2 py-0.5 text-xs font-semibold text-[var(--text)]"
                 >
                   {item.tag}
                 </span>

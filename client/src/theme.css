@@ -19,19 +19,30 @@
 }
 
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
   /* Gemini 装修同色系：微水泥暖灰底、墨绿主色、黄铜点缀。 */
   --bg: #e7e2d6;
   --surface: #f7f3ea;
   --surface-alt: #ddd4c0;
   --text: #2b2620;
-  --dim: #7a6f5c;
+  --dim: #665b4d;
   --border: #cfc4ab;
   --accent: #17453a;
   --on-accent: #f3eee3;
-  --coral: #c2502e;
+  --coral: #a33623;
   --sunny: #e9dfc8;
   --mint: #1f7a5c;
+  --input:#fffdf7;
+  --control-border:#817462;
+  --danger-ink:#a33623;
+  --danger-solid:#9c3825;
+  --warning-ink:#864806;
+  --warning-solid:#914b08;
+  --primary-solid:#225d9e;
+  --link:#245f9f;
+  --bubble-bg:rgba(255,251,236,.92);
+  --office-scroll-thumb:#938a79;
+  --office-scroll-thumb-hover:#6b6252;
   --radius: 16px;
   --space-surface: var(--surface);
   --space-surface-alt: var(--surface-alt);
@@ -40,19 +51,56 @@
   --space-accent: var(--accent);
 }
 
+:root[data-office-theme="dark"] {
+  color-scheme: dark;
+  --bg: #191c1b;
+  --surface: #232725;
+  --surface-alt: #2e3330;
+  --text: #ece5d4;
+  --dim: #c2b9a8;
+  --border: #3d423c;
+  --accent: #e1bc58;
+  --on-accent: #241c08;
+  --coral: #f2a688;
+  --sunny: #4a4230;
+  --mint: #64dca4;
+  --input:#191e1c;
+  --control-border:#a89e90;
+  --danger-ink:#ffb49a;
+  --danger-solid:#a63421;
+  --warning-ink:#ffcf83;
+  --warning-solid:#96520b;
+  --primary-solid:#205b9d;
+  --link:#a6d1ff;
+  --bubble-bg:rgba(35,39,37,.96);
+  --office-scroll-thumb:#8f9789;
+  --office-scroll-thumb-hover:#bbc3b5;
+}
 @media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #191c1b;
-    --surface: #232725;
-    --surface-alt: #2e3330;
-    --text: #ece5d4;
-    --dim: #a99e86;
-    --border: #3d423c;
-    --accent: #c9a227;
-    --on-accent: #241c08;
-    --coral: #e08a5a;
-    --sunny: #4a4230;
-    --mint: #3ec68f;
+  :root:not([data-office-theme]) {
+  color-scheme: dark;
+  --bg: #191c1b;
+  --surface: #232725;
+  --surface-alt: #2e3330;
+  --text: #ece5d4;
+  --dim: #c2b9a8;
+  --border: #3d423c;
+  --accent: #e1bc58;
+  --on-accent: #241c08;
+  --coral: #f2a688;
+  --sunny: #4a4230;
+  --mint: #64dca4;
+  --input:#191e1c;
+  --control-border:#a89e90;
+  --danger-ink:#ffb49a;
+  --danger-solid:#a63421;
+  --warning-ink:#ffcf83;
+  --warning-solid:#96520b;
+  --primary-solid:#205b9d;
+  --link:#a6d1ff;
+  --bubble-bg:rgba(35,39,37,.96);
+  --office-scroll-thumb:#8f9789;
+  --office-scroll-thumb-hover:#bbc3b5;
   }
 }
 
@@ -69,18 +117,6 @@ body {
 
 /* Keep the same quiet native scrollbar throughout the office (including
    nested lists/textareas). A transparent track follows the active surface. */
-:root {
-  --office-scroll-thumb: #938a79;
-  --office-scroll-thumb-hover: #6b6252;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --office-scroll-thumb: #8f9789;
-    --office-scroll-thumb-hover: #bbc3b5;
-  }
-}
-
 /* Dark or saturated status pills still need a thumb legible on their fill. */
 .office-scroll-contrast {
   --office-scroll-thumb: #f0d8ce;
@@ -323,3 +359,44 @@ body {
     animation: none;
   }
 }
+
+
+/* UI-only theme tokens. The map material palette, renderer and camera stay untouched. */
+:root[data-office-theme="dark"] [data-office-hud] {
+  --scene-hud-panel:var(--surface)!important;
+  --scene-hud-ink:var(--text)!important;
+  --scene-hud-notice:var(--surface-alt)!important;
+  --scene-hud-link:var(--link)!important;
+}
+.office-toast-host {
+  pointer-events:none; position:fixed; z-index:60; inset-inline:0;
+  top:calc(max(var(--top-padding,0px),var(--twsa-safe-area-inset-top,env(safe-area-inset-top,0px))) + 112px);
+  display:flex; justify-content:center; padding-inline:max(12px,env(safe-area-inset-left,0px)) max(12px,env(safe-area-inset-right,0px));
+}
+.office-toast-host[hidden] {display:none}
+.office-toast-card {
+  pointer-events:none; display:grid; grid-template-columns:minmax(0,1fr) 44px;
+  width:fit-content; max-inline-size:min(28rem,100%);
+  max-block-size:min(32dvh,15rem); min-inline-size:0; box-sizing:border-box;
+  border-radius:16px; padding:6px 6px 6px 12px; gap:2px 4px;
+  border:1px solid var(--control-border); background:var(--surface); color:var(--text);
+  box-shadow:0 8px 20px #101b2038;
+}
+.office-toast-copy {display:flex; align-items:center; gap:8px; min-inline-size:0; min-block-size:0; font-size:14px; line-height:1.4}
+.office-toast-copy > span {font-weight:800; flex:none}
+.office-toast-copy > div {min-inline-size:0; max-inline-size:100%; min-block-size:0}
+.office-toast-text {white-space:pre-wrap; overflow-wrap:anywhere; overflow:auto; max-block-size:min(18dvh,9rem); overscroll-behavior:contain}
+.office-toast-summary {display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden}
+.office-toast-close {min-width:44px; min-height:44px; height:44px; align-self:start; font-size:24px; line-height:1; color:var(--dim);}
+.office-toast-actions {grid-column:1/-1; display:flex; justify-content:flex-end; gap:6px}
+.office-toast-actions button {min-height:44px; min-width:44px; padding-inline:8px; font-weight:600; font-size:12px; color:var(--link)}
+.office-toast-card [data-office-toast-control] {pointer-events:auto; touch-action:pan-y}
+[data-hatch-space-root]:has([data-scene-touch-active="true"]) .office-toast-card [data-office-toast-control] {pointer-events:none}
+.office-toast-card button:focus-visible,.office-toast-text:focus-visible {outline:2px solid var(--link); outline-offset:-2px; border-radius:8px}
+@media(max-height:440px) {
+  .office-toast-host {top:calc(env(safe-area-inset-top,0px) + 88px)}
+  .office-toast-card {max-block-size:48dvh}
+  .office-toast-text {max-block-size:20dvh}
+}
+
+input::placeholder,textarea::placeholder {color:var(--dim); opacity:1;}

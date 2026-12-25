@@ -87,30 +87,30 @@ export function AutonomyPanel({autonomy,members}:{autonomy:AutonomyState;members
   const sources:Record<string,string>={timer:"定时自由发挥",task:"任务",recorded:"历史发言"};
   const mapNames:Record<string,string>={"y2-office":"Y2 事务所","qingyu-island":"晴屿度假岛","lumen-station":"星环观测站"};
   return <div className="space-y-4" data-autonomy-panel>
-    <section className="space-y-3 rounded-2xl bg-white/70 p-4">
+    <section className="space-y-3 rounded-2xl bg-[var(--surface-alt)] p-4">
       <p className="text-sm font-semibold">AI 自由发挥</p>
       <p className="text-xs leading-relaxed opacity-80">主人打开并进入游戏、页面可见时定时执行。关闭网页不补跑；正在开会或处理任务时跳过。由 Muse 真实推理生成岗位角色的行动意图，非各成员账号的直接回话；无权限会记录失败，不能假装执行。</p>
       <p className="text-xs leading-relaxed opacity-80">开启后，Muse 推理会读取当前任务、近期成员发言和已确认的活动原话作为背景，不会把信息发给其他成员账号或外部系统。活动记录持久保存。</p>
-      {!autonomy.available&&<p role="alert" className="text-sm text-red-700">当前浏览器无法建立安全的活动会话，AI 自由发挥不可用。</p>}
-      {autonomy.state.isError&&<p role="alert" className="break-all text-sm text-red-700">读取设置失败：{String(autonomy.state.error)}</p>}
+      {!autonomy.available&&<p role="alert" className="text-sm text-[var(--danger-ink)]">当前浏览器无法建立安全的活动会话，AI 自由发挥不可用。</p>}
+      {autonomy.state.isError&&<p role="alert" className="break-all text-sm text-[var(--danger-ink)]">读取设置失败：{String(autonomy.state.error)}</p>}
       <label className="flex items-center gap-3 text-sm font-bold"><input type="checkbox" checked={enabled} disabled={!server||saving} onChange={e=>setEnabled(e.target.checked)}/>开启 AI 自由发挥</label>
-      <label className="flex flex-wrap items-center gap-2 text-sm">每 <input aria-label="触发间隔（分钟）" type="number" {...FIELDS.setAutonomySettings.intervalMinutes} className="w-24 rounded-lg border border-black/20 bg-white px-3 py-2" value={minutes||""} onChange={e=>setMinutes(Number(e.target.value))} disabled={saving||!server}/> 分钟一次</label>
+      <label className="flex flex-wrap items-center gap-2 text-sm">每 <input aria-label="触发间隔（分钟）" type="number" {...FIELDS.setAutonomySettings.intervalMinutes} className="w-24 rounded-lg border border-[var(--control-border)] bg-[var(--input)] px-3 py-2" value={minutes||""} onChange={e=>setMinutes(Number(e.target.value))} disabled={saving||!server}/> 分钟一次</label>
       <div className="flex flex-wrap items-center gap-2"><button type="button" className="rounded-full bg-[#1f2d38] px-4 py-2 text-sm font-bold text-white disabled:opacity-50" disabled={!server||saving||!Number.isInteger(minutes)||minutes<1||minutes>120||(minutes===server.intervalMinutes&&enabled===server.enabled)} onClick={async()=>{
         setSaving(true);setError("");try{await api.setAutonomySettings({enabled,intervalMinutes:minutes});await autonomy.state.refetch();void calendar.refetch();}catch(e){setError(String(e));}finally{setSaving(false);}
       }}>{saving?"正在保存…":"保存设置"}</button>
       <span role="status" className="text-xs opacity-80">{!server?"正在读取设置":server.enabled?(server.busy?"已有一位成员活动中":("已开启 · 下次 "+new Date(server.nextAt).toLocaleTimeString())):"当前关闭"}</span></div>
-      {error&&<p role="alert" className="break-all text-sm text-red-700">{error}</p>}
+      {error&&<p role="alert" className="break-all text-sm text-[var(--danger-ink)]">{error}</p>}
     </section>
     <section className="space-y-3">
       <h3 className="font-black">活动日历</h3>
       <div className="grid grid-cols-2 gap-2 text-sm">
-        <label className="min-w-0">日期<input aria-label="活动日期" type="date" className="mt-1 block w-full min-w-0 rounded-lg border border-black/20 bg-white p-2" value={day} onChange={e=>setDay(e.target.value)}/></label>
-        <label className="min-w-0">成员<select aria-label="活动成员" className="mt-1 block w-full min-w-0 rounded-lg border border-black/20 bg-white p-2" value={member} onChange={e=>setMember(e.target.value)}><option value="">全部成员</option><option value="0">安静</option>{members.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}</select></label>
+        <label className="min-w-0">日期<input aria-label="活动日期" type="date" className="mt-1 block w-full min-w-0 rounded-lg border border-[var(--control-border)] bg-[var(--input)] p-2" value={day} onChange={e=>setDay(e.target.value)}/></label>
+        <label className="min-w-0">成员<select aria-label="活动成员" className="mt-1 block w-full min-w-0 rounded-lg border border-[var(--control-border)] bg-[var(--input)] p-2" value={member} onChange={e=>setMember(e.target.value)}><option value="">全部成员</option><option value="0">安静</option>{members.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}</select></label>
       </div>
-      {calendar.isError?<p role="alert" className="break-all text-sm text-red-700">日历读取失败：{String(calendar.error)}</p>:calendar.isPending?<p className="text-sm">加载中…</p>:calendar.data?.activities.length===0?<p className="rounded-xl bg-white/50 p-3 text-sm">这一天没有活动记录。</p>:null}
+      {calendar.isError?<p role="alert" className="break-all text-sm text-[var(--danger-ink)]">日历读取失败：{String(calendar.error)}</p>:calendar.isPending?<p className="text-sm">加载中…</p>:calendar.data?.activities.length===0?<p className="rounded-xl bg-[var(--surface-alt)] p-3 text-sm">这一天没有活动记录。</p>:null}
       {calendar.data?.limited&&<p className="text-xs opacity-80">仅显示最新 100 条，请按成员缩小范围。</p>}
-      {calendar.data?.activities.map(row=><article key={row.id} className="min-w-0 break-words rounded-xl bg-white/70 p-3 text-sm" data-autonomy-activity={row.status}>
-        <div className="flex flex-wrap items-center justify-between gap-2"><strong>{row.memberName}</strong><span className="rounded-full bg-black/5 px-2 py-1 text-xs">{states[row.status]}</span></div>
+      {calendar.data?.activities.map(row=><article key={row.id} className="min-w-0 break-words rounded-xl bg-[var(--surface-alt)] p-3 text-sm" data-autonomy-activity={row.status}>
+        <div className="flex flex-wrap items-center justify-between gap-2"><strong>{row.memberName}</strong><span className="rounded-full bg-[var(--surface)] px-2 py-1 text-xs">{states[row.status]}</span></div>
         <p className="mt-1 text-xs opacity-80">{new Date(row.at).toLocaleString()} · {sources[row.source]} · {row.role||"—"}</p>
         <p className="mt-2 font-semibold">{row.action}</p>
         <p className="text-xs opacity-80">{[mapNames[row.mapId]||row.mapId,row.target].filter(Boolean).join(" · ")||"地点未记录"}</p>

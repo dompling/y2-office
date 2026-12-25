@@ -69,11 +69,15 @@ import { nextWalkSurface, stairBlockedOnFloor, stairEnvelope, stairHeight, stair
 import { furthestDirectionalGround,projectedGroundIntent,stairClickTarget } from "./engine/directionalNavigation";
 import { mountSceneObject, type MountedSceneObject } from "./plugins/sceneObjectsRuntime";
 
+import type {ThemeMode} from "./ui/officeTheme";
 const FIELDS = actionFields<typeof Actions>();
-type HudIconName="gear"|"info"|"help"|"eye"|"third"|"god"|"map"|"quality"|"all"|"floor1"|"floor2"|"office"|"island"|"rocket"|"auto"|"balanced"|"hd"|"close"|"focus"|"lock"|"unlock";
+type HudIconName="gear"|"info"|"help"|"eye"|"third"|"god"|"map"|"quality"|"all"|"floor1"|"floor2"|"office"|"island"|"rocket"|"auto"|"balanced"|"hd"|"close"|"focus"|"lock"|"unlock"|"sun"|"moon"|"system";
 function SceneHudIcon({name}:{name:HudIconName}){
   let shape;
   switch(name){
+    case "sun":shape=<><circle cx="12" cy="12" r="4"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M19 5l-2 2M7 17l-2 2"/></>;break;
+    case "moon":shape=<path d="M21 14a9 9 0 1 1-11-11c-2 7 4 13 11 11z"/>;break;
+    case "system":shape=<><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></>;break;
     case "gear":shape=<><path d="M10 3h4l.7 2.6 2 .9 2.4-1.2 2 3.4-1.8 2v2.5l1.8 2-2 3.4-2.4-1.2-2 .9L14 21h-4l-.7-2.7-2-.9-2.4 1.2-2-3.4 1.8-2v-2.5l-1.8-2 2-3.4 2.4 1.2 2-.9z"/><circle cx="12" cy="12" r="3.2"/></>;break;
     case "info":shape=<><circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10h.01" strokeWidth="2.5"/></>;break;
     case "help":shape=<><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 4.4 2.65c-1 .55-1.4 1-1.4 2.35m0 3h.01" strokeWidth="2"/></>;break;
@@ -138,6 +142,8 @@ export interface EncounterHistoryItem {
 }
 
 interface Props {
+  themeMode?:ThemeMode;
+  onThemeMode?:(mode:ThemeMode)=>void;
   members: SceneMember[];
   doingTitles: Record<number, string>;
   taskBoardRows?: readonly TaskBoardRow[];
@@ -2970,7 +2976,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const run=loungerRun;
         if(!run?.state)return false;
         if(after||replace)run.afterExit=after;
-        if(!run.state.exitRequested){run.state=requestLoungerExit(run.state);notifyNavigation("正在安全下椅，完成后再移动");}
+        if(!run.state.exitRequested){run.state=requestLoungerExit(run.state);}
         publishLounger();return true;
       }
       function beginLoungerAtAnchor(a:Actor,station:MapStation){
@@ -2994,7 +3000,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         control.persistent=true;control.destination=null;
         previousMotion.delete(a.person.id);
         canvas.dataset.navigationState="interacting";
-        publishLounger();notifyNavigation("上椅后可点击安全下椅");savePositions();return true;
+        publishLounger();savePositions();return true;
       }
       function clearLoungerMixer(run:LoungerRuntime){
         const a=run.actor;
@@ -3029,7 +3035,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         loungerRun=null;
         clearManualDestination();control.moving=false;control.running=false;
         canvas.dataset.navigationState="arrived";
-        publishLounger(run);savePositions();notifyNavigation("已安全下椅");
+        publishLounger(run);savePositions();
         const after=run.afterExit;
         if(after&&propsRef.current.worldActive&&propsRef.current.canControlBoss===true&&propsRef.current.autonomyOwner===true)after();
         else if(control.active&&control.actorId!==controlledIdRef.current)releaseControl();
@@ -3808,7 +3814,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       const noteFollowBlocked=(blocked:boolean)=>{
         if(followObstructed===blocked)return;
         followObstructed=blocked;canvas.dataset.cameraFollowObstructed=String(blocked);
-        if(blocked&&propsRef.current.worldActive)notifyNavigation("锁定视角遇到遮挡，将在安全位置继续跟随");
+
       };
       function cameraChanged(reason:string){
         cameraDirty=true;cameraRevision++;
@@ -4040,7 +4046,6 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           uiRef.current.setZoneName(zone.name);
         savePositions();
       }
-      let lastZoomHint=-Infinity;
       function zoomBy(factor:number){
         if(flagsRef.current.paused||!worldPlayable||!Number.isFinite(factor)||!(factor>0)||factor===1)return;
         if(following()){
@@ -4052,9 +4057,6 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           requestCamera({...manualPose,distance:desired,zoomDistance:desired},"zoom",true);
           followCache=null;
         }else requestCamera(zoomManualCamera(manualPose,factor,cameraMode,cameraBounds),"zoom",true);
-        if(cameraMode!=="god"&&factor<1&&manualPose.zoomDistance-manualPose.distance>.3&&performance.now()-lastZoomHint>2500){
-          lastZoomHint=performance.now();notifyNavigation("当前视距受场景遮挡；齿轮中的全屋俯瞰可查看整层或整张地图");
-        }
       }
       const ray = new THREE.Raycaster();
       ray.layers.enable(STATIC_PICK_LAYER);
@@ -4345,7 +4347,10 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       let mixedSpeechTouch=false,blockedSpeechClicks=new WeakSet<Element>();
       const speechTarget=(target:EventTarget|null)=>{
         const el=target instanceof Element?target.closest("[data-scene-speech]"):null;
-        return el&&wrap.contains(el)?el:null;
+        if(el&&wrap.contains(el))return el;
+        const control=target instanceof Element?target.closest("[data-office-toast-control]"):null;
+        const officeRoot=wrap.closest("[data-hatch-space-root]");
+        return control&&officeRoot?.contains(control)?control:null;
       };
       function onAnySceneTouchDown(e:PointerEvent){
         if(!propsRef.current.worldActive||!worldPlayable)return;
@@ -4697,7 +4702,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           }else if(travelled>.001)control.blockedFor=0;
           if(!control.path.length&&control.destination){
             if(Math.hypot(pos.x-dest.x,pos.z-dest.z)<=(dest.lounger?1e-5:.08)&&Math.abs(pos.y-stationY(dest))<(dest.lounger?1e-5:.25)){
-              const label=control.targetLabel;const interaction=dest.id!=="ground";
+              const interaction=dest.id!=="ground";
               if(interaction&&stationBlocked(a,dest)){
                 clearManualDestination();canvas.dataset.navigationState="blocked";notifyNavigation("这个位置已被占用");
               }else if(dest.lounger){
@@ -4707,13 +4712,11 @@ function OfficeSceneRuntime(props: RuntimeProps) {
               }else{
                 clearManualDestination();control.moving=false;control.pose=interaction;
                 const pickup=dest.coffeePickup===true&&dest.action==="stand"&&propsRef.current.worldActive&&worldPlayable;
-                let pickupNotice="";
                 if(pickup){
                   const now=Date.now(),prior=coffeeExpiry(a.coffeeUntil,now)||readCoffee(coffeeStorage(),a.person.id,now);
                   a.coffeeUntil=pickupCoffee(prior,now,true);
                   writeCoffee(coffeeStorage(),a.person.id,a.coffeeUntil);
                   if(!prior)a.sipUntil=performance.now()+COFFEE_SIP_MS;
-                  pickupNotice=prior?"已有咖啡，仍剩约"+Math.ceil((prior-now)/1000)+"秒":"已领取咖啡（5分钟）";
                   a.dest=null;a.action="stand";a.heading=dest.yaw;control.pose=false;
                 }else if(interaction){a.dest=dest;a.action=supportedStationAction(mapPlugin.id,dest.action,dest);a.heading=dest.yaw;control.destination=dest;
                   a.sipUntil=dest.action==="sip"&&coffeeExpiry(a.coffeeUntil,Date.now())?performance.now()+COFFEE_SIP_MS:0;
@@ -4721,7 +4724,6 @@ function OfficeSceneRuntime(props: RuntimeProps) {
                 else {a.dest=null;a.action="stand";}
                 canvas.dataset.navigationState=interaction&&!pickup?"interacting":"arrived";
                 canvas.dataset.navigationArrived=JSON.stringify({x:pos.x,y:pos.y,z:pos.z,id:dest.id});
-                notifyNavigation(pickup?pickupNotice:interaction?(label||"已开始互动"):"已到达");
               }
             }else{clearManualDestination();canvas.dataset.navigationState="blocked";notifyNavigation("终点不可达，请换个位置");}
           }
@@ -5211,10 +5213,10 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       {!sceneReady && !webglError && (
         <div
           role="status"
-          className="pointer-events-none absolute inset-0 z-[5] grid place-content-center bg-[#dfe8dd] p-6 text-center"
+          className="pointer-events-none absolute inset-0 z-[5] grid place-content-center bg-[var(--surface)] p-6 text-center"
         >
-          <p className="text-base font-black text-[#213c34]">正在打开{map.name}的门……</p>
-          <p className="mt-1 text-sm text-[#5c6b60]">全员都在里面，马上就好。</p>
+          <p className="text-base font-black text-[var(--text)]">正在打开{map.name}的门……</p>
+          <p className="mt-1 text-sm text-[var(--dim)]">全员都在里面，马上就好。</p>
         </div>
       )}
 
@@ -5235,7 +5237,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             onClick={() =>
               react ? openPersonDetail(personId) : props.onSpeechClick?.(personId, speech)
             }
-            className="group-data-[scene-touch-active=true]/scene:pointer-events-none! absolute left-0 top-0 z-[6] max-w-[148px] rounded-xl rounded-bl-[4px] border bg-[rgba(255,251,236,0.46)] px-2 py-1 text-left text-[11px] font-medium leading-[1.35] text-[#1d352a] shadow-sm backdrop-blur-[3px] will-change-transform"
+            className="group-data-[scene-touch-active=true]/scene:pointer-events-none! absolute left-0 top-0 z-[6] max-w-[148px] rounded-xl rounded-bl-[4px] border bg-[var(--bubble-bg)] px-2 py-1 text-left text-[11px] font-medium leading-[1.35] text-[var(--text)] shadow-sm backdrop-blur-[3px] will-change-transform"
             style={{
               opacity: 0,
               display: "none",
@@ -5251,7 +5253,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       {/* All scene controls live under one gear. Important errors remain
           visible even with settings closed. No visible button captions. */}
       <div className="pointer-events-none absolute inset-x-3 z-10 flex max-h-[78dvh] flex-col items-end gap-1.5"
-        style={hudStyle}
+        style={hudStyle} data-office-hud=""
         onPointerDown={e=>e.stopPropagation()}
         onKeyDown={e=>{if(e.key==="Escape"&&settingsOpen){e.preventDefault();e.stopPropagation();if(hudPanel||mapMenuOpen||qualityMenuOpen)closeHud(true);else closeSettings();}}}>
         <div className="pointer-events-auto flex items-end flex-col gap-1.5 max-w-full" data-testid="scene-hud-toolbar">
@@ -5277,6 +5279,9 @@ function OfficeSceneRuntime(props: RuntimeProps) {
               <SceneHudButton ref={mapButton} icon="map" label="切换地图插件" active={mapMenuOpen} aria-expanded={mapMenuOpen} aria-controls={hudId+"-maps"} onClick={()=>{setHudPanel(null);setQualityMenuOpen(false);setMapMenuOpen(open=>!open);}}/>
               <SceneHudButton ref={qualityButton} icon={props.qualityMode==="hd"?"hd":props.qualityMode==="balanced"?"balanced":"quality"} label="切换画质档位" active={qualityMenuOpen} aria-expanded={qualityMenuOpen} aria-controls={hudId+"-quality"} onClick={()=>{setHudPanel(null);setMapMenuOpen(false);setQualityMenuOpen(open=>!open);}}/>
             </div>
+            {props.onThemeMode&&<div className="flex flex-wrap justify-end gap-1.5 border-t border-white/10 pt-1.5" role="group" aria-label="界面主题">
+              {(["system","light","dark"] as const).map(mode=><SceneHudButton key={mode} icon={mode==="system"?"system":mode==="light"?"sun":"moon"} label={mode==="system"?"主题 跟随系统":mode==="light"?"主题 浅色":"主题 深色"} active={(props.themeMode??"system")===mode} aria-pressed={(props.themeMode??"system")===mode} onClick={()=>props.onThemeMode?.(mode)}/>)}
+            </div>}
             <div className="flex flex-wrap justify-end gap-1.5 border-t border-white/10 pt-1.5" role="group" aria-label="视角切换">
               <SceneHudButton icon="eye" label="低机位自由镜头" active={viewMode==="fps"} aria-pressed={viewMode==="fps"} disabled={!canControlBoss} onClick={()=>{closeHud();switchMode("fps");}}/>
               <SceneHudButton icon="third" label="自由镜头（手动控制）" active={viewMode==="boss"} aria-pressed={viewMode==="boss"} disabled={!canControlBoss} onClick={()=>{closeHud();switchMode("boss");}}/>
@@ -5288,22 +5293,22 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             </div>}
           </div>}
         </div>
-        {settingsOpen&&hudPanel==="info"&&<section id={hudId+"-info"} role="region" aria-label="地图信息" className="pointer-events-auto max-h-[min(35dvh,320px)] w-72 max-w-full office-scroll-shell rounded-2xl bg-[#fffaf0]/97 shadow-2xl ring-1 ring-black/10">
+        {settingsOpen&&hudPanel==="info"&&<section id={hudId+"-info"} role="region" aria-label="地图信息" className="pointer-events-auto max-h-[min(35dvh,320px)] w-72 max-w-full office-scroll-shell rounded-2xl bg-[var(--surface)] shadow-2xl ring-1 ring-black/10">
           <div className="office-scroll-body" tabIndex={0}>
-          <div className="flex items-start justify-between gap-2"><div><h3 className="text-sm font-black text-[color:var(--scene-hud-ink)]">{map.name}</h3><p className="text-xs text-[#7a6f5c]">{map.subtitle}</p></div>
+          <div className="flex items-start justify-between gap-2"><div><h3 className="text-sm font-black text-[color:var(--scene-hud-ink)]">{map.name}</h3><p className="text-xs text-[var(--dim)]">{map.subtitle}</p></div>
             <SceneHudButton icon="close" label="收起地图信息" onClick={()=>closeHud(true)}/></div>
-          {getMapFallbackReason()&&<p className="mt-2 text-xs font-medium text-[#a8432a]">地图不兼容，已返回默认地图</p>}
+          {getMapFallbackReason()&&<p className="mt-2 text-xs font-medium text-[var(--danger-ink)]">地图不兼容，已返回默认地图</p>}
           {zoneName&&<p className="mt-2 text-xs text-[color:var(--scene-hud-ink)]">当前区域：{zoneName}</p>}
-          <p className="mt-2 text-xs leading-relaxed text-[#5c5546]">{map.description}</p>
-          <div className="mt-1.5 flex flex-wrap gap-x-2 gap-y-0.5">{map.credits.map(credit=>credit.url?<a key={credit.label} href={credit.url} target="_blank" rel="noopener noreferrer" className="text-[11px] text-[color:var(--scene-hud-link)] underline">{credit.label}</a>:<span key={credit.label} className="text-[11px] text-[#7a6f5c]">{credit.label}</span>)}</div>
+          <p className="mt-2 text-xs leading-relaxed text-[var(--dim)]">{map.description}</p>
+          <div className="mt-1.5 flex flex-wrap gap-x-2 gap-y-0.5">{map.credits.map(credit=>credit.url?<a key={credit.label} href={credit.url} target="_blank" rel="noopener noreferrer" className="text-[11px] text-[color:var(--scene-hud-link)] underline">{credit.label}</a>:<span key={credit.label} className="text-[11px] text-[var(--dim)]">{credit.label}</span>)}</div>
           </div>
         </section>}
-        {settingsOpen&&hudPanel==="help"&&<section id={hudId+"-help"} role="region" aria-label="操作与状态" className="pointer-events-auto max-h-[min(35dvh,320px)] w-72 max-w-full office-scroll-shell rounded-2xl bg-[#fffaf0]/97 shadow-2xl ring-1 ring-black/10">
+        {settingsOpen&&hudPanel==="help"&&<section id={hudId+"-help"} role="region" aria-label="操作与状态" className="pointer-events-auto max-h-[min(35dvh,320px)] w-72 max-w-full office-scroll-shell rounded-2xl bg-[var(--surface)] shadow-2xl ring-1 ring-black/10">
           <div className="office-scroll-body" tabIndex={0}>
           <div className="flex items-center justify-between gap-2"><h3 className="text-sm font-black text-[color:var(--scene-hud-ink)]">操作与状态</h3><SceneHudButton icon="close" label="收起操作与状态" onClick={()=>closeHud(true)}/></div>
           <p role="status" className="mt-2 rounded-lg bg-[var(--scene-hud-notice)] p-2 text-xs font-bold text-[color:var(--scene-hud-ink)]">{!canControlBoss?"观察模式":controlledAuto?`${controlledPerson?.name??"安静"}自由活动巡逻中`:`你正在控制${controlledPerson?.name??"安静"} · 点击地面或摇杆移动`}</p>
           {canControlBoss&&!controlledAuto&&<SceneHudButton icon="auto" label="恢复自由巡逻" onClick={()=>sceneApiRef.current?.resumePatrol()}/>}
-          <ul className="mt-2 space-y-1.5 text-xs leading-relaxed text-[#5c5546]">
+          <ul className="mt-2 space-y-1.5 text-xs leading-relaxed text-[var(--dim)]">
             <li><b>人物：</b>短点地面寻路，摇杆或 WASD 移动，空格跳跃。{props.cameraLocked&&viewMode!=="god"?"锁定只跟随人物位置，不自动转向或重设缩放。":"当前镜头不随人物移动。"} </li>
             <li><b>锁定图标：</b>{viewMode==="god"?"全屋俯瞰暂不跟随；回到人物视角恢复偏好。":props.cameraLocked?"锁定中，拖动旋转、滚轮或捏合缩放；遇障碍只调整实际安全距离。":"已解锁，左键或单指平移、右键或双指旋转，滚轮或捏合缩放。"} 准星一次重置默认视角；不会强制回正。</li>
             <li><b>全屋：</b>点区域圆环一次跳转，楼层图标只切换可见层，再点全屋才重新取景。</li>
@@ -5312,23 +5317,23 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           </ul>
           </div>
         </section>}
-        {settingsOpen&&qualityMenuOpen&&<section id={hudId+"-quality"} role="region" aria-label="画质设置" className="pointer-events-auto max-h-[min(34dvh,260px)] office-scroll-shell w-64 max-w-full rounded-2xl bg-[#fffaf0]/97 shadow-2xl ring-1 ring-black/10">
+        {settingsOpen&&qualityMenuOpen&&<section id={hudId+"-quality"} role="region" aria-label="画质设置" className="pointer-events-auto max-h-[min(34dvh,260px)] office-scroll-shell w-64 max-w-full rounded-2xl bg-[var(--surface)] shadow-2xl ring-1 ring-black/10">
           <div className="office-scroll-body" tabIndex={0}>
-          <p className="text-xs font-black text-[color:var(--scene-hud-ink)]">渲染画质 · {QUALITY_LABEL[props.qualityMode]}</p><p className="text-[11px] text-[#7a6f5c]">{qualityInfo||"等待首帧"}</p>
+          <p className="text-xs font-black text-[color:var(--scene-hud-ink)]">渲染画质 · {QUALITY_LABEL[props.qualityMode]}</p><p className="text-[11px] text-[var(--dim)]">{qualityInfo||"等待首帧"}</p>
           <div className="mt-2 flex gap-2 justify-center">{(["auto","balanced","hd"] as const).map(mode=><SceneHudButton key={mode} icon={mode} label={"画质 "+QUALITY_LABEL[mode]} active={props.qualityMode===mode} aria-pressed={props.qualityMode===mode} onClick={()=>{props.onQualityMode(mode);closeHud(true);}}/>)}</div>
-          <p className="mt-2 text-[11px] leading-relaxed text-[#7a6f5c]">从左到右：自动 / 精细 / 高清。受设备与像素预算限制；严重卡顿会保护性切回自动。</p>
+          <p className="mt-2 text-[11px] leading-relaxed text-[var(--dim)]">从左到右：自动 / 精细 / 高清。受设备与像素预算限制；严重卡顿会保护性切回自动。</p>
           </div>
         </section>}
-        {settingsOpen&&mapMenuOpen&&<section id={hudId+"-maps"} role="region" aria-label="地图插件" className="pointer-events-auto max-h-[min(34dvh,300px)] office-scroll-shell w-64 max-w-full rounded-2xl bg-[#fffaf0]/97 shadow-2xl ring-1 ring-black/10">
+        {settingsOpen&&mapMenuOpen&&<section id={hudId+"-maps"} role="region" aria-label="地图插件" className="pointer-events-auto max-h-[min(34dvh,300px)] office-scroll-shell w-64 max-w-full rounded-2xl bg-[var(--surface)] shadow-2xl ring-1 ring-black/10">
           <div className="office-scroll-body" tabIndex={0}>
           <p className="text-xs font-black text-[color:var(--scene-hud-ink)]">{map.name} · 当前地图</p>
           <div className="mt-2 flex flex-wrap gap-2 justify-center">{MAP_PLUGINS.map(plugin=><SceneHudButton key={plugin.id} icon={plugin.id==="y2-office"?"office":plugin.id==="qingyu-island"?"island":plugin.id==="lumen-station"?"rocket":"map"} label={`切换到地图${plugin.name}`} active={plugin.id===mapId} aria-pressed={plugin.id===mapId} onClick={()=>{closeSettings();switchMap(plugin.id);}}/>)}</div>
-          <p className="mt-2 text-[11px] leading-relaxed text-[#7a6f5c]">{MAP_PLUGINS.map(plugin=>plugin.name).join(" / ")}</p>
+          <p className="mt-2 text-[11px] leading-relaxed text-[var(--dim)]">{MAP_PLUGINS.map(plugin=>plugin.name).join(" / ")}</p>
           </div>
         </section>}
-        {getMapFallbackReason()&&!mapSwitchNotice&&<div role="alert" className="pointer-events-auto self-end max-w-64 rounded-xl bg-[#fffaf0]/95 px-3 py-2 text-[11px] text-[#a8432a] shadow-lg">地图不兼容，已返回默认地图</div>}
-        {props.qualityNotice&&<div role="status" className="pointer-events-auto self-end max-w-64 rounded-xl bg-[#fffaf0]/95 px-3 py-2 text-[11px] text-[color:var(--scene-hud-ink)] shadow-lg">{props.qualityNotice}</div>}
-        {mapSwitchNotice&&<div role={mapSwitchNotice.failed?"alert":"status"} className="pointer-events-auto self-end max-w-64 rounded-xl bg-[#fffaf0]/95 px-3 py-2 text-[11px] font-medium text-[color:var(--scene-hud-ink)] shadow-lg">{mapSwitchNotice.text}</div>}
+        {getMapFallbackReason()&&!mapSwitchNotice&&<div role="alert" className="pointer-events-auto self-end max-w-64 rounded-xl bg-[var(--surface)] px-3 py-2 text-[11px] text-[var(--danger-ink)] shadow-lg">地图不兼容，已返回默认地图</div>}
+        {props.qualityNotice&&<div role="status" className="pointer-events-auto self-end max-w-64 rounded-xl bg-[var(--surface)] px-3 py-2 text-[11px] text-[color:var(--scene-hud-ink)] shadow-lg">{props.qualityNotice}</div>}
+        {mapSwitchNotice&&<div role={mapSwitchNotice.failed?"alert":"status"} className="pointer-events-auto self-end max-w-64 rounded-xl bg-[var(--surface)] px-3 py-2 text-[11px] font-medium text-[color:var(--scene-hud-ink)] shadow-lg">{mapSwitchNotice.text}</div>}
       </div>
 
       {canControlBoss&&props.worldActive&&!settingsOpen&&!dialogue&&!paused&&!webglError&&sceneReady&&playable&&
@@ -5350,7 +5355,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           role="dialog"
           aria-label={`和${dialogueMember.name}对话`}
         >
-          <div className="sheet-in overflow-hidden rounded-3xl bg-[#fffaf0]/97 shadow-2xl ring-1 ring-black/10 backdrop-blur-md">
+          <div className="sheet-in overflow-hidden rounded-3xl bg-[var(--surface)] shadow-2xl ring-1 ring-black/10 backdrop-blur-md">
             <div className="flex items-center gap-2.5 px-4 pb-2 pt-3">
               <span
                 aria-hidden="true"
@@ -5360,13 +5365,13 @@ function OfficeSceneRuntime(props: RuntimeProps) {
                 {dialogueMember.name.slice(0, 1)}
               </span>
               <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-black text-[#213c34]">
+                <p className="truncate text-sm font-black text-[var(--text)]">
                   {dialogueMember.name}
-                  <span className="ml-1.5 text-xs font-medium text-[#7a6f5c]">
+                  <span className="ml-1.5 text-xs font-medium text-[var(--dim)]">
                     {dialogueMember.role}
                   </span>
                 </p>
-                <p className="text-[11px] text-[#7a6f5c]">
+                <p className="text-[11px] text-[var(--dim)]">
                   {STATUS_LABEL[dialogueMember.status]}
                   {dialogue.relayedNote ? " · 已同步给本人 AI，真实回复会冒气泡" : ""}
                 </p>
@@ -5374,7 +5379,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
               <button
                 type="button"
                 aria-label="结束对话"
-                className="shrink-0 rounded-full bg-[#efe7d3] px-3 py-1.5 text-xs font-bold text-[#5c5546] transition-transform active:scale-95"
+                className="shrink-0 rounded-full bg-[var(--surface-alt)] px-3 py-1.5 text-xs font-bold text-[var(--dim)] transition-transform active:scale-95"
                 onClick={closeDialogue}
               >
                 结束
@@ -5382,7 +5387,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             </div>
             <div className="mx-2 max-h-44 space-y-1.5 overflow-y-auto overscroll-contain px-2 pb-2" tabIndex={0}>
               {dialogue.messages.length === 0 && (
-                <p className="py-1 text-sm text-[#7a6f5c]">
+                <p className="py-1 text-sm text-[var(--dim)]">
                   你走到{dialogueMember.name}面前了，说点什么吧。
                 </p>
               )}
@@ -5394,8 +5399,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
                   <span
                     className={`max-w-[85%] rounded-2xl px-3 py-1.5 text-sm leading-relaxed ${
                       message.from === "boss"
-                        ? "rounded-br-md bg-[#17453a] text-[#f3eee3]"
-                        : "rounded-bl-md bg-[#efe7d3] text-[#2b2620]"
+                        ? "rounded-br-md bg-[var(--accent)] text-[var(--on-accent)]"
+                        : "rounded-bl-md bg-[var(--surface-alt)] text-[var(--text)]"
                     }`}
                   >
                     {message.text}
@@ -5403,12 +5408,12 @@ function OfficeSceneRuntime(props: RuntimeProps) {
                 </div>
               ))}
               {dialogue.sending && (
-                <p role="status" className="text-xs text-[#7a6f5c]">
+                <p role="status" className="text-xs text-[var(--dim)]">
                   {dialogueMember.name}正在想怎么回…
                 </p>
               )}
               {dialogue.error && (
-                <p role="alert" className="text-xs font-medium text-[#a8432a]">
+                <p role="alert" className="text-xs font-medium text-[var(--danger-ink)]">
                   {dialogue.error}
                 </p>
               )}
@@ -5420,7 +5425,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
                   type="button"
                   aria-label={`对${dialogueMember.name}说：${line}`}
                   disabled={dialogue.sending}
-                  className="rounded-full bg-[#efe7d3] px-2.5 py-1 text-xs font-medium text-[#5c5546] transition-transform active:scale-95 disabled:opacity-50"
+                  className="rounded-full bg-[var(--surface-alt)] px-2.5 py-1 text-xs font-medium text-[var(--dim)] transition-transform active:scale-95 disabled:opacity-50"
                   onClick={() => void sendDialogue(line)}
                 >
                   {line}
@@ -5440,13 +5445,13 @@ function OfficeSceneRuntime(props: RuntimeProps) {
                 value={dialogueText}
                 onChange={(e) => setDialogueText(e.target.value)}
                 placeholder={`对${dialogueMember.name}说…`}
-                className="min-w-0 flex-1 rounded-full border border-[#d8c9a3] bg-white px-3.5 py-2 text-sm text-[#2b2620] outline-none focus:border-[#17453a]"
+                className="min-w-0 flex-1 rounded-full border border-[var(--control-border)] bg-[var(--input)] px-3.5 py-2 text-sm text-[var(--text)] outline-none focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--link)]"
               />
               <button
                 type="submit"
                 aria-label="发送对话"
                 disabled={dialogue.sending || !dialogueText.trim()}
-                className="shrink-0 rounded-full bg-[#17453a] px-4 py-2 text-sm font-bold text-[#f3eee3] transition-transform active:scale-95 disabled:opacity-50"
+                className="shrink-0 rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-bold text-[var(--on-accent)] transition-transform active:scale-95 disabled:opacity-50"
               >
                 发送
               </button>
@@ -5494,13 +5499,13 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       )}
 
       {webglError && (
-        <div className="absolute inset-0 z-20 grid place-content-center bg-[#eef2e6] p-6 text-center">
-          <p className="font-black text-[#213c34]">这台设备没能打开 3D 场景</p>
-          <p className="mt-1 text-sm leading-relaxed text-[#5c6b60]">
+        <div className="absolute inset-0 z-20 grid place-content-center bg-[var(--surface)] p-6 text-center">
+          <p className="font-black text-[var(--text)]">这台设备没能打开 3D 场景</p>
+          <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">
             {map.name}的功能都在下面，点开照样用。
           </p>
           {webglErrorDetail && (
-            <p className="mx-auto mt-2 max-w-md break-words text-[11px] leading-relaxed text-[#8a7d63]">
+            <p className="mx-auto mt-2 max-w-md break-words text-[11px] leading-relaxed text-[var(--dim)]">
               原因：{webglErrorDetail}
             </p>
           )}
@@ -5508,7 +5513,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             <button
               type="button"
               aria-label="重新打开 3D 场景"
-              className="rounded-full bg-[#c2502e] px-4 py-2 text-sm font-bold text-white transition-transform active:scale-95"
+              className="rounded-full bg-[var(--danger-solid)] px-4 py-2 text-sm font-bold text-white transition-transform active:scale-95"
               onClick={() => {
                 contextRetryRef.current = { count: 0, windowStart: 0 };
                 setWebglError(false);
@@ -5534,7 +5539,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
                 key={id}
                 type="button"
                 aria-label={`打开${label}`}
-                className="rounded-full bg-[#17453a] px-4 py-2 text-sm font-bold text-[#fff4da] transition-transform active:scale-95"
+                className="rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-bold text-[var(--on-accent)] transition-transform active:scale-95"
                 onClick={() => props.onHotspot?.(id)}
               >
                 {label}

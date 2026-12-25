@@ -53,7 +53,7 @@ setup(b){
     s=once(s,"function geometryClearance(origin:THREE.Vector3,direction:THREE.Vector3,maxDistance:number,following=false){","function geometryClearance(origin:THREE.Vector3,direction:THREE.Vector3,maxDistance:number,following=false){window.__y2Audit.cameraCollision();");
     // Diagnostic observers on the real native events and original hit
     // results. No changes to event classification, picking or navigation.
-    s=once(s,"const onPointerDown = (e: PointerEvent) => {","const onPointerDown = (e: PointerEvent) => {window.__y2Audit.pointerSample({what:'down',timestamp:e.timeStamp,x:e.clientX,y:e.clientY,pointerType:e.pointerType,ready:worldReported,paused:flagsRef.current.paused});");
+    s=once(s,"const onPointerDown = (e: PointerEvent) => {","const onPointerDown = (e: PointerEvent) => {window.__y2Audit.pointerSample({what:'down',timestamp:e.timeStamp,x:e.clientX,y:e.clientY,pointerType:e.pointerType,ready:worldReported,worldPlayable,domTag:document.elementFromPoint(e.clientX,e.clientY)?.tagName,paused:flagsRef.current.paused});");
     s=once(s,"if(pointers.has(e.pointerId)&&pick&&pointers.size===2&&gesture){","window.__y2Audit.pointerSample({what:'end',timestamp:e.timeStamp,x:e.clientX,y:e.clientY,wasTap,pick,multiTouch,rawTap:tap?{...tap}:null,elapsed:tap?performance.now()-tap.t:null});if(pointers.has(e.pointerId)&&pick&&pointers.size===2&&gesture){");
     s=once(s,"const id=castRay(e.clientX,e.clientY);","const id=castRay(e.clientX,e.clientY);window.__y2Audit.pointerSample({what:'hit',id,x:e.clientX,y:e.clientY});");
     s=once(s,"const hit=groundHit(screenX,screenY),exact=exactGround(hit);","const hit=groundHit(screenX,screenY),exact=exactGround(hit);window.__y2Audit.pointerSample({what:'ground',screenX,screenY,exact,hit:hit?.point.toArray()??null});");
@@ -62,7 +62,7 @@ setup(b){
     s=once(s,"for(const object of mountedObjects)object.update(","if(!window.__y2Audit.frozenPose)for(const object of mountedObjects)object.update(");
 
     if(s.includes("staticBatches?.prepareFrame(cam,!renderer.shadowMap.enabled);"))s=once(s,"staticBatches?.prepareFrame(cam,!renderer.shadowMap.enabled);","window.__y2Audit.frameCamera(cam);staticBatches?.prepareFrame(cam,!renderer.shadowMap.enabled);");
-    if(s.includes("function OfficeSceneRuntime"))s=once(s,"try {renderer.render(scene, cam);}catch(err){","try {if(propsRef.current.worldActive)window.__y2Audit.before(renderer,scene,cam,targets,actors,building,castRay,castGround,control,geometryClearance);renderer.render(scene, cam);if(propsRef.current.worldActive)window.__y2Audit.after();}catch(err){");
+    if(s.includes("function OfficeSceneRuntime"))s=once(s,"try {renderer.render(scene, cam);}catch(err){","try {if(propsRef.current.worldActive)window.__y2Audit.before(renderer,scene,cam,targets,actors,building,castRay,castGround,control,geometryClearance,(id)=>{const st=actionAnchors.find(o=>o.station.id===id)?.station;return {worldPlayable,worldReported,paused:flagsRef.current.paused,dialogue:!!dialogueRef.current,active:propsRef.current.worldActive,station:st??null,blocked:st?stationBlocked(controlledActor(),st):null};});renderer.render(scene, cam);if(propsRef.current.worldActive)window.__y2Audit.after();}catch(err){");
     else s=once(s,"renderer.render(scene, cam);\n        adaptQuality(frameMs);","window.__y2Audit.before(renderer,scene,cam,targets,actors,building,castRay);\n        renderer.render(scene, cam);\n        window.__y2Audit.after();\n        adaptQuality(frameMs);");
     return {contents:s,loader:"tsx"};
   });
