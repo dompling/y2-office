@@ -1,7 +1,8 @@
-/** Generated role portraits, not external/private account photographs.
- * The shared Mint model is the authoritative 3D appearance; these compact
- * local illustrations are an offline navigation fallback. */
+/** The seven Muse portraits committed with the office assets. They are
+ * embedded at build time to avoid deployment-relative HTTP image failures.
+ * Original local role illustrations remain the offline decode fallback. */
 import type { AssetPlugin } from "./types";
+import { musePortraits } from "./.compiled-delivery/portraits";
 const styles = {
   boss: {label:"安静",hair:"#f8f4e9",coat:"#195c46",accent:"#e6b955",mark:"♛"},
   duolaa:{label:"多啦A",hair:"#315b8e",coat:"#54b9d0",accent:"#ffe3a1",mark:"D"},
@@ -14,11 +15,11 @@ const styles = {
 export type PortraitId=keyof typeof styles;
 export const portraitPlugin: AssetPlugin={
   id:"role-portraits",kind:"portrait",version:1,label:"岗位头像",
-  capabilities:["original-svg","offline","no external identity photos"],assets:[],
-  credits:["Y2 original role-inspired navigation illustration"],
+  capabilities:["embedded-muse-portraits","original-svg","offline"],assets:[],
+  credits:["Muse portraits in the project source","Y2 original role-inspired navigation illustration (fallback)"],
 };
 const cache=new Map<PortraitId,string>();
-export function portraitUrl(id:PortraitId) {
+function fallbackPortraitUrl(id:PortraitId) {
   const existing=cache.get(id);
   if(existing)return existing;
   const p=styles[id];
@@ -33,4 +34,16 @@ export function portraitUrl(id:PortraitId) {
   const url="data:image/svg+xml;charset=utf-8,"+encodeURIComponent(svg);
   cache.set(id,url);
   return url;
+}
+
+export function portraitUrl(id:PortraitId) {
+  return musePortraits[id] ?? fallbackPortraitUrl(id);
+}
+/** Use a known embedded fallback only. A second decode error never loops. */
+export function recoverPortraitImage(image:HTMLImageElement) {
+  for(const id of Object.keys(musePortraits) as PortraitId[]){
+    if(image.getAttribute("src")!==musePortraits[id])continue;
+    image.src=fallbackPortraitUrl(id);
+    return;
+  }
 }

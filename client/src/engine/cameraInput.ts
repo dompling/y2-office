@@ -1,12 +1,14 @@
-/** Initial owner view is rear third-person; only valid explicit current
- * preferences (or a retained God view from an old save) override it.
- * Read-only visitors retain the existing God-view boundary. */
+/** Persist a camera independently from the selected character. Old FPS
+ * saves never silently restore a follow rig; the former mode is now a
+ * manual low-angle preset. Explicit per-map preferences win on reopen. */
 export function initialCameraMode(canControl:boolean,transition:unknown,savedMode:unknown,savedVersion:unknown):"fps"|"boss"|"god"{
   if(!canControl)return "god";
-  const valid=(mode:unknown):mode is "fps"|"boss"|"god"=>mode==="fps"||mode==="boss"||mode==="god";
-  if(valid(transition))return transition;
-  if(typeof savedVersion==="number"&&Number.isFinite(savedVersion)&&savedVersion>=2&&valid(savedMode))return savedMode;
-  return savedMode==="god"?"god":"boss";
+  if(typeof savedVersion==="number"&&Number.isFinite(savedVersion)&&savedVersion>=4&&
+    (savedMode==="fps"||savedMode==="boss"||savedMode==="god")) return savedMode;
+  if(savedMode==="god")return "god";
+  // A map without a saved camera has its own one-time initial viewpoint.
+  void transition;
+  return "boss";
 }
 /** Camera-relative motion using the displayed heading, not a future target. */
 export function relativeMotion(yaw:number,right:number,forward:number) {
@@ -133,4 +135,70 @@ export function stairCameraYaw(yaw:number,maxSideYaw:number){
   const axis=Math.cos(yaw)>=0?0:Math.PI;
   const delta=Math.atan2(Math.sin(yaw-axis),Math.cos(yaw-axis));
   return axis+Math.max(-maxSideYaw,Math.min(maxSideYaw,delta));
+}
+
+/** Manual world-space camera; yaw describes the horizontal viewing direction
+ * in the same convention as character input. No field references an actor. */
+export type CameraPoint=readonly [number,number,number];
+export type ManualCameraPose={
+  target:CameraPoint;yaw:number;elevation:number;distance:number;zoomDistance:number;
+};
+export type SavedManualCamera=ManualCameraPose&{position:CameraPoint};
+export type CameraBounds={x0:number;x1:number;y0:number;y1:number;z0:number;z1:number};
+export type ManualCameraMode="fps"|"boss"|"god";
+export function cameraElevation(value:number,mode:ManualCameraMode){
+  return Math.max(mode==="god"?.48:.045,Math.min(1.17,value));
+}
+export function cameraZoomLimits(mode:ManualCameraMode){
+  return mode==="god"?CAMERA_ZOOM.god:CAMERA_ZOOM.third;
+}
+export function cameraDirection(yaw:number,elevation:number):CameraPoint{
+  const c=Math.cos(elevation);
+  return [-Math.sin(yaw)*c,Math.sin(elevation),-Math.cos(yaw)*c];
+}
+export function cameraPosition(pose:ManualCameraPose):CameraPoint{
+  const direction=cameraDirection(pose.yaw,pose.elevation);
+  return [pose.target[0]+direction[0]*pose.distance,pose.target[1]+direction[1]*pose.distance,
+    pose.target[2]+direction[2]*pose.distance];
+}
+export function savedManualCamera(pose:ManualCameraPose):SavedManualCamera{
+  return {...pose,target:[...pose.target],position:cameraPosition(pose)};
+}
+export function restoreManualCamera(value:unknown,mode:ManualCameraMode,bounds:CameraBounds):ManualCameraPose|null {
+  if(!value||typeof value!=="object")return null;
+  const p=value as Partial<SavedManualCamera>;
+  const point=(v:unknown):v is CameraPoint=>Array.isArray(v)&&v.length===3&&v.every(x=>typeof x==="number"&&Number.isFinite(x));
+  if(!point(p.target)||!point(p.position)||typeof p.yaw!=="number"||!Number.isFinite(p.yaw)||
+    typeof p.elevation!=="number"||!Number.isFinite(p.elevation)||typeof p.distance!=="number"||!Number.isFinite(p.distance)||
+    typeof p.zoomDistance!=="number"||!Number.isFinite(p.zoomDistance))return null;
+  const [x,y,z]=p.target;
+  const limit=cameraZoomLimits(mode);
+  if(x<bounds.x0||x>bounds.x1||y<bounds.y0||y>bounds.y1||z<bounds.z0||z>bounds.z1||
+      p.elevation!==cameraElevation(p.elevation,mode)||p.distance<.14||p.distance>limit.max||
+      p.zoomDistance<limit.min||p.zoomDistance>limit.max)return null;
+  const pose={target:[x,y,z] as CameraPoint,yaw:p.yaw,elevation:p.elevation,distance:p.distance,zoomDistance:p.zoomDistance};
+  const expected=cameraPosition(pose);
+  return Math.hypot(...expected.map((v,i)=>v-p.position![i]!))<=.001?pose:null;
+}
+/** Pointer motion translates the entire camera rig, not any character. */
+export function panManualCamera(p:ManualCameraPose,dx:number,dy:number,height:number,fov:number,bounds:CameraBounds):ManualCameraPose {
+  const meters=2*Math.tan(fov*Math.PI/360)*p.distance/Math.max(1,height);
+  const sy=meters/Math.max(.42,Math.sin(p.elevation));
+  const clamp=(v:number,min:number,max:number)=>Math.max(min,Math.min(max,v));
+  const [x,y,z]=p.target;
+  const rightX=-Math.cos(p.yaw),rightZ=Math.sin(p.yaw),forwardX=Math.sin(p.yaw),forwardZ=Math.cos(p.yaw);
+  return {...p,target:[clamp(x-rightX*dx*meters-forwardX*dy*sy,bounds.x0,bounds.x1),y,
+      clamp(z-rightZ*dx*meters-forwardZ*dy*sy,bounds.z0,bounds.z1)]};
+}
+export function orbitManualCamera(p:ManualCameraPose,dx:number,dy:number,mode:ManualCameraMode):ManualCameraPose{
+  const yaw=p.yaw-dx*.0052;
+  return {...p,yaw:Math.atan2(Math.sin(yaw),Math.cos(yaw)),elevation:cameraElevation(p.elevation+dy*.0038,mode)};
+}
+export function zoomManualCamera(p:ManualCameraPose,factor:number,mode:ManualCameraMode):ManualCameraPose{
+  const limits=cameraZoomLimits(mode);
+  // Explicit placement may be safety-limited closer than the normal
+  // user zoom minimum. Start from the rendered distance, no hidden debt.
+  let distance=scaleZoom(Math.max(.14,p.distance),factor,limits,true);
+  if(p.distance<limits.min&&factor>1)distance=p.distance;
+  return {...p,distance,zoomDistance:zoomLimit(distance,limits,limits.min)};
 }

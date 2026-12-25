@@ -7,18 +7,10 @@ import type { AutonomyCommand, AutonomyMap, AutonomyReceipt, AutonomyScene } fro
 // one registry line; nothing here changes.
 //
 // Two cameras, like a game:
-//  - FPS视角 (default): first person through the selected person's
-//    eyes, their own model hidden （不要安静正面）; 第三人称 is one tap
-//    away. Bottom avatar menu switches who you view and operate. click ground or WASD / arrows walk them around
-//    (Shift runs), drag orbits, pinch/wheel zooms. Leave them alone
-//    for a few seconds and they free-roam on their own again.
-//  - 上帝视角： the dollhouse god view — drag pans, two-finger drag
-//    orbits, pinch zooms, floor rings jump between zones, 1F/2F focus
-//    peels the building, T tips to a top-down plan.
-// Walking up to anyone pops an encounter prompt: press E
-// (or tap it) and they talk face to face — the member answers in
-// character at once, and connected members also get the owner's words
-// synced to their own Muse, whose real reply bubbles back.
+//  - Free camera: manually pan, orbit and zoom; no actor following.
+//    Click/tap moves the selected person. The reset icon centers once.
+//  - Whole-map view is an explicit cutaway preset.
+// Dialogue may request the connected member’s real Muse reply through the existing service.
 //
 // Behaviour is driven by real data: discussing members gather at the
 // meeting table (boss presents at the task board), busy members type
@@ -57,28 +49,28 @@ import { RuntimeClock } from "./engine/runtimeClock";
 import { VirtualJoystick } from "./VirtualJoystick";
 import { combineMovement, interpolateMotion, interpolateStairMotion, locomotionCue, type MotionPose, type MotionVector } from "./engine/motionPresentation";
 import { WorldManager } from "./engine/worldManager";
-import { RearAvatarFade } from "./engine/rearAvatarFade";
 import { disposeObjectTrees } from "./plugins/disposal";
 import { decodeEmbeddedTexture,disposeDecodedTexture,parseEmbeddedGltf } from "./plugins/embeddedTextures";
 import { qualityProfile, QUALITY_LABEL, readRenderQuality, saveRenderQuality, slowManualFrames, textureAnisotropy, readNativeAA, alphaCoverageAllowed, aaDisplaySampling, hasNativeMsaa, knownNoMsaa, type RenderQuality } from "./plugins/quality";
 import { MapPackIndex } from "./plugins/mapPack";
-import {initialCameraMode, relativeMotion, THIRD_PERSON, thirdPersonBasis, thirdPersonProjection, thirdPersonMovementYaw, rearTravelHold, rearFollowYaw, rearAvatarOpacity, godElevation, godFitDistance, collisionDistance, isTap, viewFov, CAMERA_ZOOM, zoomLimit, wheelZoom, scaleZoom, smoothZoom, classifyGesture } from "./engine/cameraInput";
+import {initialCameraMode, relativeMotion, THIRD_PERSON, thirdPersonMovementYaw, godElevation, godFitDistance, isTap, viewFov, CAMERA_ZOOM, zoomLimit, wheelZoom, classifyGesture, cameraPosition, cameraDirection, cameraElevation, cameraZoomLimits, panManualCamera, orbitManualCamera, zoomManualCamera, restoreManualCamera, savedManualCamera, type ManualCameraPose, type SavedManualCamera, type CameraPoint } from "./engine/cameraInput";
 import {OfficeDisplays} from "./engine/officeDisplays";
 import {TaskBoardDisplay} from "./engine/taskBoardDisplay";
 import type {TaskBoardRow} from "./engine/taskBoardData";
 import { applyMapArtDirection,applyMapFurniture,mapHudPalette } from "./engine/mapArtDirection";
-import { nextWalkSurface, stairBlockedOnFloor, stairEnvelope, stairHeight, stairCameraHeight, stairInterior, stairLane, stairBodyHeading, stairTreadCenter } from "./engine/navigationSurface";
+import { nextWalkSurface, stairBlockedOnFloor, stairEnvelope, stairHeight, stairInterior, stairLane, stairBodyHeading, stairTreadCenter } from "./engine/navigationSurface";
 import { furthestDirectionalGround,projectedGroundIntent,stairClickTarget } from "./engine/directionalNavigation";
 import { mountSceneObject, type MountedSceneObject } from "./plugins/sceneObjectsRuntime";
 
 const FIELDS = actionFields<typeof Actions>();
-type HudIconName="gear"|"info"|"help"|"eye"|"third"|"god"|"map"|"quality"|"all"|"floor1"|"floor2"|"office"|"island"|"rocket"|"auto"|"balanced"|"hd"|"close";
+type HudIconName="gear"|"info"|"help"|"eye"|"third"|"god"|"map"|"quality"|"all"|"floor1"|"floor2"|"office"|"island"|"rocket"|"auto"|"balanced"|"hd"|"close"|"focus";
 function SceneHudIcon({name}:{name:HudIconName}){
   let shape;
   switch(name){
     case "gear":shape=<><path d="M10 3h4l.7 2.6 2 .9 2.4-1.2 2 3.4-1.8 2v2.5l1.8 2-2 3.4-2.4-1.2-2 .9L14 21h-4l-.7-2.7-2-.9-2.4 1.2-2-3.4 1.8-2v-2.5l-1.8-2 2-3.4 2.4 1.2 2-.9z"/><circle cx="12" cy="12" r="3.2"/></>;break;
     case "info":shape=<><circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10h.01" strokeWidth="2.5"/></>;break;
     case "help":shape=<><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 4.4 2.65c-1 .55-1.4 1-1.4 2.35m0 3h.01" strokeWidth="2"/></>;break;
+    case "focus":shape=<><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/><path d="M12 2v4m0 12v4M2 12h4m12 0h4"/></>;break;
     case "eye":shape=<><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z"/><circle cx="12" cy="12" r="2.7"/></>;break;
     case "third":shape=<><circle cx="9" cy="7" r="3"/><path d="M3 20v-3a6 6 0 0 1 12 0v3H3z"/><rect x="16" y="5" width="6" height="5" rx="1"/><path d="m16 8-3 1"/></>;break;
     case "god":shape=<><path d="m12 2 10 5-10 5L2 7zM2 7v10l10 5 10-5V7M12 12v10"/><path d="m7 4.5 10 5"/></>;break;
@@ -402,6 +394,7 @@ export interface SavedSceneState {
   controlledManual?:boolean;
   cam?: { yaw: number; el: number; dist: number; pitch?: number; zoomDistance?:number; fpsZoom?:number };
   god?: { x: number; y: number; z: number; yaw: number; el: number; dist: number; autoFit?: boolean; focus?: FloorFocus };
+  manualCamera?: SavedManualCamera;
 }
 export function sceneStateKey(mapId: string) {
   return `y2-office-positions-v3-${mapId}`;
@@ -675,6 +668,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
     switchPerson: (personId: number) => void;
     setFloorFocus: (focus: FloorFocus) => void;
     overview: () => void;
+    focusPerson: () => void;
     resumePatrol:()=>void;
     openDialogue: (memberId: number) => void;
     closeDialogue: () => void;
@@ -847,9 +841,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
 
   const rosterKey = people.map((p) => `${p.id}:${p.name}:${p.color}`).join("|");
 
-  // Bottom avatar menu picked a person: jump the camera behind them
-  // and hand over control (from god view too). First mount is handled
-  // by the engine reading controlledIdRef directly.
+  // The avatar menu hands over control only; the world camera stays put.
   const controlledMountedRef = useRef(false);
   useEffect(() => {
     if (!controlledMountedRef.current) {
@@ -858,7 +850,6 @@ function OfficeSceneRuntime(props: RuntimeProps) {
     }
     if (!canControlBoss) return;
     if (dialogueRef.current?.memberId === controlledId) closeDialogue();
-    if (viewModeRef.current === "god") switchMode("fps");
     sceneApiRef.current?.switchPerson(controlledId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [controlledId]);
@@ -2819,21 +2810,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       // roster used to erase everyone else's saved spot).
       const savedScene = loadSavedSceneState(mapPlugin.id);
       const savedGod = (savedScene.viewVersion ?? 0) >= 3 ? savedScene.god : undefined;
-      const camState = {
-        camYaw: Number.isFinite(savedScene.cam?.yaw)?savedScene.cam!.yaw:0,
-        camEl: Number.isFinite(savedScene.cam?.el)?savedScene.cam!.el:.42,
-        // Previous versions stored a fixed rig distance, not a user's zoom.
-        // Only the explicit zoomDistance field restores the new preference.
-        camDist: zoomLimit(savedScene.cam?.zoomDistance,CAMERA_ZOOM.third,THIRD_PERSON.distance),
-        fpsZoom: zoomLimit(savedScene.cam?.fpsZoom,CAMERA_ZOOM.fps,1),
-        fpsPitch: Number.isFinite(savedScene.cam?.pitch)?savedScene.cam!.pitch!:0,
-        godX: Number.isFinite(savedGod?.x)?clamp(savedGod!.x,bnd.x0,bnd.x1):mapPlugin.godView.target[0],
-        godY: Number.isFinite(savedGod?.y)?clamp(savedGod!.y,0,mapPlugin.floors*FH):(mapPlugin.godView.targetY??0),
-        godZ: Number.isFinite(savedGod?.z)?clamp(savedGod!.z,bnd.z0,bnd.z1):mapPlugin.godView.target[1],
-        godYaw: Number.isFinite(savedGod?.yaw)?savedGod!.yaw:mapPlugin.godView.yaw,
-        godEl: Number.isFinite(savedGod?.el)?savedGod!.el:mapPlugin.godView.elevation,
-        godDist: Number.isFinite(savedGod?.dist)?savedGod!.dist:0,
-      };
+      let persistedCamera:SavedManualCamera|undefined;
       function savePositions() {
         // A partial/failed world or a read-only visitor must not overwrite
         // the last successfully opened owner's position with defaults.
@@ -2858,27 +2835,16 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             at: Date.now(),
             people,peopleById,
             viewMode: viewModeRef.current,
-            viewVersion: 3,
+            viewVersion: 4,
             controlledId: controlledActor().person.id,
             controlledManual:control.active&&control.actorId===controlledActor().person.id,
-            cam: {
-              yaw: camState.camYaw,
-              el: camState.camEl,
-              dist: camState.camDist,
-              zoomDistance:camState.camDist,
-              fpsZoom:camState.fpsZoom,
-              pitch: camState.fpsPitch,
-            },
-            god: {
-              x: camState.godX,
-              y: camState.godY,
-              z: camState.godZ,
-              yaw: camState.godYaw,
-              el: camState.godEl,
-              dist: camState.godDist,
-              autoFit: godAutoFit,
-              focus: floorFocusRef.current,
-            },
+            // Legacy fields remain readable; the independent saved pose
+            // is authoritative for new clients.
+            cam: persistedCamera?{yaw:persistedCamera.yaw,el:persistedCamera.elevation,dist:persistedCamera.distance,
+              zoomDistance:persistedCamera.zoomDistance}:existing.cam,
+            god: persistedCamera?{x:persistedCamera.target[0],y:persistedCamera.target[1],z:persistedCamera.target[2],
+              yaw:persistedCamera.yaw+PI,el:persistedCamera.elevation,dist:persistedCamera.distance,autoFit:false,focus:floorFocusRef.current}:existing.god,
+            manualCamera:persistedCamera??existing.manualCamera,
           };
           window.localStorage.setItem(sceneStateKey(mapPlugin.id), JSON.stringify(state));
         } catch {
@@ -3056,7 +3022,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         // handing that person back to patrol at the end of a restore grace
         // period. A saved explicitly auto-patrolling person stays auto.
         if(selectedRestored&&savedScene.controlledId===selected.person.id&&savedScene.controlledManual!==false&&
-            propsRef.current.canControlBoss!==false&&viewModeRef.current!=="god"){
+            propsRef.current.canControlBoss!==false){
           control.active=true;control.actorId=selected.person.id;control.everControlled=true;control.persistent=true;
           control.lastInputAt=performance.now();control.startAnchor=[selected.root.position.x,selected.root.position.z];
           control.pose=selected.action!=="stand"&&!!selected.dest;
@@ -3673,315 +3639,195 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       }
 
       // ---------------------------------------------------------- camera + input
-      // Third person follows position, locks bearing while moving and eases
-      // behind the actor at rest; intentional zoom remains separate.
-      let camYaw = savedScene.cam ? camState.camYaw : controlledActor().heading;
-      let camEl =
-        viewModeRef.current === "fps"
-          ? clamp(camState.fpsPitch, -0.95, 0.95)
-          : THIRD_PERSON.pitch;
-      let camDistT=camState.camDist;
-      let camZoomDist=camDistT;
-      let camDist=camZoomDist;
-      let fpsZoomT=camState.fpsZoom;
-      let fpsZoom=fpsZoomT;
-      let camYawT = camYaw;
-      let camElT = camEl;
+      // One world-space pose. Actor simulation cannot write to it.
+      const held=new Set<string>();
       let thirdMoveYaw:number|null=null;
-      let rearHold=0;
-      const rearFade=new RearAvatarFade();
-      // God view: dollhouse orbit around a floor target.
-      const godTarget = new THREE.Vector3(camState.godX, camState.godY, camState.godZ);
-      let godYaw = camState.godYaw;
-      let godEl = godElevation(camState.godEl);
-      let godDist = zoomLimit(camState.godDist>0?camState.godDist:21,CAMERA_ZOOM.god,21);
-      let godDistT=godDist;
-      let godAutoFit = savedGod?.autoFit ?? true;
-      let godAnim: {
-        t: number;
-        sec: number;
-        fromT: THREE.Vector3;
-        toT: THREE.Vector3;
-        fromYaw: number;
-        toYaw: number;
-        fromEl: number;
-        toEl: number;
-        fromDist: number;
-        toDist: number;
-      } | null = null;
-      // Mode-switch blend snapshot.
-      let blend: { t0: number; fromPos: THREE.Vector3; fromLook: THREE.Vector3 } | null = null;
-      const curLook = new THREE.Vector3();
-      const held = new Set<string>();
-
+      const cameraBounds={...bnd,y0:0,y1:mapPlugin.floors*FH};
+      const firstActor=controlledActor(),firstPoint=firstActor.root.position.clone();
+      const firstTarget:CameraPoint=[firstPoint.x,firstPoint.y+THIRD_PERSON.lookHeight,firstPoint.z];
+      const firstYaw=firstActor.heading;
+      let cameraMode=viewModeRef.current;
+      function cameraPreset(target:CameraPoint,yaw:number,elevation:number,distance:number):ManualCameraPose {
+        return {target,yaw,elevation:cameraElevation(elevation,cameraMode),distance,
+          zoomDistance:zoomLimit(distance,cameraZoomLimits(cameraMode),THIRD_PERSON.distance)};
+      }
       function godBounds() {
-        const focus=floorFocusRef.current;
-        const single=focus!=="all"&&mapPlugin.floors>1;
-        return {...bnd,y0:single?Number(focus)*FH:0,
-          y1:single?(Number(focus)+1)*FH:mapPlugin.floors*FH};
+        const focus=floorFocusRef.current,single=focus!=="all"&&mapPlugin.floors>1;
+        return {...bnd,y0:single?Number(focus)*FH:0,y1:single?(Number(focus)+1)*FH:mapPlugin.floors*FH};
       }
-      function godOverviewTarget() {
-        const bounds=godBounds();
-        return new THREE.Vector3((bounds.x0+bounds.x1)/2,(bounds.y0+bounds.y1)/2,(bounds.z0+bounds.z1)/2);
-      }
-      function fitGodDist(target=godTarget,yaw=godYaw,elevation=godEl) {
+      function overviewPose():ManualCameraPose {
+        const bounds=godBounds(),target:CameraPoint=[(bounds.x0+bounds.x1)/2,(bounds.y0+bounds.y1)/2,(bounds.z0+bounds.z1)/2];
+        const yaw=mapPlugin.godView.yaw,elevation=godElevation(mapPlugin.floors>1&&floorFocusRef.current!=="all"?.72:mapPlugin.godView.elevation);
         const aspect=Math.max(1,wrap?.clientWidth??1)/Math.max(1,wrap?.clientHeight??1);
-        return godFitDistance(godBounds(),[target.x,target.y,target.z],yaw,elevation,viewFov(aspect,"god",1),aspect);
+        const distance=zoomLimit(godFitDistance(bounds,target,yaw,elevation,viewFov(aspect,"god",1),aspect),CAMERA_ZOOM.god,21);
+        return cameraPreset(target,yaw+PI,elevation,distance);
       }
-      function bossCamPose(dt: number): {pos:THREE.Vector3;look:THREE.Vector3} {
-        const me=controlledActor(),p=me.visualPose??motionPose(me);
-        const stair=mapPlugin.stair,stairRig=mapPlugin.cameraOcclusion?.stairCamera;
-        const inStair=!!stair&&!!stairRig&&stairLane(stair,p.x)&&stairInterior(stair,p.z)&&Math.abs(p.y-stairHeight(stair,FH,p.z))<.25;
-        // Preserve the user's current world bearing throughout travel.
-        // The avatar may turn through a route or stair, but the camera
-        // only returns gently behind the body after input/path completion.
-        const owned=control.active&&control.actorId===me.person.id;
-        const input=owned&&(Math.hypot(stickRef.current.right,stickRef.current.forward)>.001||
-          ["KeyW","KeyA","KeyS","KeyD","ArrowUp","ArrowLeft","ArrowDown","ArrowRight"].some(key=>held.has(key)));
-        const moving=me.walking||(owned&&(control.moving||control.path.length>0||control.locomotion.grace>0||input));
-        rearHold=rearTravelHold(rearHold,moving,dt);
-        const locked=moving||rearHold>0;
-        camYaw=rearFollowYaw(camYaw,p.heading,locked,dt);camYawT=camYaw;
-        canvas.dataset.thirdPersonHeadingLocked=String(locked);
-        canvas.dataset.stairCameraConstrained=String(inStair);
-        camEl=THIRD_PERSON.pitch;
-        camZoomDist=smoothZoom(camZoomDist,camDistT,dt);
-        const dir=new THREE.Vector3(...thirdPersonBasis(camYaw).back);
-        const floor=clamp(Math.round(me.root.position.y/FH),0,mapPlugin.floors-1);
-        const cameraY=stair&&stairLane(stair,p.x)&&stairEnvelope(stair,p.x,p.z,.20)&&Math.abs(me.root.position.y-stairHeight(stair,FH,me.root.position.z))<.25?stairCameraHeight(stair,FH,p.z):p.y;
-        // Stable body pivot. Follow the deliberate seated forward offset,
-        // but not breathing, hop, head/chest animation or skin offsets.
-        const anchor=new THREE.Vector3(p.x+Math.sin(p.heading)*me.seatFwd,cameraY+THIRD_PERSON.lookHeight,p.z+Math.cos(p.heading)*me.seatFwd);
-        let want=geometryClearance(anchor,dir,camZoomDist);
-        const isOnStair=!!stair&&stairLane(stair,p.x)&&stairEnvelope(stair,p.x,p.z);
+      const restoredCamera=restoreManualCamera(savedScene.manualCamera,cameraMode,cameraBounds);
+      let manualPose:ManualCameraPose=restoredCamera??(cameraMode==="god"?overviewPose():
+        cameraPreset(firstTarget,savedScene.viewMode==="boss"&&Number.isFinite(savedScene.cam?.yaw)?savedScene.cam!.yaw:firstYaw,
+          cameraMode==="fps"?.08:THIRD_PERSON.pitch,
+          zoomLimit(savedScene.cam?.zoomDistance,CAMERA_ZOOM.third,THIRD_PERSON.distance)));
+      // Old God saves already recorded a world target; migrate once.
+      if(!restoredCamera&&cameraMode==="god"&&savedGod&&Number.isFinite(savedGod.x)&&Number.isFinite(savedGod.y)&&
+        Number.isFinite(savedGod.z)&&Number.isFinite(savedGod.yaw)&&Number.isFinite(savedGod.el)&&Number.isFinite(savedGod.dist)&&savedGod.dist>0){
+        manualPose=cameraPreset([clamp(savedGod.x,bnd.x0,bnd.x1),clamp(savedGod.y,0,mapPlugin.floors*FH),clamp(savedGod.z,bnd.z0,bnd.z1)],
+          savedGod.yaw+PI,godElevation(savedGod.el),zoomLimit(savedGod.dist,CAMERA_ZOOM.god,21));
+      }
+      let cameraDirty=true,cameraInitialized=false,cameraRevision=0,cameraChecks=0,cameraRejected=0,cameraWrites=0,cameraCpuMs=0;
+      function cameraChanged(reason:string){
+        cameraDirty=true;cameraRevision++;
+        canvas.dataset.manualCameraReason=reason;
+        persistedCamera=savedManualCamera(manualPose);
+      }
+      function publishManualCamera(){
+        canvas.dataset.manualCameraPose=JSON.stringify({...savedManualCamera(manualPose),mode:cameraMode,
+          revision:cameraRevision,position:cam.position.toArray(),fov:cam.fov});
+        canvas.dataset.manualCameraMetrics=JSON.stringify({checks:cameraChecks,rejected:cameraRejected,writes:cameraWrites,cpuMs:cameraCpuMs});
+        // Existing diagnostics now describe the independent manual rig.
+        canvas.dataset.cameraYaw=manualPose.yaw.toFixed(4);
+        canvas.dataset.thirdPersonDistance=manualPose.distance.toFixed(4);
+        canvas.dataset.thirdPersonDesiredDistance=String(manualPose.zoomDistance);
+        canvas.dataset.thirdPersonRequestedDistance=String(manualPose.zoomDistance);
+        canvas.dataset.thirdPersonZoomDistance=manualPose.distance.toFixed(4);
+        canvas.dataset.thirdPersonPitch=String(manualPose.elevation);
+        canvas.dataset.thirdPersonHeadingLocked="false";
+        canvas.dataset.thirdPersonAvatarOpacity="1";
+        canvas.dataset.godElevation=manualPose.elevation.toFixed(4);
+        canvas.dataset.godDistance=manualPose.distance.toFixed(4);
+        canvas.dataset.godZoomTarget=String(manualPose.zoomDistance);
+        canvas.dataset.godFocus=floorFocusRef.current;
+      }
+      // God cutaway deliberately views the building from outside; the
+      // interior modes only query static occlusion for user camera input.
+      function safeCameraDistance(pose:ManualCameraPose){
+        if(cameraMode==="god")return pose.distance;
+        cameraChecks++;
+        const origin=new THREE.Vector3(...pose.target),dir=new THREE.Vector3(...cameraDirection(pose.yaw,pose.elevation));
+        let want=geometryClearance(origin,dir,pose.distance);
+        if(mapPlugin.walkArea)return want;
+        const stair=mapPlugin.stair;
         for(let d=.14;d<=want+.001;d+=.14){
-          const x=anchor.x+dir.x*d,z=anchor.z+dir.z*d,y=anchor.y+dir.y*d;
+          const x=origin.x+dir.x*d,y=origin.y+dir.y*d,z=origin.z+dir.z*d;
           const inside=x>bnd.x0+.12&&x<bnd.x1-.12&&z>bnd.z0+.12&&z<bnd.z1-.12;
           if(!inside){if(mapPlugin.walkArea)continue;want=Math.max(.14,d-.14);break;}
-          if(inStair&&stair&&stairRig&&stairInterior(stair,z)&&(x<stair.x0+stairRig.inset||x>stair.x1-stairRig.inset)){
-            want=Math.max(.08,d-.14);break;
+          if(stair&&stairEnvelope(stair,x,z)&&y>stairHeight(stair,FH,z)+.10)continue;
+          const floor=clamp(Math.floor(y/FH),0,mapPlugin.floors-1);
+          if(y-floor*FH>1.9)continue;
+          if(!free(floor,x,z,.14,[[origin.x,origin.z]])){want=Math.max(.14,d-.14);break;}
+        }
+        return want;
+      }
+      function cameraEndpointAllowed(pose:ManualCameraPose){
+        const [x,y,z]=cameraPosition(pose);
+        if(!Number.isFinite(x)||!Number.isFinite(y)||!Number.isFinite(z)||y<.12)return false;
+        if(cameraMode==="god"||mapPlugin.walkArea)return true;
+        return x>bnd.x0+.08&&x<bnd.x1-.08&&z>bnd.z0+.08&&z<bnd.z1-.08&&y<mapPlugin.floors*FH-.04;
+      }
+      function requestCamera(next:ManualCameraPose,reason:string,allowShorten=false,explicitPlacement=false){
+        const started=performance.now();
+        let accepted=false;
+        try{
+          const safe=safeCameraDistance(next);
+          if(allowShorten&&safe<next.distance)next={...next,distance:safe};
+          if(safe<next.distance-.01||next.distance<.14||!cameraEndpointAllowed(next))return false;
+          if(cameraMode!=="god"&&!explicitPlacement){
+            // A camera cannot tunnel through a wall between otherwise
+            // legal positions. Reject this input, don't start a follow.
+            const from=new THREE.Vector3(...cameraPosition(manualPose)),delta=new THREE.Vector3(...cameraPosition(next)).sub(from);
+            const length=delta.length();
+            if(length>.005){cameraChecks++;if(geometryClearance(from,delta.normalize(),length)<length-.012)return false;}
           }
-          if(isOnStair&&stair&&stairEnvelope(stair,x,z)&&y>stairHeight(stair,FH,z)+.10)continue;
-          if(y>p.y+1.9)continue;
-          if(!free(floor,x,z,.14,[[p.x,p.z]])){want=Math.max(.08,d-.14);break;}
+          manualPose=next;cameraChanged(reason);accepted=true;return true;
+        }finally{
+          cameraCpuMs+=performance.now()-started;
+          if(!accepted){cameraRejected++;canvas.dataset.manualCameraReason="blocked:"+reason;}
+          if(cameraInitialized)applyCamera();
+          if(!accepted)publishManualCamera();
         }
-        // Collision is a temporary physical limit, never a new preference.
-        camDist=collisionDistance(camDist,want,dt);
-        const shoulder=THIRD_PERSON.shoulder;
-        const look=anchor;
-        const pos=look.clone().addScaledVector(dir,camDist);
-        camState.camYaw=camYaw;
-        camState.camEl=THIRD_PERSON.pitch;
-        camState.camDist=camDistT;
-        canvas.dataset.thirdPersonPitch=String(THIRD_PERSON.pitch);
-        canvas.dataset.thirdPersonDistance=camDist.toFixed(4);
-        canvas.dataset.thirdPersonAvailableDistance=want.toFixed(4);
-        canvas.dataset.thirdPersonDesiredDistance=String(camDistT);
-        canvas.dataset.thirdPersonRequestedDistance=String(camDistT);
-        canvas.dataset.thirdPersonZoomDistance=camZoomDist.toFixed(4);
-        canvas.dataset.thirdPersonShoulder=String(shoulder);
-        canvas.dataset.thirdPersonNear=String(camDist<1.4);
-        canvas.dataset.cameraYaw=camYaw.toFixed(4);
-        return {pos,look};
       }
-      // FPS: camera at the controlled person's eyes, their model
-      // hidden (不要安静正面）; drag looks around, heading follows.
-      let fpsPitch = clamp(camState.fpsPitch, -0.95, 0.95);
-      function fpsCamPose(dt: number): { pos: THREE.Vector3; look: THREE.Vector3 } {
-        const me = controlledActor();
-        const p = me.visualPose??me.root.position;
-        const kYaw = 1 - Math.exp(-20 * dt);
-        camYaw = swingTo(camYaw, camYawT, kYaw);
-        fpsPitch += (camElT - fpsPitch) * (1 - Math.exp(-18 * dt));
-        if (!dialogueMemberId&&!control.moving) me.heading = swingTo(me.heading, camYawT, kYaw);
-        const stair=mapPlugin.stair;
-        const cameraY=stair&&stairLane(stair,p.x)&&stairEnvelope(stair,p.x,p.z,.20)&&Math.abs(me.root.position.y-stairHeight(stair,FH,me.root.position.z))<.25?stairCameraHeight(stair,FH,p.z):p.y;
-        const eye=new THREE.Vector3(p.x,cameraY+1.3,p.z);
-        const ahead=new THREE.Vector3(Math.sin(camYaw),0,Math.cos(camYaw));
-        eye.addScaledVector(ahead,geometryClearance(eye,ahead,.10));
-        const look = new THREE.Vector3(
-          eye.x + Math.sin(camYaw) * Math.cos(fpsPitch),
-          eye.y + Math.sin(fpsPitch),
-          eye.z + Math.cos(camYaw) * Math.cos(fpsPitch),
-        );
-        camState.camYaw = camYawT;
-        camState.fpsPitch = fpsPitch;
-        fpsZoom=smoothZoom(fpsZoom,fpsZoomT,dt);
-        canvas.dataset.fpsZoom=String(fpsZoom);
-        canvas.dataset.fpsZoomTarget=String(fpsZoomT);
-        return { pos: eye, look };
-      }
-      function godCamPose(): { pos: THREE.Vector3; look: THREE.Vector3 } {
-        const ce = Math.cos(godEl);
-        const look=godTarget.clone();
-        const pos=new THREE.Vector3(
-          look.x+Math.sin(godYaw)*ce*godDist,
-          look.y+Math.sin(godEl)*godDist,
-          look.z+Math.cos(godYaw)*ce*godDist,
-        );
-        canvas.dataset.godElevation=godEl.toFixed(4);
-        canvas.dataset.godDistance=godDist.toFixed(4);
-        canvas.dataset.godZoomTarget=String(godDistT);
-        canvas.dataset.cameraYaw=godYaw.toFixed(4);
-        canvas.dataset.godFocus=floorFocusRef.current;
-        camState.godX = godTarget.x;
-        camState.godY = godTarget.y;
-        camState.godZ = godTarget.z;
-        camState.godYaw = godYaw;
-        camState.godEl = godEl;
-        camState.godDist = godDistT;
-        return { pos, look };
-      }
-      function applyCamera(dt = 1 / 60) {
-        const pose =
-          viewModeRef.current === "fps"
-            ? fpsCamPose(dt)
-            : viewModeRef.current === "boss"
-              ? bossCamPose(dt)
-              : godCamPose();
-        if (blend && viewModeRef.current!=="boss") {
-          const t = clamp((performance.now() - blend.t0) / 850, 0, 1);
-          const k = t * t * (3 - 2 * t);
-          cam.position.lerpVectors(blend.fromPos, pose.pos, k);
-          curLook.lerpVectors(blend.fromLook, pose.look, k);
-          if (t >= 1) blend = null;
-        } else {
-          blend=null;
-          cam.position.copy(pose.pos);
-          curLook.copy(pose.look);
+      function applyCamera(){
+        // Initialize/validate once when the actual static asset meshes
+        // are available. No further actor-driven camera queries.
+        if(!cameraInitialized&&worldAssetsReady){
+          cameraInitialized=true;
+          if(cameraMode!=="god"){
+            if(!requestCamera(manualPose,restoredCamera?"restore":"initial",!restoredCamera,true)){
+              const fallback=cameraPreset(firstTarget,firstYaw,THIRD_PERSON.pitch,THIRD_PERSON.distance);
+              if(!requestCamera(fallback,"initial-safe",true,true)){
+                cameraMode="god";viewModeRef.current="god";setViewMode("god");applyVisibility();
+                manualPose=overviewPose();cameraChanged("initial-overview");
+              }
+            }
+          }else cameraChanged(restoredCamera?"restore":"initial-overview");
         }
-        cam.lookAt(curLook);
-        const fov=viewModeRef.current==="boss"?thirdPersonProjection(camDist,cam.aspect).fov:viewFov(cam.aspect,viewModeRef.current,fpsZoom);
+        if(!cameraDirty)return;
+        const started=performance.now();cameraDirty=false;
+        cam.position.set(...cameraPosition(manualPose));
+        cam.lookAt(new THREE.Vector3(...manualPose.target));
+        const fov=cameraMode==="god"?viewFov(cam.aspect,"god",1):THIRD_PERSON.fov;
         if(cam.fov!==fov){cam.fov=fov;cam.updateProjectionMatrix();}
-        cam.updateMatrixWorld();
-        // A real wall may shorten a fixed rear view so much that the
-        // chibi fills a portrait screen. Fade only that avatar's local
-        // display materials; never alter collision or zoom preference.
-        const opacity=viewModeRef.current==="boss"?rearAvatarOpacity(camDist,camZoomDist):1;
-        rearFade.apply(viewModeRef.current==="boss"?controlledActor().model:undefined,opacity);
-        canvas.dataset.thirdPersonAvatarOpacity=opacity.toFixed(4);
+        cam.updateMatrixWorld();cameraWrites++;
+        persistedCamera=savedManualCamera(manualPose);
+        cameraCpuMs+=performance.now()-started;publishManualCamera();
       }
-      function setMode(mode: ViewMode) {
-        held.clear();stickRef.current={right:0,forward:0};thirdMoveYaw=null;rearHold=0;
-        previousMotion.clear();
-        blend = {
-          t0: performance.now(),
-          fromPos: cam.position.clone(),
-          fromLook: curLook.clone(),
-        };
-        if (mode !== "god") {
-          camYaw = camYawT = controlledActor().heading;
-          if (mode === "fps") {
-            fpsPitch = camElT = clamp(camState.fpsPitch, -0.95, 0.95);
-          } else {
-            camEl = camElT = THIRD_PERSON.pitch;
-          }
-          camDist = camZoomDist;
-        } else {
-          releaseControl();
-          if(godAutoFit)overview(true);
-        }
+      function setMode(mode:ViewMode){
+        held.clear();stickRef.current={right:0,forward:0};thirdMoveYaw=null;
+        const previousMode=cameraMode;cameraMode=mode;
         applyVisibility();
-        savePositions();
-      }
-      // Bottom avatar menu: possess another person — camera blends
-      // behind them, previous person resumes their own behaviour.
-      function switchPerson(personId: number) {
-        const a = actors.find((q) => q.person.id === personId);
-        if (!a) return;
-        held.clear();stickRef.current={right:0,forward:0};thirdMoveYaw=null;rearHold=0;
-        previousMotion.clear();
-        if (control.active && control.actorId !== personId) releaseControl();
-        blend = {
-          t0: performance.now(),
-          fromPos: cam.position.clone(),
-          fromLook: curLook.clone(),
-        };
-        if(cam.position.distanceTo(a.root.position)>4||Math.abs(cam.position.y-a.root.position.y)>3)blend=null;
-        camYaw = camYawT = a.heading;
-        if (viewModeRef.current === "fps") {
-          fpsPitch = camElT = 0;
-        } else {
-          camEl = camElT = THIRD_PERSON.pitch;
+        if(mode==="god")overview();
+        else {
+          const distance=zoomLimit(manualPose.zoomDistance,cameraZoomLimits(mode),THIRD_PERSON.distance);
+          const next={...manualPose,elevation:cameraElevation(mode==="fps"?.08:THIRD_PERSON.pitch,mode),distance,zoomDistance:distance};
+          if(!requestCamera(next,"view-preset",true,true)){
+            const a=controlledActor(),p=a.visualPose??motionPose(a);
+            const fallback=cameraPreset([p.x,p.y+THIRD_PERSON.lookHeight,p.z],p.heading,mode==="fps"?.08:THIRD_PERSON.pitch,distance);
+            if(previousMode!=="god"||!requestCamera(fallback,"view-preset-safe",true,true)){
+              cameraMode=previousMode;viewModeRef.current=previousMode;setViewMode(previousMode);applyVisibility();publishManualCamera();
+            }
+          }
         }
-        camDist = camZoomDist;
-        a.graceUntil = 0;
-        triggerReaction(a);
         savePositions();
       }
-      function overview(instant=false) {
-        const toT=godOverviewTarget(),yaw=mapPlugin.godView.yaw;
-        const elevation=godElevation(mapPlugin.floors>1&&floorFocusRef.current!=="all"?.72:mapPlugin.godView.elevation);
-        godAutoFit=true;
-        animateGod(toT,yaw,elevation,fitGodDist(toT,yaw,elevation),instant);
+      // Selecting another person changes control and nothing in the view.
+      function switchPerson(personId:number){
+        const a=actors.find(q=>q.person.id===personId);if(!a)return;
+        held.clear();stickRef.current={right:0,forward:0};thirdMoveYaw=null;
+        previousMotion.clear();
+        if(control.active&&control.actorId!==personId)releaseControl();
+        a.graceUntil=0;triggerReaction(a);savePositions();
+      }
+      function overview(){
+        manualPose=overviewPose();cameraChanged("overview");applyCamera();savePositions();
         uiRef.current.setZoneName(mapPlugin.floors>1?(floorFocusRef.current==="all"?"全屋":floorFocusRef.current==="0"?"一楼":"二楼"):mapPlugin.name);
       }
-      function animateGod(
-        toT: THREE.Vector3,
-        toYaw: number,
-        toEl: number,
-        toDist: number,
-        instant = false,
-      ) {
-        toEl=godElevation(toEl);
-        toDist=zoomLimit(toDist,CAMERA_ZOOM.god,godDist);
-        godDistT=toDist;
-        camState.godDist=godDistT;
-        if (instant || reduced) {
-          godTarget.copy(toT);
-          godYaw = toYaw;
-          godEl = toEl;
-          godDist = toDist;
-          godAnim = null;
-          return;
-        }
-        godAnim = {
-          t: 0,
-          sec: 0.95,
-          fromT: godTarget.clone(),
-          toT,
-          fromYaw: godYaw,
-          toYaw,
-          fromEl: godEl,
-          toEl,
-          fromDist: godDist,
-          toDist,
-        };
-      }
-      function jumpZone(zoneId: string) {
-        const zone = mapPlugin.zones.find((z) => z.id === zoneId);
-        if (!zone) return;
-        const yaw = Math.atan2(-(zone.look[0] - zone.point[0]), -(zone.look[1] - zone.point[1]));
-        const aspect =
-          Math.max(1, wrap?.clientWidth ?? 1) / Math.max(1, wrap?.clientHeight ?? 1);
-        if(mapPlugin.floors>1)uiRef.current.setFloorFocus(zone.floor===0?"0":"1");
-        godAutoFit=false;
-        animateGod(
-          new THREE.Vector3(zone.point[0], zone.floor * FH+1.1, zone.point[1]),
-          yaw,
-          0.78,
-          11 * clamp(1.3 / Math.max(0.4, aspect), 1, 1.7),
-        );
-        uiRef.current.setZoneName(zone.name);
-      }
-      function zoomBy(factor: number) {
-        if (flagsRef.current.paused || !Number.isFinite(factor) || !(factor>0) || factor===1) return;
-        if(viewModeRef.current==="fps"){
-          fpsZoomT=scaleZoom(fpsZoomT,factor,CAMERA_ZOOM.fps);
-          camState.fpsZoom=fpsZoomT;
-        } else if(viewModeRef.current==="boss"){
-          camDistT=scaleZoom(camDistT,factor,CAMERA_ZOOM.third,true);
-          camState.camDist=camDistT;
-        } else if(viewModeRef.current==="god") {
-          godAutoFit=false;
-          // Interrupt a zone fly-to at its currently displayed distance.
-          if(godAnim){godDistT=godDist;godAnim=null;}
-          godDistT=scaleZoom(godDistT,factor,CAMERA_ZOOM.god,true);
-          camState.godDist=godDistT;
+      function focusPerson(){
+        // Explicit reset, not continuous tracking. Reset the user's
+        // previous angle and zoom to the default safe rear preset once.
+        const a=controlledActor(),p=a.visualPose??motionPose(a);
+        const previousMode=cameraMode;cameraMode="boss";
+        const next=cameraPreset([p.x,p.y+THIRD_PERSON.lookHeight,p.z],p.heading,THIRD_PERSON.pitch,THIRD_PERSON.distance);
+        if(requestCamera(next,"reset-person",true,true)){
+          viewModeRef.current="boss";setViewMode("boss");applyVisibility();
+        }else{
+          cameraMode=previousMode;publishManualCamera();
+          notifyNavigation("重置视角受阻，请先手动调整位置");
         }
         savePositions();
       }
-
+      function jumpZone(zoneId:string){
+        const zone=mapPlugin.zones.find(z=>z.id===zoneId);if(!zone)return;
+        if(mapPlugin.floors>1)uiRef.current.setFloorFocus(zone.floor===0?"0":"1");
+        const yaw=Math.atan2(zone.look[0]-zone.point[0],zone.look[1]-zone.point[1]);
+        const aspect=Math.max(1,wrap?.clientWidth??1)/Math.max(1,wrap?.clientHeight??1);
+        const distance=zoomLimit(11*clamp(1.3/Math.max(.4,aspect),1,1.7),cameraZoomLimits(cameraMode),manualPose.distance);
+        if(requestCamera(cameraPreset([zone.point[0],zone.floor*FH+1.1,zone.point[1]],yaw,.78,distance),"zone",true,true))
+          uiRef.current.setZoneName(zone.name);
+        savePositions();
+      }
+      function zoomBy(factor:number){
+        if(flagsRef.current.paused||!worldReported||!Number.isFinite(factor)||!(factor>0)||factor===1)return;
+        requestCamera(zoomManualCamera(manualPose,factor,cameraMode),"zoom");
+      }
       const ray = new THREE.Raycaster();
       ray.layers.enable(STATIC_PICK_LAYER);
       function castRay(x: number, y: number, occlude = true): string | null {
@@ -4227,8 +4073,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         // separately. Accumulate them before sampling to avoid creating
         // artificial pan/zoom from a symmetric pair.
         if(!gesture.kind){
-          gesture.kind=viewModeRef.current==="god"?classifyGesture(Math.abs(dist-gesture.dist),Math.hypot(cx-gesture.cx,cy-gesture.cy)):
-            Math.abs(dist-gesture.dist)>=6?"zoom":null;
+          gesture.kind=classifyGesture(Math.abs(dist-gesture.dist),Math.hypot(cx-gesture.cx,cy-gesture.cy));
         }
         if(!gesture.kind)return;
         if(gesture.kind==="zoom"){
@@ -4242,7 +4087,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       }
       let lookDrag = false;
       const onPointerDown = (e: PointerEvent) => {
-        if (flagsRef.current.paused) return;
+        if (flagsRef.current.paused||!worldReported) return;
         if (e.pointerType === "mouse" && e.button !== 0 && e.button !== 2) return;
         canvas.setPointerCapture(e.pointerId);
         pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -4294,39 +4139,11 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         if(multiTouch||pointers.size!==1)return;
         if (tap && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > 6) tap.moved = true;
         if (tap && !tap.moved) return;
-        if (viewModeRef.current === "boss") return; // fixed rear view; drag still cancels tap
-        if (viewModeRef.current === "fps") {
-          camYawT -= dx * 0.0052;
-          camElT=clamp(camElT-dy*.0038,-.95,.95);
-        } else if (lookDrag) {
-          orbitBy(dx, dy);
-        } else {
-          godAutoFit=false;
-          godAnim = null;
-          const hPx = Math.max(1, wrap?.clientHeight ?? 1);
-          const s = (2 * Math.tan((cam.fov * PI) / 360) * godDist) / hPx;
-          const sy = s / Math.max(0.42, Math.sin(godEl));
-          const rx = Math.cos(godYaw);
-          const rz = -Math.sin(godYaw);
-          const fx = -Math.sin(godYaw);
-          const fz = -Math.cos(godYaw);
-          godTarget.x -= rx * dx * s + fx * dy * sy;
-          godTarget.z -= rz * dx * s + fz * dy * sy;
-          godTarget.x = clamp(godTarget.x, bnd.x0, bnd.x1);
-          godTarget.z = clamp(godTarget.z, bnd.z0, bnd.z1);
-        }
+        if(lookDrag)orbitBy(dx,dy);
+        else requestCamera(panManualCamera(manualPose,dx,dy,Math.max(1,wrap?.clientHeight??1),cam.fov,cameraBounds),"pan");
       };
-      function orbitBy(dx: number, dy: number) {
-        if (viewModeRef.current === "boss") return;
-        if (viewModeRef.current === "fps") {
-          camYawT -= dx * 0.0052;
-          camElT=clamp(camElT-dy*.0038,-.95,.95);
-          return;
-        }
-        godAnim=null;
-        godYaw-=dx*.0052;
-        godEl=godElevation(godEl+dy*.0038);
-        if(godAutoFit)godDistT=zoomLimit(fitGodDist(),CAMERA_ZOOM.god,godDistT);
+      function orbitBy(dx:number,dy:number){
+        requestCamera(orbitManualCamera(manualPose,dx,dy,cameraMode),"orbit");
       }
       const endPointer = (e: PointerEvent, pick: boolean) => {
         const wasTap =
@@ -4348,6 +4165,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           tap = null;
           lookDrag = false;
           canvas.style.cursor = "grab";
+          savePositions();
         } else {
           tap = null;
         }
@@ -4413,7 +4231,6 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         }
         if (
           (e.code === "Space" || e.code === "KeyF") &&
-          viewModeRef.current !== "god" &&
           propsRef.current.canControlBoss !== false &&
           !dialogueRef.current
         ) {
@@ -4436,7 +4253,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           }
           return;
         }
-        if (e.code === "KeyE" && viewModeRef.current !== "god" && !dialogueRef.current) {
+        if (e.code === "KeyE" && !dialogueRef.current) {
           const near = nearestMember(2.1);
           if (near) {
             uiRef.current.openDialogue(near.person.id);
@@ -4449,8 +4266,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           return;
         }
         if (e.code === "KeyT" && viewModeRef.current === "god") {
-          const el=godEl>1.0?godElevation(mapPlugin.godView.elevation):1.12;
-          animateGod(godTarget.clone(),godYaw,el,godAutoFit?fitGodDist(godTarget,godYaw,el):godDist);
+          const el=manualPose.elevation>1?godElevation(mapPlugin.godView.elevation):1.12;
+          requestCamera({...manualPose,elevation:el},"top-view");savePositions();
           return;
         }
         if (e.code === "Equal" || e.code === "NumpadAdd") {
@@ -4507,14 +4324,13 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       function stepBossControl(dt:number) {
         control.moving=false;control.running=false;control.manualSpeed=0;
         if(propsRef.current.canControlBoss===false||flagsRef.current.paused||dialogueRef.current){stickRef.current={right:0,forward:0};thirdMoveYaw=null;control.locomotion={grace:0,speed:0};return;}
-        const isGod=viewModeRef.current==="god";
         const keys={right:(held.has("KeyD")||held.has("ArrowRight")?1:0)-(held.has("KeyA")||held.has("ArrowLeft")?1:0),
           forward:(held.has("KeyW")||held.has("ArrowUp")?1:0)-(held.has("KeyS")||held.has("ArrowDown")?1:0)};
-        const stick=isGod?{right:0,forward:0}:stickRef.current;
+        const stick=stickRef.current;
         const usingStick=Math.hypot(stick.right,stick.forward)>.001;
-        const motion=isGod?{right:0,forward:0}:combineMovement(keys,stick);
+        const motion=combineMovement(keys,stick);
         const ix=motion.right,iz=motion.forward,mag=Math.hypot(ix,iz),a=controlledActor(),pos=a.root.position;
-        thirdMoveYaw=thirdPersonMovementYaw(thirdMoveYaw,viewModeRef.current==="boss"&&mag>=.001,camYaw);
+        thirdMoveYaw=thirdPersonMovementYaw(thirdMoveYaw,mag>=.001,manualPose.yaw);
         if(control.active&&control.destination&&control.path.length&&(mag<.001||control.seatTransition)){
           let rem=2.05*dt,travelled=0,blocked=false;
           const startX=pos.x,startZ=pos.z,dest=control.destination;
@@ -4572,7 +4388,6 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           }
           return;
         }
-        if(isGod){control.locomotion={grace:0,speed:0};return;}
         if(mag<.001){
           control.locomotion={grace:0,speed:0};
           if(control.active&&!control.persistent&&!control.pose&&performance.now()-control.lastInputAt>IDLE_RELEASE_MS)releaseControl();
@@ -4589,7 +4404,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const speed = (run ? 3.3 : 2.05) * Math.min(1, mag);
         // relativeMotion expects a direction. Apply radial strength once
         // in speed, not a second time in the vector.
-        const {x:mx,z:mz}=relativeMotion(thirdMoveYaw??camYaw,ix/mag,iz/mag);
+        const {x:mx,z:mz}=relativeMotion(thirdMoveYaw??manualPose.yaw,ix/mag,iz/mag);
         const me=a;
         const stepX = mx * speed * dt;
         const stepZ = mz * speed * dt;
@@ -4655,52 +4470,22 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         }
       }
 
-      function moveGodCam(dt: number) {
-        if (godAnim) {
-          const a = godAnim;
-          a.t += dt;
-          const t = clamp(a.t / a.sec, 0, 1);
-          const k = t * t * (3 - 2 * t);
-          godTarget.lerpVectors(a.fromT, a.toT, k);
-          godYaw = swingTo(a.fromYaw, a.toYaw, k);
-          godEl = a.fromEl + (a.toEl - a.fromEl) * k;
-          godDist = a.fromDist + (a.toDist - a.fromDist) * k;
-          if (t >= 1) godAnim = null;
-          return;
-        }
-        if (viewModeRef.current !== "god" || flagsRef.current.paused) return;
-        godDist=smoothZoom(godDist,godDistT,dt);
-        if(held.has("KeyQ")||held.has("KeyE")){
-          godYaw+=(held.has("KeyQ")?dt*1.5:0)-(held.has("KeyE")?dt*1.5:0);
-          if(godAutoFit)godDistT=zoomLimit(fitGodDist(),CAMERA_ZOOM.god,godDistT);
-        }
-        const x =
-          (held.has("KeyD") || held.has("ArrowRight") ? 1 : 0) -
-          (held.has("KeyA") || held.has("ArrowLeft") ? 1 : 0);
-        const z =
-          (held.has("KeyS") || held.has("ArrowDown") ? 1 : 0) -
-          (held.has("KeyW") || held.has("ArrowUp") ? 1 : 0);
-        const d = Math.hypot(x, z);
-        if (d > 0.05) {
-          godAutoFit=false;
-          const speed = (godDist * 0.55 * dt) / Math.max(1, d);
-          const rx = Math.cos(godYaw);
-          const rz = -Math.sin(godYaw);
-          const fx = -Math.sin(godYaw);
-          const fz = -Math.cos(godYaw);
-          godTarget.x = clamp(godTarget.x + (rx * x - fx * z) * speed, bnd.x0, bnd.x1);
-          godTarget.z = clamp(godTarget.z + (rz * x - fz * z) * speed, bnd.z0, bnd.z1);
-        }
+      function stepVisitorCamera(dt:number){
+        if(propsRef.current.canControlBoss!==false||cameraMode!=="god"||flagsRef.current.paused)return;
+        const x=(held.has("KeyD")||held.has("ArrowRight")?1:0)-(held.has("KeyA")||held.has("ArrowLeft")?1:0);
+        const z=(held.has("KeyS")||held.has("ArrowDown")?1:0)-(held.has("KeyW")||held.has("ArrowUp")?1:0);
+        const d=Math.hypot(x,z);
+        if(d>0)requestCamera(panManualCamera(manualPose,-x*dt*140/d,z*dt*140/d,Math.max(1,wrap?.clientHeight??1),cam.fov,cameraBounds),"keyboard-pan");
       }
-
       function resize() {
         const w = wrap?.clientWidth ?? 0;
         const h = wrap?.clientHeight ?? 0;
         if (!w || !h) return;
         cam.aspect = w / h;
-        cam.fov = viewModeRef.current==="boss"?thirdPersonProjection(camDist,w/h).fov:viewFov(w/h,viewModeRef.current,fpsZoom);
+        // Hand-selected target, orientation, zoom and FOV are not refit
+        // when the device rotates or the viewport resizes.
         cam.updateProjectionMatrix();
-        if(godAutoFit)godDist=godDistT=zoomLimit(fitGodDist(),CAMERA_ZOOM.god,godDistT);
+        publishManualCamera();
         profile=makeProfile(w,h);
         basePixelRatio=profile.ratio;
         pixelRatio=Math.max(profile.minRatio,Math.min(pixelRatio,basePixelRatio));
@@ -4710,7 +4495,6 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       const ro = new ResizeObserver(resize);
       ro.observe(wrap);
       resize();
-      if(godAutoFit)overview(true);
       applyVisibility();
       {const desired=desiredStations(),now=performance.now();
        for(const a of actors){stepActorMotion(a,0,desired,now);updateActorPose(a,0,now);}}
@@ -4721,8 +4505,9 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       sceneApiRef.current = {
         setMode,
         switchPerson,
-        setFloorFocus: () => {applyVisibility();if(viewModeRef.current==="god")overview(true);savePositions();},
+        setFloorFocus: () => {applyVisibility();publishManualCamera();savePositions();},
         overview: () => overview(),
+        focusPerson,
         resumePatrol:()=>releaseControl(),
         openDialogue: (memberId) => {
           dialogueMemberId = memberId;
@@ -4769,7 +4554,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           v3.set(pos.x, pos.y + 1.62, pos.z).project(cam);
           const otherFloor =
             viewModeRef.current !== "god" &&
-            Math.abs(pos.y - controlledActor().root.position.y) > 2;
+            Math.abs(pos.y - (manualPose.target[1]-THIRD_PERSON.lookHeight)) > 2;
           const visible =
             !otherFloor && a.root.visible &&
             v3.z > -1 &&
@@ -4931,7 +4716,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           ambientChat();
         }
         stepSparks();
-        moveGodCam(dt);
+        stepVisitorCamera(dt);
         for(const object of mountedObjects)object.update({attentionCount:propsRef.current.attentionCount??0,
           musicPlaying:flagsRef.current.musicPlaying,time:globalT,dt,reduced});
         // Zone rings breathe in god view.
@@ -4939,11 +4724,10 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           const pulse = 1 + 0.08 * Math.sin(globalT * 2.6);
           ringGroup.children.forEach((ring) => ring.scale.set(pulse, pulse, 1));
         }
-        // FPS: hide the controlled person's own model/root so you
-        // never see their front; everyone else stays visible.
+        // A free camera shows the controlled model as any other actor.
+        // Only the explicitly selected God floor limits visibility.
         for (const a of actors) {
           const hide =
-            (viewModeRef.current==="fps"&&a.person.id===controlledIdRef.current)||
             (viewModeRef.current==="god"&&floorFocusRef.current!=="all"&&
               clamp(Math.round(a.root.position.y/FH),0,mapPlugin.floors-1)!==Number(floorFocusRef.current));
           a.root.visible = !hide;
@@ -4952,7 +4736,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         if(taskBoards?.update(propsRef.current.taskBoardRows))
           canvas.dataset.taskBoards=JSON.stringify(taskBoards.snapshot());
         const simEnd=sampleCpu?performance.now():0;
-        applyCamera(dt);
+        applyCamera();
         if(officeDisplays?.update(cam,ms,reduced||flagsRef.current.paused||propsRef.current.worldHold||!propsRef.current.worldActive))
           canvas.dataset.officeDisplays=JSON.stringify(officeDisplays.snapshot());
         // Resize the drawing buffer BEFORE drawing the same frame. A post-
@@ -5079,7 +4863,6 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         }
         for(const object of mountedObjects.splice(0))object.unmount();
         staticBatches?.dispose();
-        rearFade.clear();
         officeDisplays?.dispose();
         taskBoards?.dispose();
         disposeObjectTrees(templateGltf?[scene,templateGltf.scene]:[scene]);
@@ -5169,6 +4952,9 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             aria-expanded={settingsOpen} aria-controls={hudId+"-settings"}
             className="rounded-full shadow-lg backdrop-blur-md"
             onClick={()=>settingsOpen?closeSettings():setSettingsOpen(true)}/>
+          {canControlBoss&&<SceneHudButton icon="focus" label="重置视角到当前人物（仅一次）"
+            className="rounded-full shadow-lg backdrop-blur-md" disabled={!sceneReady||loadStatus.stage!=="ready"||paused||!!dialogue}
+            onClick={()=>{closeHud();sceneApiRef.current?.focusPerson();}}/>}
           {settingsOpen&&<div id={hudId+"-settings"} role="region" aria-label="场景设置图标" className="max-w-full flex flex-col gap-1.5 rounded-2xl bg-[var(--scene-hud-panel)] p-2 shadow-2xl ring-1 ring-white/15 backdrop-blur-md">
             <div className="flex flex-wrap gap-1.5 justify-end" role="group" aria-label="场景选项">
               <SceneHudButton ref={infoButton} icon="info" label="地图信息 · 展开或收起" active={hudPanel==="info"} aria-expanded={hudPanel==="info"} aria-controls={hudId+"-info"} onClick={()=>toggleHud("info")}/>
@@ -5177,9 +4963,10 @@ function OfficeSceneRuntime(props: RuntimeProps) {
               <SceneHudButton ref={qualityButton} icon={props.qualityMode==="hd"?"hd":props.qualityMode==="balanced"?"balanced":"quality"} label="切换画质档位" active={qualityMenuOpen} aria-expanded={qualityMenuOpen} aria-controls={hudId+"-quality"} onClick={()=>{setHudPanel(null);setMapMenuOpen(false);setQualityMenuOpen(open=>!open);}}/>
             </div>
             <div className="flex flex-wrap justify-end gap-1.5 border-t border-white/10 pt-1.5" role="group" aria-label="视角切换">
-              <SceneHudButton icon="eye" label={`${controlledPerson?.name??"安静"}FPS第一人称视角`} active={viewMode==="fps"} aria-pressed={viewMode==="fps"} disabled={!canControlBoss} onClick={()=>{closeHud();switchMode("fps");}}/>
-              <SceneHudButton icon="third" label={`${controlledPerson?.name??"安静"}第三人称视角`} active={viewMode==="boss"} aria-pressed={viewMode==="boss"} disabled={!canControlBoss} onClick={()=>{closeHud();switchMode("boss");}}/>
-              <SceneHudButton icon="god" label="上帝视角俯瞰全屋" active={viewMode==="god"} aria-pressed={viewMode==="god"} onClick={()=>{closeHud();switchMode("god");}}/>
+              <SceneHudButton icon="eye" label="低机位自由镜头" active={viewMode==="fps"} aria-pressed={viewMode==="fps"} disabled={!canControlBoss} onClick={()=>{closeHud();switchMode("fps");}}/>
+              <SceneHudButton icon="third" label="自由镜头（手动控制）" active={viewMode==="boss"} aria-pressed={viewMode==="boss"} disabled={!canControlBoss} onClick={()=>{closeHud();switchMode("boss");}}/>
+              <SceneHudButton icon="god" label="全屋俯瞰（一次定位）" active={viewMode==="god"} aria-pressed={viewMode==="god"} onClick={()=>{closeHud();if(viewMode==="god")sceneApiRef.current?.overview();else switchMode("god");}}/>
+
             </div>
             {viewMode==="god"&&map.floors>1&&<div role="group" aria-label="楼层显示" className="flex flex-wrap justify-end gap-1.5 border-t border-white/10 pt-1.5">
               {(["all","0","1"] as const).map(focus=><SceneHudButton key={focus} icon={focus==="all"?"all":focus==="0"?"floor1":"floor2"} label={focus==="all"?"显示双层全屋":`只看${Number(focus)+1}F`} active={floorFocus===focus} aria-pressed={floorFocus===focus} onClick={()=>switchFloorFocus(focus)}/>)}
@@ -5202,8 +4989,9 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           <p role="status" className="mt-2 rounded-lg bg-[var(--scene-hud-notice)] p-2 text-xs font-bold text-[color:var(--scene-hud-ink)]">{!canControlBoss?"观察模式":controlledAuto?`${controlledPerson?.name??"安静"}自由活动巡逻中`:`你正在控制${controlledPerson?.name??"安静"} · 点击地面或摇杆移动`}</p>
           {canControlBoss&&!controlledAuto&&<SceneHudButton icon="auto" label="恢复自由巡逻" onClick={()=>sceneApiRef.current?.resumePatrol()}/>}
           <ul className="mt-2 space-y-1.5 text-xs leading-relaxed text-[#5c5546]">
-            <li><b>人物视角：</b>点击或轻触可走地面自动寻路，虚拟摇杆连续移动、松手停下，PC也可用WASD；FPS 可上下左右环视、滚轮或捏合调焦距；第三人称固定在人物后脑勺方向，跟随实际转向，滚轮或捏合调节远近；拖动不会绕人物旋转（遇障碍仅临时缩短安全距离，离开后恢复你的设定）。空格跳跃。</li>
-            <li><b>上帝视角：</b>拖动平移，右键或双指环视与缩放，点区域圆环跳转，楼层图标切换。</li>
+            <li><b>人物：</b>短点地面寻路，摇杆或 WASD 移动，空格跳跃。人物移动、转身、上下楼或切换人物，镜头都不会跟随。</li>
+            <li><b>自由镜头：</b>左键或单指拖动平移，右键或双指拖动旋转，滚轮或捏合缩放。遇墙停止，不自动推近或回正。准星一次重置默认视角；低机位和全屋是手动预设。</li>
+            <li><b>全屋：</b>点区域圆环一次跳转，楼层图标只切换可见层，再点全屋才重新取景。</li>
             <li><b>互动：</b>附近可用座位/工位会有微光，点击后走过去坐下或操作；地面点击可起身。点击人物与物件的既有功能保留。</li>
             <li><b>画质：</b>齿轮里的钻石图标切换自动、精细、高清；若设备卡顿自动保护可恢复。</li>
           </ul>
@@ -5228,7 +5016,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         {mapSwitchNotice&&<div role={mapSwitchNotice.failed?"alert":"status"} className="pointer-events-auto self-end max-w-64 rounded-xl bg-[#fffaf0]/95 px-3 py-2 text-[11px] font-medium text-[color:var(--scene-hud-ink)] shadow-lg">{mapSwitchNotice.text}</div>}
       </div>
 
-      {canControlBoss&&props.worldActive&&viewMode!=="god"&&!settingsOpen&&!dialogue&&!paused&&!webglError&&sceneReady&&loadStatus.stage==="ready"&&
+      {canControlBoss&&props.worldActive&&!settingsOpen&&!dialogue&&!paused&&!webglError&&sceneReady&&loadStatus.stage==="ready"&&
         <VirtualJoystick key={mapId+":"+controlledId+":"+viewMode}
           onChange={motion=>{stickRef.current=motion;}}
           style={{left:"max(14px, env(safe-area-inset-left, 0px))",bottom:`calc(${safeBottom} + 82px)`}}/>}

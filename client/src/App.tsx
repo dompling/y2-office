@@ -18,7 +18,7 @@ import { api, type ApiResponse } from "./api";
 import type { HotspotId, OfficeSceneProps, SceneSpeech } from "./OfficeScene";
 import {currentTaskBoardRows} from "./engine/taskBoardData";
 import { MusicDrawer, useMusicPlayer } from "./MusicPlayer";
-import { BOSS_AVATAR, avatarForMember } from "./avatars";
+import { BOSS_AVATAR, avatarForMember, onAvatarError } from "./avatars";
 
 const FIELDS = actionFields<typeof Actions>();
 
@@ -444,7 +444,7 @@ export function App() {
       // Storage unavailable: selection just won't persist.
     }
     setHudExpanded(false);
-    showNotice(`已切到${name}的FPS视角，你来操作${name}`);
+    showNotice(`正在操作${name} · 镜头保持不变`);
   };
   // WeChat-style toast: fades in at screen centre, holds ~1.5s, fades out.
   useEffect(() => {
@@ -1085,7 +1085,7 @@ export function App() {
       >
         {avatar ? (
           <img loading="lazy" decoding="async"
-            src={avatar.url}
+            src={avatar.url} onError={onAvatarError}
             alt=""
             className="h-10 w-10 shrink-0 rounded-xl object-cover"
             style={{ objectPosition: avatar.objPos, boxShadow: `0 0 0 2px ${member.color}` }}
@@ -1217,7 +1217,7 @@ export function App() {
               >
                 {avatar ? (
                   <img loading="lazy" decoding="async"
-                    src={avatar.url}
+                    src={avatar.url} onError={onAvatarError}
                     alt=""
                     className={`h-6 w-6 rounded-full object-cover ${hasSpoke ? "" : "opacity-40 grayscale"}`}
                     style={{
@@ -1352,7 +1352,7 @@ export function App() {
             <div key={opinion.id} className="flex items-start gap-2.5 rounded-2xl bg-[var(--surface)]/80 px-3 py-2.5">
               {avatar ? (
                 <img loading="lazy" decoding="async"
-                  src={avatar.url}
+                  src={avatar.url} onError={onAvatarError}
                   alt=""
                   className="h-8 w-8 shrink-0 rounded-full object-cover"
                   style={{ objectPosition: avatar.objPos, boxShadow: `0 0 0 1.5px ${color}` }}
@@ -1542,7 +1542,7 @@ export function App() {
                 onClick={() => setOpinionAuthorId(0)}
               >
                 <img loading="lazy" decoding="async"
-                  src={BOSS_AVATAR.url}
+                  src={BOSS_AVATAR.url} onError={onAvatarError}
                   alt=""
                   className="h-7 w-7 rounded-full object-cover"
                   style={{ objectPosition: BOSS_AVATAR.objPos, boxShadow: "0 0 0 1.5px #ffffff" }}
@@ -1564,7 +1564,7 @@ export function App() {
                   >
                     {avatar ? (
                       <img loading="lazy" decoding="async"
-                        src={avatar.url}
+                        src={avatar.url} onError={onAvatarError}
                         alt=""
                         className="h-7 w-7 rounded-full object-cover"
                         style={{ objectPosition: avatar.objPos, boxShadow: `0 0 0 1.5px ${member.color}` }}
@@ -2278,7 +2278,7 @@ export function App() {
           <div className="flex items-center gap-3 rounded-3xl bg-[var(--coral)] px-4 py-3 text-white shadow-lg">
             <span className="block h-12 w-12 shrink-0 overflow-hidden rounded-full border-[3px] border-white bg-white">
               <img loading="lazy" decoding="async"
-                src={BOSS_AVATAR.url}
+                src={BOSS_AVATAR.url} onError={onAvatarError}
                 alt="老板安静的头像"
                 className="h-full w-full object-cover"
                 style={{ objectPosition: BOSS_AVATAR.objPos }}
@@ -2736,7 +2736,7 @@ export function App() {
           <div className="flex items-center gap-3">
             {avatar ? (
               <img loading="lazy" decoding="async"
-                src={avatar.url}
+                src={avatar.url} onError={onAvatarError}
                 alt={`${member.name} 的头像`}
                 className="h-14 w-14 shrink-0 rounded-2xl object-cover"
                 style={{ objectPosition: avatar.objPos, boxShadow: `0 0 0 3px ${member.color}` }}
@@ -3122,7 +3122,7 @@ export function App() {
                 aria-label={
                   readOnly
                     ? `展开团队头像（共 ${members.length + 1} 人）`
-                    : `展开团队头像，切换视角和操作人物（共 ${members.length + 1} 人）`
+                    : `展开团队头像，切换操作人物（共 ${members.length + 1} 人）`
                 }
                 aria-expanded={false}
                 className="pop-in flex min-h-0 items-center rounded-full bg-[#1f2d38]/60 py-1 pl-1 pr-1.5 shadow-2xl ring-1 ring-white/35 backdrop-blur-md transition-transform active:scale-95"
@@ -3135,7 +3135,7 @@ export function App() {
                   style={{ zIndex: members.length + 1 }}
                 >
                   <img
-                    src={BOSS_AVATAR.url}
+                    src={BOSS_AVATAR.url} onError={onAvatarError}
                     alt=""
                     className="h-full w-full object-cover"
                     style={{ objectPosition: BOSS_AVATAR.objPos }}
@@ -3155,7 +3155,7 @@ export function App() {
                     >
                       {avatar ? (
                         <img
-                          src={avatar.url}
+                          src={avatar.url} onError={onAvatarError}
                           alt=""
                           className="h-full w-full object-cover"
                           style={{ objectPosition: avatar.objPos }}
@@ -3187,7 +3187,7 @@ export function App() {
                   <p className="min-w-0 flex-1 truncate text-[11px] font-bold text-white/85">
                     {readOnly
                       ? "点头像看成员卡"
-                      : "点谁，就切到谁的FPS视角 · 你来操作谁"}
+                      : "点头像切换操作人物 · 镜头保持不变"}
                   </p>
                   <button
                     type="button"
@@ -3205,7 +3205,7 @@ export function App() {
                     aria-label={
                       readOnly
                         ? "老板安静，打开团队"
-                        : `切换到安静FPS视角并操作安静${controlledId === 0 ? "（当前操作中）" : ""}`
+                        : `切换到安静并操作安静${controlledId === 0 ? "（当前操作中）" : ""}`
                     }
                     aria-pressed={!readOnly && controlledId === 0}
                     className="flex min-w-0 flex-1 flex-col items-center gap-0.5 transition-transform active:scale-90"
@@ -3228,7 +3228,7 @@ export function App() {
                       }}
                     >
                       <img
-                        src={BOSS_AVATAR.url}
+                        src={BOSS_AVATAR.url} onError={onAvatarError}
                         alt=""
                         className="h-full w-full object-cover"
                         style={{ objectPosition: BOSS_AVATAR.objPos }}
@@ -3254,7 +3254,7 @@ export function App() {
                         aria-label={
                           readOnly
                             ? `${member.name}，${STATUS_LABEL[member.status]}，打开成员卡`
-                            : `切换到${member.name}FPS视角并操作${member.name}${selected ? "（当前操作中）" : ""}`
+                            : `切换到${member.name}并操作${member.name}${selected ? "（当前操作中）" : ""}`
                         }
                         aria-pressed={selected}
                         className="flex min-w-0 flex-1 flex-col items-center gap-0.5 transition-transform active:scale-90"
@@ -3277,7 +3277,7 @@ export function App() {
                         >
                           {avatar ? (
                             <img
-                              src={avatar.url}
+                              src={avatar.url} onError={onAvatarError}
                               alt=""
                               className="h-full w-full rounded-full object-cover"
                               style={{ objectPosition: avatar.objPos }}

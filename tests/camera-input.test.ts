@@ -182,8 +182,42 @@ test("new owner defaults to rear third-person and valid prior views survive reop
   for(const mode of [undefined,null,"bad",{}])assert.equal(initialCameraMode(true,undefined,mode,undefined),"boss");
   assert.equal(initialCameraMode(true,undefined,"fps",1),"boss");
   assert.equal(initialCameraMode(true,undefined,"god",1),"god");
-  for(const mode of ["boss","fps","god"])assert.equal(initialCameraMode(true,undefined,mode,3),mode);
+  for(const mode of ["boss","fps","god"])assert.equal(initialCameraMode(true,"god",mode,4),mode);
+  assert.equal(initialCameraMode(true,undefined,"fps",3),"boss");
   assert.equal(initialCameraMode(true,undefined,"bad",3),"boss");
-  assert.equal(initialCameraMode(true,"fps","god",3),"fps");
+  assert.equal(initialCameraMode(true,"fps","god",3),"god");
+  assert.equal(initialCameraMode(true,"god",undefined,undefined),"boss");
   assert.equal(initialCameraMode(false,"fps","boss",3),"god");
+});
+
+import {cameraPosition,cameraDirection,cameraElevation,panManualCamera,orbitManualCamera,zoomManualCamera,restoreManualCamera,savedManualCamera,type ManualCameraPose} from "../client/src/engine/cameraInput";
+const manualBounds={x0:-8,x1:8,y0:0,y1:7.6,z0:-6,z1:6};
+const manual:ManualCameraPose={target:[0,.93,1],yaw:Math.PI,elevation:.34,distance:4.15,zoomDistance:4.15};
+test("manual camera depends only on its world pose, not actor coordinates",()=>{
+ const before=savedManualCamera(manual);
+ for(let i=0;i<100;i++){
+   const actor={x:Math.sin(i),y:i/25,z:i,heading:i};
+   void actor;
+   assert.deepEqual(savedManualCamera(manual),before);
+ }
+ assert.ok(Math.abs(Math.hypot(...cameraDirection(manual.yaw,manual.elevation))-1)<1e-9);
+ assert.ok(Math.abs(Math.hypot(...cameraPosition(manual).map((x,i)=>x-manual.target[i]!))-manual.distance)<1e-9);
+});
+test("manual pan preserves orientation and zoom, orbit preserves target",()=>{
+ const moved=panManualCamera(manual,40,-30,844,65,manualBounds);
+ assert.notDeepEqual(moved.target,manual.target);assert.equal(moved.yaw,manual.yaw);assert.equal(moved.distance,manual.distance);
+ const turned=orbitManualCamera(moved,60,20,"boss");
+ assert.deepEqual(turned.target,moved.target);assert.notEqual(turned.yaw,moved.yaw);assert.notEqual(turned.elevation,moved.elevation);
+ assert.equal(turned.zoomDistance,moved.zoomDistance);assert.equal(cameraElevation(5,"boss"),1.17);
+ const clamped=panManualCamera(manual,1e6,1e6,390,65,manualBounds);
+ assert.ok(clamped.target[0]>=manualBounds.x0&&clamped.target[0]<=manualBounds.x1&&clamped.target[2]>=manualBounds.z0&&clamped.target[2]<=manualBounds.z1);
+});
+test("manual zoom settles on input only and restore validates actual world position",()=>{
+ const near=zoomManualCamera(manual,2,"boss");
+ assert.ok(near.distance<manual.distance);assert.equal(near.distance,near.zoomDistance);
+ const back=zoomManualCamera(near,.5,"boss");assert.ok(Math.abs(back.distance-manual.distance)<1e-9);
+ const stored=savedManualCamera(near);assert.deepEqual(restoreManualCamera(stored,"boss",manualBounds),near);
+ assert.equal(restoreManualCamera({...stored,position:[0,0,0]},"boss",manualBounds),null);
+ assert.equal(restoreManualCamera({...stored,target:[999,0,0]},"boss",manualBounds),null);
+ assert.equal(restoreManualCamera({...stored,distance:NaN},"boss",manualBounds),null);
 });
