@@ -187,7 +187,7 @@ export const y2OfficeMap: OfficeMapPlugin = {
     { floor: 1, x: -6.96, z: -5.79, r: 0.36, label: "plant" },
     { floor: 1, x: -6.78, z: 5.37, r: 0.38, label: "plant" },
   ],
-  stair: { x0: 5.74, x1: 7.64, centerX: 6.69, zBottom: 4.55, zTop: -3.06, treads:20,railClearance:.60,tailLift:65*PI/180 },
+  stair: { x0: 5.74, x1: 7.64, centerX: 6.69, zBottom: 4.55, zTop: -3.06, treads:20,railClearance:.60,tailLift:65*PI/180,pickTreads:{group:"stairs",materialPrefixes:["F07 /","F18 /"]} },
   zones: [
     { id: "lobby", name: "前厅", floor: 0, point: [0.1, 4.3], look: [-2.84, -2.56], ring: true },
     { id: "work", name: "工位", floor: 0, point: [-1.55, -2.35], look: [-5.35, -3.64], ring: true },

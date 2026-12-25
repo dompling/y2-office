@@ -263,6 +263,32 @@ test("office rounded furniture replaces exact GLB primitives without moving seat
   const binary=Buffer.concat([head,encoded,Buffer.alloc(pad,32),tail]);
   const gltf=await new GLTFLoader().parseAsync(binary.buffer.slice(binary.byteOffset,binary.byteOffset+binary.byteLength),"");
   gltf.scene.updateMatrixWorld(true);
+  // Exercise actual source tread and front-riser triangles at all 20 levels.
+  const {stairClickTarget}=await import("../client/src/engine/directionalNavigation");
+  const stair=office.stair!,authored=stair.pickTreads!;
+  const pack=new MapPackIndex(office.id,gltf.scene,office.nodeGroups);
+  const srcTreads:THREE.Mesh[]=[];
+  for(const g of pack.group(authored.group))g.traverse(o=>{
+    if(o instanceof THREE.Mesh&&!Array.isArray(o.material)&&authored.materialPrefixes.some(p=>o.material.name.startsWith(p)))srcTreads.push(o);
+  });
+  assert.ok(srcTreads.length===2);
+  const width=(stair.zBottom-stair.zTop)/stair.treads!,rise=office.floorHeight/stair.treads!;
+  const fromHit=(hit:THREE.Intersection)=>{
+    assert.ok(hit.face);
+    return stairClickTarget(stair,office.floorHeight,hit.point,hit.face.normal.clone().applyMatrix3(new THREE.Matrix3().getNormalMatrix(hit.object.matrixWorld)).normalize(),true);
+  };
+  for(let i=0;i<20;i++){
+    const z=stair.zBottom-(i+.5)*width,y=(i+1)*rise;
+    const top=new THREE.Raycaster(new THREE.Vector3(stair.centerX,y+.09,z),new THREE.Vector3(0,-1,0)).intersectObjects(srcTreads,false)[0];
+    assert.ok(top,"actual tread top "+i);
+    const selected=fromHit(top);assert.ok(selected&&Math.abs(selected.y-y)<1e-5,"selected actual tread "+i);
+    {
+      const front=new THREE.Raycaster(new THREE.Vector3(stair.centerX,y-rise/2,stair.zBottom-i*width+.1),new THREE.Vector3(0,0,-1)).intersectObjects(srcTreads,false)[0];
+      assert.ok(front,"actual front riser "+i);
+      const selectedFront=fromHit(front);assert.ok(selectedFront&&Math.abs(selectedFront.y-y)<1e-5,"selected actual front riser "+i+" "+JSON.stringify(front.point));
+    }
+  }
+  console.log("OFFICE CLICK 20 actual tread tops + 20 actual front risers selected correct height");
   const before=new Map<THREE.Mesh,{geo:THREE.BufferGeometry;matrix:THREE.Matrix4;bounds:THREE.Box3;name:string}>();
   gltf.scene.traverse(o=>{if(o instanceof THREE.Mesh){o.geometry.computeBoundingBox();before.set(o,{geo:o.geometry,matrix:o.matrixWorld.clone(),bounds:o.geometry.boundingBox!.clone(),name:o.name});}});
   const screen=[...before.keys()].find(m=>!Array.isArray(m.material)&&m.material.name==="Board / studio tasks")!;
