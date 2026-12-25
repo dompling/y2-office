@@ -67,6 +67,8 @@ import { applyMapArtDirection,applyMapFurniture,mapHudPalette } from "./engine/m
 import { CAMERA_LOCK_KEY,readCameraLock,cameraFollowActive,followCameraTarget,followCameraDistance,pointDistance,stairFollowLimit } from "./engine/cameraFollow";
 import { CameraBlockerIndex } from "./engine/cameraBlockerIndex";
 import { OcclusionFadeController } from "./engine/occlusionFade";
+import { MapSurroundings } from "./engine/mapSurroundings";
+import { getThemeAtmosphere, resolveSceneTheme, resolveSurroundingsEnabled } from "./engine/themeAtmosphere";
 import {actorFloor,godActorVisible,godFloorBounds,centerGodFloor,fitGodFloor,type FloorFocus,type ActorFloor} from "./engine/godFloorView";
 import { nextWalkSurface, walkSurfaceHeight, walkSupportContains, raisedWalkingHeight, stairBlockedOnFloor, stairEnvelope, stairHeight, stairInterior, stairLane, stairBodyHeading, stairTravelHeading, stairTreadCenter } from "./engine/navigationSurface";
 import { furthestDirectionalGround,projectedGroundIntent,stairClickTarget } from "./engine/directionalNavigation";
@@ -1048,7 +1050,45 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           skyGroup.add(ocean);
         }
       }
-      skyGroup.visible = cameraMode !== "god";
+      const surroundingsEnabled = resolveSurroundingsEnabled(window.location.search);
+      let surroundings: MapSurroundings | null = null;
+      let surroundingsTimer: number | null = null;
+      let themeObserver: MutationObserver | null = null;
+      const applySurroundingsTheme = () => {
+        if (!surroundingsEnabled) return;
+        const theme = resolveSceneTheme(document.documentElement.dataset.officeTheme);
+        const atm = getThemeAtmosphere(mapPlugin.id, theme);
+        scene.background = new THREE.Color(atm.background);
+        scene.fog = new THREE.FogExp2(atm.fogColor, atm.fogDensity);
+        surroundings?.applyTheme(theme);
+      };
+      const scheduleSurroundingsMount = () => {
+        if (!surroundingsEnabled || surroundings || surroundingsTimer !== null) return;
+        surroundingsTimer = window.setTimeout(() => {
+          surroundingsTimer = null;
+          if (disposed || surroundings) return;
+          const theme = resolveSceneTheme(document.documentElement.dataset.officeTheme);
+          surroundings = new MapSurroundings({
+            mapId: mapPlugin.id,
+            bounds: { x0: bnd.x0, x1: bnd.x1, z0: bnd.z0, z1: bnd.z1 },
+            oceanY: env.sky?.oceanY,
+            theme,
+          });
+          scene.add(surroundings.group);
+          applySurroundingsTheme();
+          const b = surroundings.getBudget();
+          canvas.dataset.surroundingsEnabled = "true";
+          canvas.dataset.surroundingsDrawCalls = String(b.drawCalls);
+          canvas.dataset.surroundingsTriangles = String(b.triangles);
+          if (typeof MutationObserver !== "undefined" && !themeObserver) {
+            themeObserver = new MutationObserver(() => applySurroundingsTheme());
+            themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-office-theme"] });
+          }
+        }, 0);
+      };
+      canvas.dataset.surroundingsEnabled = String(surroundingsEnabled);
+      canvas.dataset.surroundingsDrawCalls = "0";
+      skyGroup.visible = surroundingsEnabled ? true : cameraMode !== "god";
       scene.add(skyGroup);
 
       // ---------------------------------------------------------- collision
@@ -2259,7 +2299,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         ringGroup.visible = god;
         for(const o of floorSpecific) o.visible=!god||displayedFloorFocus==="all"||Number(displayedFloorFocus)===o.userData.mapFloor;
         for(const object of mountedObjects)object.root.visible=!god||displayedFloorFocus==="all"||Number(displayedFloorFocus)===object.root.userData.mapFloor;
-        skyGroup.visible = !god;
+        skyGroup.visible = surroundingsEnabled ? true : !god;
         // No global clip plane: it used to clip actors and the portal,
         // bookshelf, lobby prints and elevator when near the front wall.
         // Map plugin explicitly hides shell/backdrop nodes only.
@@ -5245,7 +5285,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         // play applies to the visible world only. Require collision/props,
         // initialized safe camera, the actual selected role and a real frame.
         if(!worldPlayable&&submittedFrame&&cameraInitialized&&((mapPrepared&&propsRef.current.worldActive&&readyRoles.has(controlledActor().person.id))||worldAssetsReady)){
-          worldPlayable=true;canvas.dataset.worldPlayable="true";perf.mark("first-playable-frame");setPlayable(true);
+          worldPlayable=true;canvas.dataset.worldPlayable="true";perf.mark("first-playable-frame");setPlayable(true);scheduleSurroundingsMount();
           if(propsRef.current.worldActive)finishStartup("playable");
           firstPlayableWake?.();
         }
@@ -5365,7 +5405,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           if(actor.mixer) actor.mixer.uncacheRoot(actor.mixer.getRoot());
         }
         for(const object of mountedObjects.splice(0))object.unmount();
-        occlusionFade.dispose();staticBatches?.dispose();
+        if(surroundingsTimer!==null){window.clearTimeout(surroundingsTimer);surroundingsTimer=null;}themeObserver?.disconnect();themeObserver=null;surroundings?.dispose();surroundings=null;occlusionFade.dispose();staticBatches?.dispose();
         officeDisplays?.dispose();
         taskBoards?.dispose();
         disposeObjectTrees(templateGltf?[scene,templateGltf.scene]:[scene]);
