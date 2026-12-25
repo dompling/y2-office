@@ -56,23 +56,27 @@ import { disposeObjectTrees } from "./plugins/disposal";
 import { decodeEmbeddedTexture,disposeDecodedTexture,parseEmbeddedGltf } from "./plugins/embeddedTextures";
 import { qualityProfile, QUALITY_LABEL, readRenderQuality, saveRenderQuality, slowManualFrames, textureAnisotropy, readNativeAA, alphaCoverageAllowed, aaDisplaySampling, hasNativeMsaa, knownNoMsaa, type RenderQuality } from "./plugins/quality";
 import { MapPackIndex } from "./plugins/mapPack";
-import {initialCameraMode, relativeMotion, THIRD_PERSON, thirdPersonMovementYaw, godElevation, godFitDistance, isTap, viewFov, manualViewFov, CAMERA_ZOOM, zoomLimit, wheelZoom, classifyGesture, cameraPosition, cameraDirection, cameraElevation, indoorCameraLimit, cameraZoomLimits, panManualCamera, orbitManualCamera, zoomManualCamera, restoreManualCamera, savedManualCamera, type ManualCameraPose, type SavedManualCamera, type CameraPoint } from "./engine/cameraInput";
+import {initialCameraMode, relativeMotion, THIRD_PERSON, thirdPersonMovementYaw, godElevation, godFitDistance, isTap, viewFov, manualViewFov, CAMERA_ZOOM, zoomLimit, wheelZoom, classifyGesture, cameraPosition, cameraDirection, cameraElevation, indoorCameraLimit, cameraZoomLimits, panManualCamera, orbitManualCamera, zoomManualCamera, scaleZoom, restoreManualCamera, savedManualCamera, type ManualCameraPose, type SavedManualCamera, type CameraPoint } from "./engine/cameraInput";
 import {OfficeDisplays} from "./engine/officeDisplays";
 import {TaskBoardDisplay} from "./engine/taskBoardDisplay";
 import type {TaskBoardRow} from "./engine/taskBoardData";
 import { applyMapArtDirection,applyMapFurniture,mapHudPalette } from "./engine/mapArtDirection";
+import { CAMERA_LOCK_KEY,readCameraLock,cameraFollowActive,followCameraTarget,followCameraDistance,pointDistance,stairFollowLimit } from "./engine/cameraFollow";
+import { CameraBlockerIndex } from "./engine/cameraBlockerIndex";
 import { nextWalkSurface, stairBlockedOnFloor, stairEnvelope, stairHeight, stairInterior, stairLane, stairBodyHeading, stairTreadCenter } from "./engine/navigationSurface";
 import { furthestDirectionalGround,projectedGroundIntent,stairClickTarget } from "./engine/directionalNavigation";
 import { mountSceneObject, type MountedSceneObject } from "./plugins/sceneObjectsRuntime";
 
 const FIELDS = actionFields<typeof Actions>();
-type HudIconName="gear"|"info"|"help"|"eye"|"third"|"god"|"map"|"quality"|"all"|"floor1"|"floor2"|"office"|"island"|"rocket"|"auto"|"balanced"|"hd"|"close"|"focus";
+type HudIconName="gear"|"info"|"help"|"eye"|"third"|"god"|"map"|"quality"|"all"|"floor1"|"floor2"|"office"|"island"|"rocket"|"auto"|"balanced"|"hd"|"close"|"focus"|"lock"|"unlock";
 function SceneHudIcon({name}:{name:HudIconName}){
   let shape;
   switch(name){
     case "gear":shape=<><path d="M10 3h4l.7 2.6 2 .9 2.4-1.2 2 3.4-1.8 2v2.5l1.8 2-2 3.4-2.4-1.2-2 .9L14 21h-4l-.7-2.7-2-.9-2.4 1.2-2-3.4 1.8-2v-2.5l-1.8-2 2-3.4 2.4 1.2 2-.9z"/><circle cx="12" cy="12" r="3.2"/></>;break;
     case "info":shape=<><circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10h.01" strokeWidth="2.5"/></>;break;
     case "help":shape=<><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 4.4 2.65c-1 .55-1.4 1-1.4 2.35m0 3h.01" strokeWidth="2"/></>;break;
+    case "lock":shape=<><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3m-4 5v2"/></>;break;
+    case "unlock":shape=<><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 7.8-1.2M12 15v2"/></>;break;
     case "focus":shape=<><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/><path d="M12 2v4m0 12v4M2 12h4m12 0h4"/></>;break;
     case "eye":shape=<><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z"/><circle cx="12" cy="12" r="2.7"/></>;break;
     case "third":shape=<><circle cx="9" cy="7" r="3"/><path d="M3 20v-3a6 6 0 0 1 12 0v3H3z"/><rect x="16" y="5" width="6" height="5" rx="1"/><path d="m16 8-3 1"/></>;break;
@@ -424,6 +428,8 @@ interface RuntimeProps extends Props {
   worldId:string;
   worldActive:boolean;
   worldHold:boolean;
+  cameraLocked:boolean;
+  onCameraLockChange:(locked:boolean)=>void;
   initialView?:ViewMode;
   preflightMs?:number;
   prepared?:PreparedAssets<GLTF>;
@@ -452,6 +458,15 @@ export function OfficeScene(props: Props) {
   const [staging,setStaging]=useState<WorldSlot|null>(null);
   const [notice,setNotice]=useState<{text:string;failed:boolean}|null>(null);
   const [qualityMode,setQualityMode]=useState<RenderQuality>(readRenderQuality);
+  // Preserve the explicit preference across all world transactions. The old
+  // format had no lock switch, so missing/legacy settings start locked.
+  const [cameraLocked,setCameraLocked]=useState(()=>{
+    try{return readCameraLock(window.localStorage.getItem(CAMERA_LOCK_KEY));}catch{return true;}
+  });
+  function chooseCameraLock(locked:boolean){
+    setCameraLocked(locked);
+    try{window.localStorage.setItem(CAMERA_LOCK_KEY,locked?"on":"off");}catch{}
+  }
   const [qualityNotice,setQualityNotice]=useState<string|null>(null);
   function chooseQuality(mode:RenderQuality,reason?:string){
     setQualityMode(mode);saveRenderQuality(mode);setQualityNotice(reason??null);
@@ -527,6 +542,7 @@ export function OfficeScene(props: Props) {
       <OfficeSceneRuntime {...props} speeches={isActive?props.speeches:undefined} musicPlaying={isActive&&props.musicPlaying}
         worldId={slot.id} worldActive={isActive} worldHold={isActive&&!!staging} initialView={slot.initialView} preflightMs={slot.preflightMs} prepared={slot.prepared} preflightBuildingParses={slot.preflightBuildingParses} preflightObjectParses={slot.preflightObjectParses}
         mapNotice={isActive?notice:null} onMapRequest={requestMap}
+        cameraLocked={cameraLocked} onCameraLockChange={locked=>{if(world.active.key===slot.key)chooseCameraLock(locked);}}
         qualityMode={isActive?qualityMode:"auto"} qualityNotice={isActive?qualityNotice:null}
         onQualityMode={mode=>{if(world.active.key===slot.key)chooseQuality(mode);}}
         onQualityGuard={reason=>{if(world.active.key===slot.key)chooseQuality("auto",reason);}}
@@ -673,6 +689,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
     setFloorFocus: (focus: FloorFocus) => void;
     overview: () => void;
     focusPerson: () => void;
+    setCameraLock:(locked:boolean)=>void;
     resumePatrol:()=>void;
     changeMap:(id:string)=>void;
     leaveLounger:()=>void;
@@ -2224,21 +2241,29 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       // ---------------------------------------------------------- building
       let building: THREE.Group | null = null;
       const cameraBlockers:THREE.Mesh[]=[];
+      const openMapFollowBlockers:THREE.Mesh[]=[];
+      let cameraBlockerIndex:CameraBlockerIndex|undefined,openFollowIndex:CameraBlockerIndex|undefined;
+      let exactCameraQueries=0,cameraMeshTests=0,cameraMaxCandidates=0;
       const collisionRay=new THREE.Raycaster();
       collisionRay.layers.enable(STATIC_PICK_LAYER);
-      function geometryClearance(origin:THREE.Vector3,direction:THREE.Vector3,maxDistance:number){
+      function geometryClearance(origin:THREE.Vector3,direction:THREE.Vector3,maxDistance:number,following=false){
         const profile=mapPlugin.cameraOcclusion;
-        if(!profile||cameraBlockers.length===0)return maxDistance;
+        const source=profile?cameraBlockers:following?openMapFollowBlockers:[];
+        const index=profile?cameraBlockerIndex:following?openFollowIndex:undefined;
+        if(!source.length)return maxDistance;
+        const candidates=index?.candidates(origin,direction,maxDistance+.15)??source;
+        if(!candidates.length)return maxDistance;
+        exactCameraQueries++;cameraMeshTests+=candidates.length;cameraMaxCandidates=Math.max(cameraMaxCandidates,candidates.length);
         collisionRay.set(origin,direction);collisionRay.near=.015;collisionRay.far=maxDistance+.15;
         // Raycast both sides of the actual static geometry without changing
         // any drawn object's material settings. A wall is solid from inside
         // and outside, including the stair tread, slab and rail.
         const materials=new Map<THREE.Material,THREE.Side>();
-        for(const mesh of cameraBlockers)for(const m of Array.isArray(mesh.material)?mesh.material:[mesh.material])
+        for(const mesh of candidates)for(const m of Array.isArray(mesh.material)?mesh.material:[mesh.material])
           if(!materials.has(m)){materials.set(m,m.side);m.side=THREE.DoubleSide;}
         try {
-          const h=collisionRay.intersectObjects(cameraBlockers,false)[0];
-          return h?Math.max(.08,Math.min(maxDistance,h.distance-profile.clearance)):maxDistance;
+          const h=collisionRay.intersectObjects(candidates,false)[0];
+          return h?Math.max(.08,Math.min(maxDistance,h.distance-(profile?.clearance??.12))):maxDistance;
         } finally {for(const [m,side] of materials)m.side=side;}
       }
       const godHidden: THREE.Object3D[] = [];
@@ -2421,6 +2446,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
                   let matches=mats0.some(m=>profile.materialNameIncludes.some(q=>m.name.includes(q)));
                   for(let n:THREE.Object3D|null=o;n&&!matches;n=n.parent)matches=profile.nodeNameIncludes.some(q=>n!.name.includes(q));
                   if(matches)cameraBlockers.push(o);
+                }else if(mats0.some(m=>!m.transparent||m.opacity>.8)&&!hide){
+                  openMapFollowBlockers.push(o);
                 }
                 const keepMat =
                   mapPlugin.godKeepMaterialIncludes &&
@@ -2483,7 +2510,11 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           canvas.dataset.aaCoverageMaterials=String(coverageMaterials.size);
           canvas.dataset.mapPlugin=mapPlugin.id;
           canvas.dataset.mapMeshes=String(meshCount);
+          building.updateMatrixWorld(true);
+          cameraBlockerIndex=new CameraBlockerIndex(cameraBlockers);
+          if(openMapFollowBlockers.length)openFollowIndex=new CameraBlockerIndex(openMapFollowBlockers);
           canvas.dataset.cameraCollisionMeshes=String(cameraBlockers.length);
+          canvas.dataset.followCollisionMeshes=String(mapPlugin.cameraOcclusion?cameraBlockers.length:openMapFollowBlockers.length);
           canvas.dataset.cutawayHidden=String(godHidden.length);
           canvas.dataset.mapLoaded="true";
           applyVisibility();
@@ -3853,7 +3884,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       }
 
       // ---------------------------------------------------------- camera + input
-      // One world-space pose. Actor simulation cannot write to it.
+      // One world-space pose. Actor simulation cannot change its chosen
+      // orientation or zoom; optional lock translates the presentation rig.
       const held=new Set<string>();
       let thirdMoveYaw:number|null=null;
       const cameraBounds={...bnd,y0:0,y1:mapPlugin.floors*FH};
@@ -3861,9 +3893,17 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       const firstTarget:CameraPoint=[firstPoint.x,firstPoint.y+THIRD_PERSON.lookHeight,firstPoint.z];
       const firstYaw=firstActor.heading;
       let cameraMode=viewModeRef.current;
+      let followPreference=propsRef.current.cameraLocked;
+      const following=()=>cameraFollowActive(followPreference,cameraMode,propsRef.current.canControlBoss!==false);
+      const subjectTarget=():CameraPoint=>{
+        const a=controlledActor(),p=a.visualPose??motionPose(a);
+        // Follow the same interpolated presentation root as the rendered
+        // model, not the animated head or changing actor heading.
+        return [p.x,p.y+THIRD_PERSON.lookHeight,p.z];
+      };
       function cameraPreset(target:CameraPoint,yaw:number,elevation:number,distance:number):ManualCameraPose {
         return {target,yaw,elevation:cameraElevation(elevation,cameraMode),distance,
-          zoomDistance:zoomLimit(distance,cameraZoomLimits(cameraMode),THIRD_PERSON.distance)};
+          zoomDistance:zoomLimit(distance,cameraZoomLimits(cameraMode,cameraBounds),THIRD_PERSON.distance)};
       }
       function godBounds() {
         const focus=floorFocusRef.current,single=focus!=="all"&&mapPlugin.floors>1;
@@ -3880,7 +3920,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       let manualPose:ManualCameraPose=restoredCamera??(cameraMode==="god"?overviewPose():
         cameraPreset(firstTarget,savedScene.viewMode==="boss"&&Number.isFinite(savedScene.cam?.yaw)?savedScene.cam!.yaw:firstYaw,
           cameraMode==="fps"?.08:THIRD_PERSON.pitch,
-          zoomLimit(savedScene.cam?.zoomDistance,CAMERA_ZOOM.third,THIRD_PERSON.distance)));
+          zoomLimit(savedScene.cam?.zoomDistance,cameraZoomLimits(cameraMode,cameraBounds),THIRD_PERSON.distance)));
       // Old God saves already recorded a world target; migrate once.
       if(!restoredCamera&&cameraMode==="god"&&savedGod&&Number.isFinite(savedGod.x)&&Number.isFinite(savedGod.y)&&
         Number.isFinite(savedGod.z)&&Number.isFinite(savedGod.yaw)&&Number.isFinite(savedGod.el)&&Number.isFinite(savedGod.dist)&&savedGod.dist>0){
@@ -3888,6 +3928,15 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           savedGod.yaw+PI,godElevation(savedGod.el),zoomLimit(savedGod.dist,CAMERA_ZOOM.god,21));
       }
       let cameraDirty=true,cameraInitialized=false,cameraRevision=0,cameraChecks=0,cameraRejected=0,cameraWrites=0,cameraCpuMs=0;
+      let followChecks=0,followSweeps=0,followFrames=0,followIdle=0,followBlocked=0,followCpuMs=0;
+      let followCache:{target:CameraPoint;yaw:number;elevation:number;desired:number;safe:number}|null=null;
+      let lastPersonalPose=cameraMode==="god"?null:manualPose;
+      let followObstructed=false;
+      const noteFollowBlocked=(blocked:boolean)=>{
+        if(followObstructed===blocked)return;
+        followObstructed=blocked;canvas.dataset.cameraFollowObstructed=String(blocked);
+        if(blocked&&propsRef.current.worldActive)notifyNavigation("锁定视角遇到遮挡，将在安全位置继续跟随");
+      };
       function cameraChanged(reason:string){
         cameraDirty=true;cameraRevision++;
         canvas.dataset.manualCameraReason=reason;
@@ -3896,12 +3945,17 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       function publishManualCamera(){
         canvas.dataset.manualCameraPose=JSON.stringify({...savedManualCamera(manualPose),mode:cameraMode,
           revision:cameraRevision,position:cam.position.toArray(),fov:cam.fov});
-        canvas.dataset.manualCameraMetrics=JSON.stringify({checks:cameraChecks,rejected:cameraRejected,writes:cameraWrites,cpuMs:cameraCpuMs});
+        canvas.dataset.manualCameraMetrics=JSON.stringify({checks:cameraChecks,rejected:cameraRejected,writes:cameraWrites,cpuMs:cameraCpuMs,
+          exactCameraQueries,cameraMeshTests,cameraMaxCandidates,followChecks,followSweeps,followFrames,followIdle,followBlocked,followCpuMs});
+        canvas.dataset.cameraLocked=String(following());
+        canvas.dataset.cameraLockPreferred=String(followPreference);
+        canvas.dataset.cameraFollowObstructed=String(followObstructed);
         // Existing diagnostics now describe the independent manual rig.
         canvas.dataset.cameraYaw=manualPose.yaw.toFixed(4);
         canvas.dataset.thirdPersonDistance=manualPose.distance.toFixed(4);
         canvas.dataset.thirdPersonDesiredDistance=String(manualPose.zoomDistance);
         canvas.dataset.thirdPersonRequestedDistance=String(manualPose.zoomDistance);
+        canvas.dataset.cameraZoomLimits=JSON.stringify(cameraZoomLimits(cameraMode,cameraBounds));
         canvas.dataset.thirdPersonZoomDistance=manualPose.distance.toFixed(4);
         canvas.dataset.thirdPersonPitch=String(manualPose.elevation);
         canvas.dataset.thirdPersonHeadingLocked="false";
@@ -3917,10 +3971,11 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         if(cameraMode==="god")return pose.distance;
         cameraChecks++;
         const origin=new THREE.Vector3(...pose.target),dir=new THREE.Vector3(...cameraDirection(pose.yaw,pose.elevation));
-        let want=geometryClearance(origin,dir,pose.distance);
+        let want=geometryClearance(origin,dir,pose.distance,following());
         if(mapPlugin.walkArea)return want;
         want=Math.min(want,indoorCameraLimit(pose,cameraBounds));
         const stair=mapPlugin.stair;
+        if(stair&&following())want=stairFollowLimit(pose.target,want,stair);
         let previous=0;
         for(let d=Math.min(.14,want);d>0;d=Math.min(d+.14,want)){
           const x=origin.x+dir.x*d,y=origin.y+dir.y*d,z=origin.z+dir.z*d;
@@ -3953,7 +4008,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             // legal positions. Reject this input, don't start a follow.
             const from=new THREE.Vector3(...cameraPosition(manualPose)),delta=new THREE.Vector3(...cameraPosition(next)).sub(from);
             const length=delta.length();
-            if(length>.005){cameraChecks++;if(geometryClearance(from,delta.normalize(),length)<length-.012)return false;}
+            if(length>.005){cameraChecks++;if(geometryClearance(from,delta.normalize(),length,following())<length-.012)return false;}
           }
           manualPose=next;cameraChanged(reason);accepted=true;return true;
         }finally{
@@ -3965,11 +4020,12 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       }
       function applyCamera(){
         // Initialize/validate once when the actual static asset meshes
-        // are available. No further actor-driven camera queries.
+        // are available. Only optional lock can translate the rig thereafter.
         if(!cameraInitialized&&worldAssetsReady){
           cameraInitialized=true;
           if(cameraMode!=="god"){
-            if(!requestCamera(manualPose,restoredCamera?"restore":"initial",!restoredCamera,true)){
+            if(following())manualPose={...manualPose,target:subjectTarget(),distance:manualPose.zoomDistance};
+            if(!requestCamera(manualPose,restoredCamera?"restore":"initial",!restoredCamera||following(),true)){
               const fallback=cameraPreset(firstTarget,firstYaw,THIRD_PERSON.pitch,THIRD_PERSON.distance);
               if(!requestCamera(fallback,"initial-safe",true,true)){
                 cameraMode="god";viewModeRef.current="god";setViewMode("god");applyVisibility();
@@ -3988,14 +4044,76 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         persistedCamera=savedManualCamera(manualPose);
         cameraCpuMs+=performance.now()-started;publishManualCamera();
       }
+      function alignLock(reason:string){
+        followCache=null;
+        if(!following())return true;
+        const next={...manualPose,target:subjectTarget(),distance:manualPose.zoomDistance};
+        const ok=requestCamera(next,reason,true,true);
+        noteFollowBlocked(!ok);publishManualCamera();return ok;
+      }
+      function setCameraLock(locked:boolean){
+        if(cameraMode==="god"||propsRef.current.canControlBoss===false||!propsRef.current.worldActive||propsRef.current.worldHold)return;
+        followPreference=locked;followCache=null;noteFollowBlocked(false);
+        if(locked)alignLock("lock-person");
+        // Unlock is an exact freeze. It never resets the user's world pose.
+        propsRef.current.onCameraLockChange(locked);publishManualCamera();savePositions();
+      }
+      function stepLockedCamera(dt:number){
+        if(!cameraInitialized||!worldAssetsReady||!following()||!propsRef.current.worldActive||
+          propsRef.current.worldHold||flagsRef.current.paused)return;
+        const started=performance.now();followFrames++;
+        try{
+          const target=followCameraTarget(manualPose.target,subjectTarget(),dt,manualPose.distance);
+          const desired=manualPose.zoomDistance,yaw=manualPose.yaw,elevation=manualPose.elevation;
+          const old=manualPose;
+          const key=followCache;
+          const same=!!key&&pointDistance(key.target,target)<1e-8&&key.yaw===yaw&&key.elevation===elevation&&key.desired===desired;
+          const wanted={...old,target,distance:desired};
+          const safe=same?key!.safe:safeCameraDistance(wanted);
+          if(!same){followChecks++;followCache={target,yaw,elevation,desired,safe};}
+          const distance=followCameraDistance(old.distance,desired,safe,dt);
+          if(pointDistance(target,old.target)<1e-8&&Math.abs(distance-old.distance)<.001){followIdle++;return;}
+          const oldPosition=new THREE.Vector3(...cameraPosition(old));
+          const targetSame=pointDistance(old.target,target)<1e-8;
+          const permitted=(d:number)=>{
+            if(d<.14||d>safe+.001)return null;
+            const next={...old,target,distance:d};
+            if(!cameraEndpointAllowed(next))return null;
+            if(!targetSame){
+              const delta=new THREE.Vector3(...cameraPosition(next)).sub(oldPosition),length=delta.length();
+              if(length>.005){
+                followSweeps++;cameraChecks++;
+                if(geometryClearance(oldPosition,delta.normalize(),length,true)<length-.012)return null;
+              }
+            }
+            return next;
+          };
+          // Moving safely along a previously validated ray needs no world
+          // sweep. For a displaced rig, test its actual swept endpoint. A
+          // tighter safe pose can get round the corner without teleporting.
+          let next=permitted(distance);
+          if(!next&&distance>=.14){
+            for(const d of [Math.min(distance,old.distance)*.8,Math.min(distance,old.distance)*.55,
+              Math.min(distance,old.distance)*.3,.14]){
+              if(d>=.14&&d<distance-.005&&(next=permitted(d)))break;
+            }
+          }
+          if(!next){followBlocked++;noteFollowBlocked(true);return;}
+          noteFollowBlocked(false);manualPose=next;cameraChanged("locked-follow");
+        }finally{followCpuMs+=performance.now()-started;}
+      }
       function setMode(mode:ViewMode){
         held.clear();stickRef.current={right:0,forward:0};thirdMoveYaw=null;
-        const previousMode=cameraMode;cameraMode=mode;
+        const previousMode=cameraMode;
+        if(previousMode!=="god")lastPersonalPose=manualPose;
+        cameraMode=mode;followCache=null;noteFollowBlocked(false);
         applyVisibility();
         if(mode==="god")overview();
         else {
-          const distance=zoomLimit(manualPose.zoomDistance,cameraZoomLimits(mode),THIRD_PERSON.distance);
-          const next={...manualPose,elevation:cameraElevation(mode==="fps"?.08:THIRD_PERSON.pitch,mode),distance,zoomDistance:distance};
+          const previous=previousMode==="god"&&lastPersonalPose&&following()?lastPersonalPose:manualPose;
+          const distance=zoomLimit(previous.zoomDistance,cameraZoomLimits(mode,cameraBounds),THIRD_PERSON.distance);
+          const next={...previous,target:following()?subjectTarget():previous.target,
+            elevation:cameraElevation(previousMode==="god"&&lastPersonalPose&&following()?previous.elevation:mode==="fps"?.08:THIRD_PERSON.pitch,mode),distance,zoomDistance:distance};
           if(!requestCamera(next,"view-preset",true,true)){
             const a=controlledActor(),p=a.visualPose??motionPose(a);
             const fallback=cameraPreset([p.x,p.y+THIRD_PERSON.lookHeight,p.z],p.heading,mode==="fps"?.08:THIRD_PERSON.pitch,distance);
@@ -4015,7 +4133,9 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         held.clear();stickRef.current={right:0,forward:0};thirdMoveYaw=null;
         previousMotion.clear();
         if(control.active&&control.actorId!==personId)releaseControl();
-        a.graceUntil=0;triggerReaction(a);savePositions();
+        a.graceUntil=0;triggerReaction(a);
+        if(following())alignLock("lock-switch-person");
+        savePositions();
       }
       function overview(){
         manualPose=overviewPose();cameraChanged("overview");applyCamera();savePositions();
@@ -4040,14 +4160,26 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         if(mapPlugin.floors>1)uiRef.current.setFloorFocus(zone.floor===0?"0":"1");
         const yaw=Math.atan2(zone.look[0]-zone.point[0],zone.look[1]-zone.point[1]);
         const aspect=Math.max(1,wrap?.clientWidth??1)/Math.max(1,wrap?.clientHeight??1);
-        const distance=zoomLimit(11*clamp(1.3/Math.max(.4,aspect),1,1.7),cameraZoomLimits(cameraMode),manualPose.distance);
+        const distance=zoomLimit(11*clamp(1.3/Math.max(.4,aspect),1,1.7),cameraZoomLimits(cameraMode,cameraBounds),manualPose.distance);
         if(requestCamera(cameraPreset([zone.point[0],zone.floor*FH+1.1,zone.point[1]],yaw,.78,distance),"zone",true,true))
           uiRef.current.setZoneName(zone.name);
         savePositions();
       }
+      let lastZoomHint=-Infinity;
       function zoomBy(factor:number){
         if(flagsRef.current.paused||!worldReported||!Number.isFinite(factor)||!(factor>0)||factor===1)return;
-        requestCamera(zoomManualCamera(manualPose,factor,cameraMode),"zoom");
+        if(following()){
+          // An explicit inward gesture at a wall starts at the actual
+          // visible distance, so reversing does not pay off invisible
+          // zoom debt. Merely walking never changes the requested zoom.
+          const base=factor>1?Math.min(manualPose.distance,manualPose.zoomDistance):manualPose.zoomDistance;
+          const desired=scaleZoom(Math.max(.14,base),factor,cameraZoomLimits(cameraMode,cameraBounds),true);
+          requestCamera({...manualPose,distance:desired,zoomDistance:desired},"zoom",true);
+          followCache=null;
+        }else requestCamera(zoomManualCamera(manualPose,factor,cameraMode,cameraBounds),"zoom",true);
+        if(cameraMode!=="god"&&factor<1&&manualPose.zoomDistance-manualPose.distance>.3&&performance.now()-lastZoomHint>2500){
+          lastZoomHint=performance.now();notifyNavigation("当前视距受场景遮挡；齿轮中的全屋俯瞰可查看整层或整张地图");
+        }
       }
       const ray = new THREE.Raycaster();
       ray.layers.enable(STATIC_PICK_LAYER);
@@ -4444,11 +4576,12 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         if(multiTouch||pointers.size!==1)return;
         if (tap && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > 6) tap.moved = true;
         if (tap && !tap.moved) return;
-        if(lookDrag)orbitBy(dx,dy);
+        if(lookDrag||following())orbitBy(dx,dy);
         else requestCamera(panManualCamera(manualPose,dx,dy,Math.max(1,wrap?.clientHeight??1),cam.fov,cameraBounds),"pan");
       };
       function orbitBy(dx:number,dy:number){
-        requestCamera(orbitManualCamera(manualPose,dx,dy,cameraMode),"orbit");
+        requestCamera(orbitManualCamera(manualPose,dx,dy,cameraMode),"orbit",following());
+        followCache=null;
       }
       const endPointer = (e: PointerEvent, pick: boolean) => {
         const wasTap =
@@ -4841,6 +4974,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         setFloorFocus: () => {applyVisibility();publishManualCamera();savePositions();},
         overview: () => overview(),
         focusPerson,
+        setCameraLock,
         resumePatrol:()=>releaseControl(),
         changeMap:(id)=>{
           if(id===mapPlugin.id)return;
@@ -5081,6 +5215,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         if(taskBoards?.update(propsRef.current.taskBoardRows))
           canvas.dataset.taskBoards=JSON.stringify(taskBoards.snapshot());
         const simEnd=sampleCpu?performance.now():0;
+        stepLockedCamera(dt);
         applyCamera();
         if(officeDisplays?.update(cam,ms,reduced||flagsRef.current.paused||propsRef.current.worldHold||!propsRef.current.worldActive))
           canvas.dataset.officeDisplays=JSON.stringify(officeDisplays.snapshot());
@@ -5305,6 +5440,14 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             aria-expanded={settingsOpen} aria-controls={hudId+"-settings"}
             className="rounded-full shadow-lg backdrop-blur-md"
             onClick={()=>settingsOpen?closeSettings():setSettingsOpen(true)}/>
+          {canControlBoss&&<SceneHudButton icon={props.cameraLocked?"lock":"unlock"}
+            label={viewMode==="god"?(props.cameraLocked?"全屋俯瞰 · 锁定跟随已暂停":"全屋俯瞰 · 未锁定"):
+              props.cameraLocked?"解锁视角（人物位置跟随中）":"锁定视角（仅跟随人物位置）"}
+            active={props.cameraLocked&&viewMode!=="god"} aria-pressed={props.cameraLocked&&viewMode!=="god"}
+            data-testid="camera-position-lock"
+            disabled={viewMode==="god"||!sceneReady||loadStatus.stage!=="ready"||paused||!!dialogue||props.worldHold}
+            className="rounded-full shadow-lg backdrop-blur-md"
+            onClick={()=>{closeHud();sceneApiRef.current?.setCameraLock(!props.cameraLocked);}}/>}
           {canControlBoss&&<SceneHudButton icon="focus" label="重置视角到当前人物（仅一次）"
             className="rounded-full shadow-lg backdrop-blur-md" disabled={!sceneReady||loadStatus.stage!=="ready"||paused||!!dialogue}
             onClick={()=>{closeHud();sceneApiRef.current?.focusPerson();}}/>}
@@ -5342,8 +5485,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           <p role="status" className="mt-2 rounded-lg bg-[var(--scene-hud-notice)] p-2 text-xs font-bold text-[color:var(--scene-hud-ink)]">{!canControlBoss?"观察模式":controlledAuto?`${controlledPerson?.name??"安静"}自由活动巡逻中`:`你正在控制${controlledPerson?.name??"安静"} · 点击地面或摇杆移动`}</p>
           {canControlBoss&&!controlledAuto&&<SceneHudButton icon="auto" label="恢复自由巡逻" onClick={()=>sceneApiRef.current?.resumePatrol()}/>}
           <ul className="mt-2 space-y-1.5 text-xs leading-relaxed text-[#5c5546]">
-            <li><b>人物：</b>短点地面寻路，摇杆或 WASD 移动，空格跳跃。人物移动、转身、上下楼或切换人物，镜头都不会跟随。</li>
-            <li><b>自由镜头：</b>左键或单指拖动平移，右键或双指拖动旋转，滚轮或捏合缩放。遇墙停止，不自动推近或回正。准星一次重置默认视角；低机位和全屋是手动预设。</li>
+            <li><b>人物：</b>短点地面寻路，摇杆或 WASD 移动，空格跳跃。{props.cameraLocked&&viewMode!=="god"?"锁定只跟随人物位置，不自动转向或重设缩放。":"当前镜头不随人物移动。"} </li>
+            <li><b>锁定图标：</b>{viewMode==="god"?"全屋俯瞰暂不跟随；回到人物视角恢复偏好。":props.cameraLocked?"锁定中，拖动旋转、滚轮或捏合缩放；遇障碍只调整实际安全距离。":"已解锁，左键或单指平移、右键或双指旋转，滚轮或捏合缩放。"} 准星一次重置默认视角；不会强制回正。</li>
             <li><b>全屋：</b>点区域圆环一次跳转，楼层图标只切换可见层，再点全屋才重新取景。</li>
             <li><b>互动：</b>附近可用座位/工位会有微光，点击后走过去坐下或操作；地面点击可起身。点击人物与物件的既有功能保留。</li>
             <li><b>画质：</b>齿轮里的钻石图标切换自动、精细、高清；若设备卡顿自动保护可恢复。</li>

@@ -230,7 +230,7 @@ test("portrait and landscape widen projection without changing world pose",()=>{
  assert.ok(manualViewFov(.8)>72&&manualViewFov(.8)<80);
  assert.deepEqual(savedManualCamera(manual),camera);
  assert.equal(THIRD_PERSON.distance,5.2);
- assert.equal(CAMERA_ZOOM.third.max,12);
+ assert.equal(CAMERA_ZOOM.third.max,36);
 });
 
 test("indoor padding clips even a final fractional ray sample without resetting mode",()=>{
@@ -241,4 +241,14 @@ test("indoor padding clips even a final fractional ray sample without resetting 
   assert.ok(p[2]<bounds.z1-.12);
   assert.equal(pose.zoomDistance,5.2);
   assert.equal(indoorCameraLimit({...pose,distance:2},bounds),2);
+});
+
+test("expanded zoom is map-stable and restores values beyond former 12m maximum",()=>{
+  const bounds={x0:-12,x1:12,y0:0,y1:3.8,z0:-12,z1:12};
+  let far:ManualCameraPose={...manual,target:[0,.9,0]};
+  for(let i=0;i<8;i++)far=zoomManualCamera(far,.5,"boss",bounds);
+  assert.equal(far.zoomDistance,89);
+  assert.deepEqual(restoreManualCamera(savedManualCamera(far),"boss",bounds),far);
+  let near=far;for(let i=0;i<12;i++)near=zoomManualCamera(near,2,"boss",bounds);
+  assert.equal(near.zoomDistance,.95);
 });

@@ -48,7 +48,7 @@ export function rearFollowYaw(current:number,heading:number,moving:boolean,dt:nu
   const step=Math.min(Math.abs(delta)*(-Math.expm1(-3.8*elapsed)),1.65*elapsed);
   return current+Math.sign(delta)*step;
 }
-export const CAMERA_ZOOM={third:{min:1.30,max:12},fps:{min:.82,max:1.75},god:{min:6,max:110}} as const;
+export const CAMERA_ZOOM={third:{min:.95,max:36},fps:{min:.82,max:1.75},god:{min:6,max:110}} as const;
 type ZoomLimits={min:number;max:number};
 /** Stored values may be missing or corrupt. Never send NaN or an
  * unbounded user value into a view matrix. */
@@ -156,8 +156,13 @@ export type ManualCameraMode="fps"|"boss"|"god";
 export function cameraElevation(value:number,mode:ManualCameraMode){
   return Math.max(mode==="god"?.48:.045,Math.min(1.17,value));
 }
-export function cameraZoomLimits(mode:ManualCameraMode){
-  return mode==="god"?CAMERA_ZOOM.god:CAMERA_ZOOM.third;
+/** The personal camera's requested far range is stable for a map,
+ * independent of the actor or viewport. The actual collision-limited
+ * distance is separate. Whole-building/distant cutaway uses explicit God. */
+export function cameraZoomLimits(mode:ManualCameraMode,bounds?:Pick<CameraBounds,"x0"|"x1"|"z0"|"z1">):ZoomLimits {
+  if(mode==="god")return CAMERA_ZOOM.god;
+  const span=bounds?Math.hypot(bounds.x1-bounds.x0,bounds.z1-bounds.z0):0;
+  return {min:CAMERA_ZOOM.third.min,max:Math.max(CAMERA_ZOOM.third.max,Math.min(110,Math.ceil(span*2.6)))};
 }
 export function cameraDirection(yaw:number,elevation:number):CameraPoint{
   const c=Math.cos(elevation);
@@ -194,7 +199,7 @@ export function restoreManualCamera(value:unknown,mode:ManualCameraMode,bounds:C
     typeof p.elevation!=="number"||!Number.isFinite(p.elevation)||typeof p.distance!=="number"||!Number.isFinite(p.distance)||
     typeof p.zoomDistance!=="number"||!Number.isFinite(p.zoomDistance))return null;
   const [x,y,z]=p.target;
-  const limit=cameraZoomLimits(mode);
+  const limit=cameraZoomLimits(mode,bounds);
   if(x<bounds.x0||x>bounds.x1||y<bounds.y0||y>bounds.y1||z<bounds.z0||z>bounds.z1||
       p.elevation!==cameraElevation(p.elevation,mode)||p.distance<.14||p.distance>limit.max||
       p.zoomDistance<limit.min||p.zoomDistance>limit.max)return null;
@@ -216,8 +221,8 @@ export function orbitManualCamera(p:ManualCameraPose,dx:number,dy:number,mode:Ma
   const yaw=p.yaw-dx*.0052;
   return {...p,yaw:Math.atan2(Math.sin(yaw),Math.cos(yaw)),elevation:cameraElevation(p.elevation+dy*.0038,mode)};
 }
-export function zoomManualCamera(p:ManualCameraPose,factor:number,mode:ManualCameraMode):ManualCameraPose{
-  const limits=cameraZoomLimits(mode);
+export function zoomManualCamera(p:ManualCameraPose,factor:number,mode:ManualCameraMode,bounds?:Pick<CameraBounds,"x0"|"x1"|"z0"|"z1">):ManualCameraPose{
+  const limits=cameraZoomLimits(mode,bounds);
   // Explicit placement may be safety-limited closer than the normal
   // user zoom minimum. Start from the rendered distance, no hidden debt.
   let distance=scaleZoom(Math.max(.14,p.distance),factor,limits,true);
