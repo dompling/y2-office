@@ -65,7 +65,7 @@ import type {TaskBoardRow} from "./engine/taskBoardData";
 import { applyMapArtDirection,applyMapFurniture,mapHudPalette } from "./engine/mapArtDirection";
 import { CAMERA_LOCK_KEY,readCameraLock,cameraFollowActive,followCameraTarget,followCameraDistance,pointDistance,stairFollowLimit } from "./engine/cameraFollow";
 import { CameraBlockerIndex } from "./engine/cameraBlockerIndex";
-import { nextWalkSurface, stairBlockedOnFloor, stairEnvelope, stairHeight, stairInterior, stairLane, stairBodyHeading, stairTreadCenter } from "./engine/navigationSurface";
+import { nextWalkSurface, stairBlockedOnFloor, stairEnvelope, stairHeight, stairInterior, stairLane, stairBodyHeading, stairTravelHeading, stairTreadCenter } from "./engine/navigationSurface";
 import { furthestDirectionalGround,projectedGroundIntent,stairClickTarget } from "./engine/directionalNavigation";
 import { mountSceneObject, type MountedSceneObject } from "./plugins/sceneObjectsRuntime";
 
@@ -3412,6 +3412,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
               };
               // Always validate the actual floor or authored tread at
               // the proposed X/Z, including short corner avoidance steps.
+              const startZ=pos.z;
               const moved=tryStep(nx,nz)||tryStep(nx,pos.z)||tryStep(pos.x,nz);
               if (!moved) {
                 // Blocked: don't clip through — stuck watchdog will
@@ -3421,7 +3422,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
                 break;
               }
               a.phase += take * 7.4;
-              a.heading = swingTo(a.heading, Math.atan2(dx, dz), Math.min(1, dt * 7));
+              a.heading = stairTravelHeading(mapPlugin.stair,FH,pos,pos.z-startZ) ??
+                swingTo(a.heading, Math.atan2(dx, dz), Math.min(1, dt * 7));
               rem -= take;
               if(take===dd&&Math.hypot(pos.x-target[0],pos.z-target[2])<.03&&Math.abs(pos.y-target[1])<.25)a.path.shift();
             }
@@ -4682,7 +4684,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           // Turn once per fixed tick from accepted displacement, not once
           // per collision sub-step (which differs near path corners).
           if(travelled>.001&&Math.hypot(pos.x-startX,pos.z-startZ)>.001)
-            a.heading=swingTo(a.heading,Math.atan2(pos.x-startX,pos.z-startZ),1-Math.exp(-10*dt));
+            a.heading=stairTravelHeading(mapPlugin.stair,FH,pos,pos.z-startZ) ??
+              swingTo(a.heading,Math.atan2(pos.x-startX,pos.z-startZ),1-Math.exp(-10*dt));
           a.phase+=travelled*7.4;updateManualLocomotion(a,travelled,dt);
           if(blocked){
             control.blockedFor+=dt;
@@ -4771,7 +4774,10 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         me.phase+=moved*7.4;
         // Both keyboard and stick turn toward actual movement. Rendering
         // follows that heading, but the continuous input basis stays latched.
-        if(control.moving)me.heading=swingTo(me.heading,Math.atan2(pos.x-startX,pos.z-startZ),1-Math.exp(-10*dt));
+        // A reversed accepted stair step must face down/up before
+        // presentation; flat-ground turns keep their eased heading.
+        if(control.moving)me.heading=stairTravelHeading(mapPlugin.stair,FH,pos,pos.z-startZ) ??
+          swingTo(me.heading,Math.atan2(pos.x-startX,pos.z-startZ),1-Math.exp(-10*dt));
       }
 
       function stepVisitorCamera(dt:number){

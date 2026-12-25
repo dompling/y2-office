@@ -69,6 +69,7 @@ setup(b){
   b.onLoad({filter:/office-scene-preview\.tsx$/},args=>{
     let s=once(fs.readFileSync(args.path,"utf8"),"onHotspot={()=>{}} onSelectMember={()=>{}}","onHotspot={(id)=>window.__y2Audit.hit(id)} onSelectMember={(m)=>window.__y2Audit.hit('person:'+m.id)} onBossClick={()=>window.__y2Audit.hit('boss')}");
     s=once(s,"root.render(<OfficeScene","function ControlledFixture(){window.__crossingEncounterHookInstalled=true;const [selected,setSelected]=React.useState(0);const [speeches,setSpeeches]=React.useState({});React.useEffect(()=>{window.__Y2_TEST_SPEECH=(id,text)=>setSpeeches({0:{id,text,kindLabel:\"夹具\",at:Date.now()}});return ()=>{delete window.__Y2_TEST_SPEECH}},[]);return <><button aria-label='夹具切换Hana' style={{position:'absolute',zIndex:100,left:1,top:1,opacity:.7,fontSize:10}} onClick={()=>setSelected(2)}>Hana</button><OfficeScene");
+    s=once(s,"attentionCount={1}","attentionCount={window.__Y2_STAIR_IDLE_OFFICE?0:1}");
     s=once(s,"controlledId={0}","controlledId={selected} speeches={speeches} onEncounterChat={async (...args)=>{window.__crossingEncounterCalls.push(args);throw Error(\"isolated crossing fixture callback called\")}} onSpeechClick={(id,s)=>window.__y2Audit.hit(\"speech:\"+id+\":\"+s.id)}");
     // Independent clear-lane staircase test: supplied busy-member props
     // are factual fixture states, not bypasses of the engine's physics.

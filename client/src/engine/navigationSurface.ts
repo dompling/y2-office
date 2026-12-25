@@ -45,6 +45,16 @@ export function stairTreadCenter(stair:MapStair,z:number){
   return stair.zBottom-(i-.5)*width;
 }
 export function stairBodyHeading(yaw:number){return Math.cos(yaw)>=0?0:Math.PI;}
+/** On an authored narrow tread, use the direction of the accepted
+ * longitudinal movement, not an eased yaw repeatedly snapped to the old
+ * axis (which can never cross 90 degrees during a reversal). Idle or
+ * purely lateral adjustments keep their existing axis constraint. */
+export function stairTravelHeading(stair:MapStair|undefined,height:number,position:WorldPoint,dz:number):number|undefined{
+  if(!stair||!Number.isFinite(dz)||Math.abs(dz)<1e-6||
+     !stairLane(stair,position.x)||!stairInterior(stair,position.z)||
+     Math.abs(position.y-stairHeight(stair,height,position.z))>=.25)return undefined;
+  return dz>0?0:Math.PI;
+}
 export function stairInterior(stair:MapStair,z:number){
   return z>stair.zTop+1e-5&&z<stair.zBottom-1e-5;
 }

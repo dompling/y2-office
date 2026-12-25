@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {nextWalkSurface,stairBlockedOnFloor,stairHeight,stairCameraHeight,stairWalkingHeight,stairInterior,stairLane,stairBodyHeading,stairTreadCenter} from "../client/src/engine/navigationSurface";
+import {nextWalkSurface,stairBlockedOnFloor,stairHeight,stairCameraHeight,stairWalkingHeight,stairInterior,stairLane,stairBodyHeading,stairTravelHeading,stairTreadCenter} from "../client/src/engine/navigationSurface";
 import type {MapStair} from "../client/src/maps/types";
 const s:MapStair={x0:5.74,x1:7.64,centerX:6.69,zBottom:4.55,zTop:-3.06,treads:20,railClearance:.60};
 const FH=3.8,free=(floor:number,x:number,z:number)=>x>-7.3&&x<7.3&&z>-6&&z<6&&!stairBlockedOnFloor(s,floor,x,z);
@@ -62,4 +62,18 @@ test("stair presentation rises continuously without ever rendering below the phy
  }
  assert.equal(stairCameraHeight(s,FH,s.zTop),FH);
  assert.equal(stairWalkingHeight(s,FH,s.zBottom-.5*width),rise);
+});
+
+test("accepted stair reversal immediately chooses longitudinal direction without changing physical support",()=>{
+  for(let i=0;i<20;i++){
+    const z=stairTreadCenter(s,s.zBottom-(i+.5)*(s.zBottom-s.zTop)/20);
+    const position={x:s.centerX,y:stairHeight(s,FH,z),z};
+    assert.equal(stairTravelHeading(s,FH,position,-.03),Math.PI);
+    assert.equal(stairTravelHeading(s,FH,position,.03),0);
+    assert.equal(stairTravelHeading(s,FH,position,0),undefined);
+    assert.equal(stairTravelHeading(s,FH,{...position,x:s.x0},.03),undefined);
+    assert.equal(stairTravelHeading(s,FH,{...position,y:position.y+.45},.03),undefined);
+  }
+  assert.equal(stairTravelHeading(s,FH,{x:s.centerX,y:0,z:s.zBottom+.4},.03),undefined);
+  assert.equal(stairTravelHeading(undefined,FH,{x:0,y:0,z:0},.03),undefined);
 });

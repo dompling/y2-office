@@ -22,16 +22,16 @@ async function setFloor(p,f){
  await p.getByRole("button",{name:"只看"+f+"F"}).click();await gear(p,false);
  await p.waitForFunction(({f,prior})=>{const a=window.__y2Audit.summary();return a.frame>prior&&a.dataset.godFocus===String(f-1);},{f,prior},{timeout:30000});
 }
-async function open(mode,spot,other=null){
+async function open(mode,spot,other=null,idleOffice=false){
  const ctx=await browser.newContext({...cfg,reducedMotion:other?"no-preference":"reduce"}),p=await ctx.newPage();
  p.on("pageerror",e=>{errors.push(String(e));console.log("PAGEERROR",String(e))});p.on("console",m=>{if(["error","warning"].includes(m.type()))console.log("CONSOLE",m.type(),m.text().slice(0,600))});p.on("response",r=>{if(r.status()>=400)console.log("HTTP",r.status(),r.url())});p.on("crash",()=>errors.push("page crashed"));p.on("request",r=>requests.push(r.url()));
  await transport.route(ctx);
- await p.addInitScript(({mode,spot,other})=>{
+ await p.addInitScript(({mode,spot,other,idleOffice})=>{
    // Freeze actual runtime elapsed ticks until both restored actors and the
    // original input surface exist. This does not write simulation state or
    // bypass collision; later native inputs advance the original fixed ticks.
    let audit;Object.defineProperty(window,"__y2Audit",{configurable:true,get:()=>audit,set(v){audit=v;v.setClockReplay([]);}});
-   window.__crossingEncounterCalls=[];window.__Y2_CROSSING=!!other;window.__Y2_CLEAR_STAIRS=!other;
+   window.__crossingEncounterCalls=[];window.__Y2_CROSSING=!!other;window.__Y2_CLEAR_STAIRS=!other;window.__Y2_STAIR_IDLE_OFFICE=idleOffice;
    if(sessionStorage.getItem("crossing-seeded")==="1")return;
    sessionStorage.setItem("crossing-seeded","1");
    const mk=(s)=>({x:s.x,y:s.y??0,z:s.z,yaw:s.yaw,action:"stand",status:"idle",walking:!!s.walking,dest:s.dest});
@@ -39,7 +39,7 @@ async function open(mode,spot,other=null){
    if(Array.isArray(other)){for(const member of other)peopleById[member.id]=mk(member);}else if(other)peopleById[1]=mk(other);
    localStorage.setItem("y2-office-map-plugin","y2-office");
    localStorage.setItem("y2-office-positions-v3-y2-office",JSON.stringify({at:Date.now(),peopleById,controlledId:0,controlledManual:true,viewMode:mode,viewVersion:4,cam:{yaw:spot.yaw,el:.34,dist:4.15,zoomDistance:4.15},god:{x:0,y:0,z:0,yaw:.85,el:.8,dist:20,focus:"0"}}));
- },{mode,spot,other});
+ },{mode,spot,other,idleOffice});
  await p.goto(transport.url+"/?y2Perf=1",{waitUntil:"domcontentloaded"});
  try{await p.waitForFunction(()=>{const a=window.__y2Audit?.summary();return a?.dataset?.mapPlugin==="y2-office"&&a.dataset.worldReady==="true"&&a.dataset.roleModels==="7"&&a.calls>0&&a.roles.every(x=>x.loaded)&&window.__crossingEncounterHookInstalled===true;},{},{timeout:process.env.SHORT_DIAG?25000:120000});}catch(e){const diag=await p.evaluate(()=>({installed:window.__crossingEncounterHookInstalled,audit:window.__y2Audit?.summary(),canvases:[...document.querySelectorAll("canvas")].map(c=>({...c.dataset})),text:document.body.innerText.slice(0,3000)})).catch(e=>({error:String(e)}));save("ready-diagnostic",diag);console.log("READY-DIAGNOSTIC",JSON.stringify(diag).slice(0,8000));await ctx.close();throw e;}
  const s=await summary(p);assert.ok(distance(role(s).position,[spot.x,spot.y??0,spot.z])<.08,"actual saved player start not restored");
@@ -201,8 +201,109 @@ async function stair(){
   }
  }finally{await ctx.close();}
 }
+// Real reversal on the authored staircase, not a fresh ascent/descent
+// from the landings. Keep an original native input active while changing
+// direction. Never write actor yaw/position/path from the observer.
+async function stairReverse(){
+ const initial={x:6.69,y:1.9,z:4.55-9.5*.3805,yaw:Math.PI,dest:"restored-0"};
+ const {ctx,p}=await open("boss",initial,null,true);
+ let cdp=null,cx=0,cy=0,range=0,keyboardKey=null;
+ try{
+  await p.evaluate(()=>{window.__stairNative=[];for(const type of ["pointerdown","pointermove","pointerup","keydown","keyup"])document.addEventListener(type,e=>{if(e.isTrusted)window.__stairNative.push({type,code:e.code??null,pointerType:e.pointerType??null,clientY:e.clientY??null});},true);});
+  if(mobile){
+   const stick=p.getByTestId("virtual-joystick"),box=await stick.boundingBox();
+   assert.ok(box&&box.width>=88,"real visible mobile joystick");
+   cx=box.x+box.width/2;cy=box.y+box.height/2;range=Math.min(box.width,box.height)*.31*1.1;
+   cdp=await ctx.newCDPSession(p);
+   await cdp.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[{x:cx,y:cy,id:31}]});
+  }
+  async function direction(forward){
+   if(cdp)await cdp.send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:[{x:cx,y:cy-range*forward,id:31}]});
+   else{
+    if(keyboardKey)await p.keyboard.up(keyboardKey);
+    keyboardKey=forward>0?"w":"s";await p.keyboard.down(keyboardKey);
+   }
+  }
+  // The normal fixture has a real pending meeting (attentionCount=1).
+  // Keyboard release is allowed to show Wave during that meeting.
+  // Here test a genuinely idle office, and let the real 4.2s welcome
+  // gesture expire before asserting Idle after keyboard release.
+  await p.waitForTimeout(4300);
+  const unlocked=process.env.STAIR_UNLOCKED==="1";
+  if(unlocked){
+   await p.getByRole("button",{name:"解锁视角（人物位置跟随中）",exact:true}).click();
+   await p.waitForFunction(()=>window.__y2Audit.summary().dataset.cameraLocked==="false",{},{timeout:15000});
+  }
+  const before=await summary(p),phases=[];
+  const bossStatus=JSON.parse(before.dataset.npcMotion??"{}").actors?.find(a=>a.id===0)?.status;
+  assert.equal(bossStatus,"idle","Idle release assertion requires a real idle-office fixture");
+  assert.ok(Math.abs(role(before).position[1]-1.9)<.001&&Math.abs(role(before).position[2]-initial.z)<.03,"must start on the actual middle tread");
+  const priorPose=await p.evaluate(()=>JSON.parse(window.__y2Audit.summary().dataset.manualCameraPose??"null"));
+  for(const [name,forward,n] of [["up",1,18],["reverse-down",-1,16],["reverse-up",1,12]]){
+   const start=role(await summary(p)).position;
+   await direction(forward);
+   const evidence=await replay(p,n,1000/30);
+   const finish=role(await summary(p)).position;
+   let prev=start,bad=0,visualBad=0,moving=0,maxMove=0;
+   const points=evidence.ticks.map(t=>{
+    const dz=t.position[2]-prev[2],d=Math.hypot(t.position[0]-prev[0],dz);
+    maxMove=Math.max(maxMove,d);
+    const along=Math.abs(dz)>.005;
+    if(along){
+     moving++;
+     if(Math.cos(t.heading)*Math.sign(dz)<.95)bad++;
+     if(!t.visual||Math.cos(t.visual.heading)*Math.sign(dz)<.95)visualBad++;
+    }
+    prev=t.position;return {position:t.position,heading:t.heading,visualHeading:t.visual?.heading,dz,along,clip:t.clip??null};
+   });
+   const result={name,start,finish,progress:(finish[2]-start[2])*(-forward),moving,bad,visualBad,maxMove,points};
+   phases.push(result);
+   check(name+" native accepted direction progress and 20-tread collision",result.progress>.65&&moving>=6&&maxMove<.15&&points.every(q=>q.position[0]>=6.339&&q.position[0]<=7.041&&q.position[2]>-3.06&&q.position[2]<4.55&&Math.abs(q.position[1]/.19-Math.round(q.position[1]/.19))<.002),{...result,points:undefined});
+   // Same strict expectation against old and new source: old source is
+   // intentionally allowed to fail. Any accepted longitudinal step must
+   // look forward on the tread, including the first reversed step.
+   check(name+" physical and visible heading follow longitudinal movement (not backwards sliding)",moving>=6&&bad===0&&visualBad===0,{...result,points:undefined});
+   await snap(p,"stair-"+name);
+  }
+  if(cdp){await cdp.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});await cdp.detach();cdp=null;}
+  else{await p.keyboard.up(keyboardKey);keyboardKey=null;}
+  const stopped=role(await summary(p)).position,release=await replay(p,12,1000/30),end=await summary(p),native=await p.evaluate(()=>window.__stairNative);
+  const afterPose=JSON.parse(end.dataset.manualCameraPose??"null");
+  check("trusted continuous reversal and release leaves Idle, no extra slide",native.some(x=>x.type===(mobile?"pointerdown":"keydown"))&&native.some(x=>x.type===(mobile?"pointerup":"keyup"))&&release.ticks.every(t=>Math.hypot(...t.position.map((v,i)=>v-stopped[i]))<1e-7)&&end.roles[0].clip==="Idle",{native,stopped,end:role(end)});
+  check("stair reversal never forcibly rotates camera or resets requested zoom",!!priorPose&&!!afterPose&&Math.abs(Math.sin(priorPose.yaw-afterPose.yaw))<1e-7&&Math.abs(Math.cos(priorPose.yaw-afterPose.yaw)-1)<1e-7&&Math.abs(priorPose.elevation-afterPose.elevation)<1e-7&&Math.abs(priorPose.zoomDistance-afterPose.zoomDistance)<1e-7,{priorPose,afterPose});
+  if(unlocked)check("unlocked manual camera world transform is frozen through stair reverse",before.dataset.cameraLocked==="false"&&end.dataset.cameraLocked==="false"&&Math.hypot(...before.camera.position.map((v,i)=>v-end.camera.position[i]))<1e-6&&Math.hypot(...before.camera.q.map((v,i)=>v-end.camera.q[i]))<1e-6&&before.camera.fov===end.camera.fov,{before:before.camera,after:end.camera});
+  save("stair-reverse-trace",{pin,initial,before,phases,release,end,native,priorPose,afterPose,unlocked});
+ }finally{
+  if(cdp){await cdp.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]}).catch(()=>{});await cdp.detach().catch(()=>{});}
+  if(keyboardKey)await p.keyboard.up(keyboardKey).catch(()=>{});
+  await ctx.close();
+ }
+}
+
+// On ordinary unblocked ground retain gradual turns rather than reusing
+// the staircase axis snap. Real keyboard or joystick, same camera frame.
+async function flatReverse(){
+ const {ctx,p}=await open("boss",{x:.1,y:0,z:3.2,yaw:Math.PI,dest:"restored-0"},null,true);
+ try{
+  await p.waitForTimeout(4300);
+  const before=await summary(p),phases=[];
+  for(const [name,forward] of [["forward",1],["reverse",-1]]){
+   const start=role(await summary(p)),release=mobile?await nativeStick(ctx,p,{right:0,forward}):null,key=forward>0?"w":"s";
+   if(!mobile)await p.keyboard.down(key);
+   const evidence=await replay(p,21,1000/30);
+   if(release)await release();else await p.keyboard.up(key);
+   const end=role(await summary(p)),progress=(end.position[2]-start.position[2])*(-forward);
+   let previous=start.heading,maxAngleStep=0;
+   for(const sample of evidence.ticks){maxAngleStep=Math.max(maxAngleStep,Math.abs(Math.atan2(Math.sin(sample.heading-previous),Math.cos(sample.heading-previous))));previous=sample.heading;}
+   check(name+" real flat motion remains smooth with actual destination and forward heading",progress>.9&&Math.cos(end.heading)*(-forward)>.95&&maxAngleStep<.95&&evidence.ticks.every(t=>Math.abs(t.position[0]-.1)<.07&&Math.abs(t.position[1])<.035),{start,end,progress,maxAngleStep});
+   phases.push({name,start,end,progress,maxAngleStep,...evidence});await snap(p,"flat-"+name);
+  }
+  save("flat-reverse-trace",{pin,before,phases});
+ }finally{await ctx.close();}
+}
+
 try{
- for(const [name,run] of [["click",()=>crossing("click")],["stick",()=>crossing("stick")],["same-point",samePoint],["solid-wall",walls],["stairs",stair],["dialogue",explicitDialogue]])if(!process.env.CASE||process.env.CASE===name){try{await run()}catch(e){errors.push(name+": "+String(e));check(name+" completed",false,{error:String(e),stack:e.stack});}}
+ for(const [name,run] of [["click",()=>crossing("click")],["stick",()=>crossing("stick")],["same-point",samePoint],["solid-wall",walls],["stairs",stair],["stairs-reverse",stairReverse],["flat-reverse",flatReverse],["dialogue",explicitDialogue]])if(!process.env.CASE||process.env.CASE===name){try{await run()}catch(e){errors.push(name+": "+String(e));check(name+" completed",false,{error:String(e),stack:e.stack});}}
  // The actual fixture callback is instrumented and the context has no Muse
  // SDK. Never treat this as a production connection test.
  for(const u of requests)if(!u.startsWith(transport.url+"/")&&!u.startsWith("data:")&&!u.startsWith("blob:"))external.push(u);
