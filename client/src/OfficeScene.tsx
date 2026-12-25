@@ -4376,7 +4376,16 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             control.blockedFor+=dt;
             if(control.blockedFor>3){clearManualDestination();canvas.dataset.navigationState="blocked";notifyNavigation("路线被挡住了，请换个位置");}
             else if(Math.floor((control.blockedFor-dt)/.65)!==Math.floor(control.blockedFor/.65)){
-              if(!control.seatTransition){const retry=routeWithSeatAccess(pos,dest);if(retry.length)control.path=retry;}
+              const stair=mapPlugin.stair;
+              const occupiedStairLane=!!stair&&stairLane(stair,pos.x)&&stairInterior(stair,pos.z)&&
+                Math.abs(pos.y-stairHeight(stair,FH,pos.z))<.25;
+              // A single-file stair has no bypass. Replanning from a
+              // partial tread may snap to the nearest node *behind* the
+              // actor and make the visual camera bounce backwards. Keep
+              // the accepted forward route while waiting for traffic.
+              // Collision and the existing blocked timeout still apply;
+              // a fresh user destination is free to reverse direction.
+              if(!control.seatTransition&&!occupiedStairLane){const retry=routeWithSeatAccess(pos,dest);if(retry.length)control.path=retry;}
             }
           }else if(travelled>.001)control.blockedFor=0;
           if(!control.path.length&&control.destination){
