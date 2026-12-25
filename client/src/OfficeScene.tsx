@@ -5028,7 +5028,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
               type="button"
               aria-label="资产加载异常，点击重试"
               title={loadStatus.detail}
-              className="rounded-full bg-[#a8432a]/95 px-3.5 py-2 text-xs font-bold text-white shadow-lg ring-1 ring-white/40 backdrop-blur-md transition-transform active:scale-95"
+              className="rounded-2xl bg-[#a8432a]/95 px-3.5 py-2 text-left text-xs font-bold text-white shadow-lg ring-1 ring-white/40 backdrop-blur-md transition-transform active:scale-95"
               onClick={() => {
                 setSceneReady(false);
                 setSceneEpoch((e) => e + 1);
