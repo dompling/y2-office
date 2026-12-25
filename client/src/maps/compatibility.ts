@@ -1,4 +1,5 @@
 import type { MapInteractionMeshHit,MapStation,OfficeMapPlugin } from "./types";
+import { walkSurfaceHeight } from "../engine/navigationSurface";
 import { validateMapArtDirection } from "../engine/mapArtDirection";
 import { LOUNGER_REFERENCE_CLIP_LENGTHS,validateLoungerPlan } from "../engine/loungerMotion";
 import { rolePlugins } from "../plugins/characters";
@@ -13,7 +14,7 @@ function validLoungerStation(s:MapStation,map:OfficeMapPlugin):boolean {
      !Array.isArray(roles)||!roles.length||roles.length>knownLoungerRoles.size||new Set(roles).size!==roles.length||
      roles.some(r=>!knownLoungerRoles.has(r))||!validateLoungerPlan(plan,LOUNGER_REFERENCE_CLIP_LENGTHS))return false;
   const {approach,mounted,exit,mountPath,exitPath}=plan,b=map.bounds;
-  if(Math.hypot(approach.x-s.x,approach.z-s.z,approach.y-s.floor*map.floorHeight)>1e-5||
+  if(Math.hypot(approach.x-s.x,approach.z-s.z,approach.y-walkSurfaceHeight(map.walkSupport,map.floorHeight,s.floor,s.x,s.z))>1e-5||
     Math.abs(Math.atan2(Math.sin(approach.heading-s.yaw),Math.cos(approach.heading-s.yaw)))>1e-5)return false;
   if(![approach,mounted,exit,...mountPath.map(k=>k.pose),...exitPath.map(k=>k.pose)].every(p=>p.x>=b.x0&&p.x<=b.x1&&p.z>=b.z0&&p.z<=b.z1))return false;
   return Array.isArray(map.interactions)&&map.interactions.some(i=>i.stationId===s.id&&i.kind==="rest"&&Array.isArray(i.meshHits)&&i.meshHits.length>0);
@@ -27,6 +28,10 @@ export function mapCompatibility(map:OfficeMapPlugin):string|null{
      !finite(map.floorHeight)||map.floorHeight<=0) return "Invalid map floors";
   const b=map.bounds;
   if(!b||!finite(b.x0,b.x1,b.z0,b.z1)||b.x0>=b.x1||b.z0>=b.z1)return "Invalid map bounds";
+  if(map.walkSupport!==undefined&&(!map.walkArea||map.floors!==1||map.stair||
+    !Array.isArray(map.walkSupport)||!map.walkSupport.length||map.walkSupport.length>32||
+    map.walkSupport.some(r=>!r||typeof r.sourceName!=="string"||!r.sourceName.trim()||!Array.isArray(r.sourceMeshPrefixes)||!r.sourceMeshPrefixes.length||r.sourceMeshPrefixes.length>8||r.sourceMeshPrefixes.some((n:unknown)=>typeof n!=="string"||!n.trim())||!finite(r.x0,r.x1,r.z0,r.z1,r.y)||
+      r.y<=0||r.y>.24||r.x0>=r.x1||r.z0>=r.z1||r.x0<b.x0||r.x1>b.x1||r.z0<b.z0||r.z1>b.z1)))return "Invalid single-floor raised walk support";
   const p=map.spawn;
   if(!p||!finite(p.x,p.z,p.yaw)||p.floor<0||p.floor>=map.floors||
      p.x<b.x0||p.x>b.x1||p.z<b.z0||p.z>b.z1)return "Invalid spawn anchor";

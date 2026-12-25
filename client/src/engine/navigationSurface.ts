@@ -1,4 +1,4 @@
-import type {MapStair} from "../maps/types";
+import type {MapStair,MapWalkSupport} from "../maps/types";
 export type WorldPoint={x:number;y:number;z:number};
 export const STAIR_SIDE_MARGIN=.52;
 export function stairLane(stair:MapStair,x:number){
@@ -62,9 +62,43 @@ export function stairBlockedOnFloor(stair:MapStair,floor:number,x:number,z:numbe
   if(!stairEnvelope(stair,x,z))return false;
   return !stairLane(stair,x)||!(floor===0&&z>=stair.zBottom||floor===1&&z<=stair.zTop);
 }
+/** Actual physical support at a horizontal coordinate. Same plain
+ * floor result for every map without an optional authored profile. */
+export function walkSupportContains(r:MapWalkSupport,x:number,z:number){
+  return x>=r.x0-1e-6&&x<=r.x1+1e-6&&z>=r.z0-1e-6&&z<=r.z1+1e-6;
+}
+export function walkSurfaceHeight(surfaces:readonly MapWalkSupport[]|undefined,height:number,floor:number,x:number,z:number){
+  let y=floor*height;
+  if(floor!==0||!surfaces)return y;
+  for(const r of surfaces)if(walkSupportContains(r,x,z))y=Math.max(y,r.y);
+  return y;
+}
+/** Visual-only approach to a real low deck step. The collision root stays
+ * authoritative. Lift gradually within one short footfall in the direction
+ * of travel, never draw below the actual local support. */
+export function raisedWalkingHeight(surfaces:readonly MapWalkSupport[],x:number,z:number,dx:number,dz:number){
+  const actual=walkSurfaceHeight(surfaces,1,0,x,z),len=Math.hypot(dx,dz);
+  if(len<1e-6)return actual;
+  // Actual normalized Mint walking soles extend up to .222m from
+  // the displayed root. On the measured .1915m plank, a trailing heel
+  // still contacted the upper mesh after the physical center stepped
+  // down. Preserve that short foot contact, then smoothly settle over
+  // the next .15m. This never changes the physical path/root or bounds.
+  let y=actual;const ux=dx/len,uz=dz/len,footReach=.23,blendWidth=.15,anticipation=footReach+blendWidth;
+  for(const r of surfaces){
+    if(r.y<=y)continue;
+    // Only crossing an actual patch, not skating parallel beside it.
+    if(!walkSupportContains(r,x+ux*anticipation,z+uz*anticipation)&&
+       !walkSupportContains(r,x-ux*anticipation,z-uz*anticipation))continue;
+    const dist=Math.hypot(Math.max(r.x0-x,0,x-r.x1),Math.max(r.z0-z,0,z-r.z1));
+    const t=Math.max(0,Math.min(1,1-(dist-footReach)/blendWidth));
+    y=Math.max(y,actual+(r.y-actual)*t*t*(3-2*t));
+  }
+  return y;
+}
 /** Every substep starts at a known world height. No floor-switching via the
  * side, no clamping/transplanting to a stair from a distant route point. */
-export function nextWalkSurface(stair:MapStair|undefined,height:number,floors:number,from:WorldPoint,x:number,z:number,free:(floor:number,x:number,z:number)=>boolean):number|null{
+export function nextWalkSurface(stair:MapStair|undefined,height:number,floors:number,from:WorldPoint,x:number,z:number,free:(floor:number,x:number,z:number)=>boolean,surfaces?:readonly MapWalkSupport[]):number|null{
   if(![from.x,from.y,from.z,x,z].every(Number.isFinite))return null;
   if(stair&&stairEnvelope(stair,x,z)){
     if(!stairLane(stair,x))return null;
@@ -80,7 +114,9 @@ export function nextWalkSurface(stair:MapStair|undefined,height:number,floors:nu
   }
   // A character on a tread may only leave by the actual matching landing.
   const floor=Math.max(0,Math.min(floors-1,Math.round(from.y/height)));
-  if(Math.abs(from.y-floor*height)>.035)return null;
+  const support=walkSurfaceHeight(surfaces,height,floor,from.x,from.z);
+  if(Math.abs(from.y-support)>.035)return null;
   if(stair&&stairInterior(stair,from.z)&&stairLane(stair,from.x))return null;
-  return free(floor,x,z)?floor*height:null;
+  const next=walkSurfaceHeight(surfaces,height,floor,x,z);
+  return Math.abs(next-support)<=.24&&free(floor,x,z)?next:null;
 }

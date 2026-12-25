@@ -153,6 +153,15 @@ export interface MapInteraction {
   markerHeight?:number;
   meshHits?:readonly MapInteractionMeshHit[];
 }
+/** Bounded, measured horizontal ground patches (metres, single outdoor
+ * floor only). Distinct visible plank top/base levels and gaps; they never
+ * broaden the authored walkArea or static colliders. */
+export interface MapWalkSupport {
+  x0:number;x1:number;z0:number;z1:number;y:number;
+  /** Real sanitized ancestor of supplied GLB ground meshes. */
+  sourceName:string;
+  sourceMeshPrefixes:readonly string[];
+}
 export interface OfficeMapPlugin {
   id: string;
   name: string;
@@ -203,6 +212,8 @@ export interface OfficeMapPlugin {
    * Points outside are not walkable even inside `bounds`.
    */
   walkArea?: { radius: number; dock?: [number, number, number, number] };
+  /** Optional actual outdoor ground support heights; default slab remains unchanged. */
+  walkSupport?:readonly MapWalkSupport[];
   floors: number;
   floorHeight: number;
   /**

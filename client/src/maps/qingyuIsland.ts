@@ -21,6 +21,9 @@ import { islandLoungerInteractions,islandLoungerStations } from "./islandLounger
 import islandUrl from "../assets/qingyu-island.glb.gz";
 import { glbResource, MiB } from "../plugins/types";
 
+const baseMeshes=["Surface__darkwood"] as const;
+const plankMeshes=["Surface__cedar","Surface__earth","Surface__Small_aged_brass_fixings"] as const;
+
 export const qingyuIslandMap: OfficeMapPlugin = {
   id: "qingyu-island",
   name: "晴屿度假岛",
@@ -59,6 +62,27 @@ export const qingyuIslandMap: OfficeMapPlugin = {
   interactions:islandLoungerInteractions,
   modelYOffset: -0.17,
   walkArea: { radius: 7.0, dock: [-1.3, 3.5, 0.85, 9.1] },
+  // Exact authored primary surfaces from the shipped GLB, after -.17m
+  // model offset. Darkwood supports .118m; 100 cedar/earth planks at
+  // .1915m form seven groups with 13mm seams (shoe spans the seam).
+  // Where top planks end, the exposed lower apron is a separate level.
+  // No water, rail, fixing or scenery becomes a walkable point.
+  walkSupport: [
+    {sourceName:"Walkway__boardwalk",x0:-5.05,x1:-2.75,z0:-4.625,z1:4.625,y:.118,sourceMeshPrefixes:baseMeshes},
+    {sourceName:"Walkway__boardwalk",x0:-2.725,x1:2.925,z0:-4.675,z1:-2.525,y:.118,sourceMeshPrefixes:baseMeshes},
+    {sourceName:"Walkway__boardwalk",x0:-3.175,x1:2.875,z0:1.91,z1:3.99,y:.118,sourceMeshPrefixes:baseMeshes},
+    {sourceName:"Pier_&_canoe",x0:-1.3,x1:.8,z0:3.525,z1:9.075,y:.118,sourceMeshPrefixes:baseMeshes},
+    {sourceName:"Pier_&_canoe",x0:-1.93,x1:1.43,z0:8.35,z1:9.35,y:.118,sourceMeshPrefixes:baseMeshes},
+    {sourceName:"Mellow_cafe__sculpted_cottage",x0:-7.35,x1:-1.85,z0:-5.975,z1:-1.325,y:.118,sourceMeshPrefixes:baseMeshes},
+    {sourceName:"Hammock_terrace",x0:-7.59,x1:-3.11,z0:2.45,z1:4.85,y:.118,sourceMeshPrefixes:baseMeshes},
+    {sourceName:"Walkway__boardwalk",x0:-5.03,x1:-2.77,z0:-4.619,z1:4.643,y:.1915,sourceMeshPrefixes:plankMeshes},
+    {sourceName:"Walkway__boardwalk",x0:-2.705,x1:2.905,z0:-4.669,z1:-2.562,y:.1915,sourceMeshPrefixes:plankMeshes},
+    {sourceName:"Walkway__boardwalk",x0:-3.155,x1:2.855,z0:1.916,z1:3.758,y:.1915,sourceMeshPrefixes:plankMeshes},
+    {sourceName:"Pier_&_canoe",x0:-1.28,x1:.78,z0:3.531,z1:9.083,y:.1915,sourceMeshPrefixes:plankMeshes},
+    {sourceName:"Pier_&_canoe",x0:-1.91,x1:1.41,z0:8.356,z1:9.138,y:.1915,sourceMeshPrefixes:plankMeshes},
+    {sourceName:"Mellow_cafe__sculpted_cottage",x0:-7.33,x1:-1.87,z0:-5.969,z1:-1.477,y:.1915,sourceMeshPrefixes:plankMeshes},
+    {sourceName:"Hammock_terrace",x0:-7.57,x1:-3.13,z0:2.456,z1:4.828,y:.1915,sourceMeshPrefixes:plankMeshes},
+  ],
   floors: 1,
   floorHeight: 3.8,
   bodyRadius: 0.18,

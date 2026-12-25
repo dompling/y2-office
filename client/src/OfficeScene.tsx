@@ -67,7 +67,7 @@ import { applyMapArtDirection,applyMapFurniture,mapHudPalette } from "./engine/m
 import { CAMERA_LOCK_KEY,readCameraLock,cameraFollowActive,followCameraTarget,followCameraDistance,pointDistance,stairFollowLimit } from "./engine/cameraFollow";
 import { CameraBlockerIndex } from "./engine/cameraBlockerIndex";
 import {actorFloor,godActorVisible,godFloorBounds,centerGodFloor,fitGodFloor,type FloorFocus,type ActorFloor} from "./engine/godFloorView";
-import { nextWalkSurface, stairBlockedOnFloor, stairEnvelope, stairHeight, stairInterior, stairLane, stairBodyHeading, stairTravelHeading, stairTreadCenter } from "./engine/navigationSurface";
+import { nextWalkSurface, walkSurfaceHeight, walkSupportContains, raisedWalkingHeight, stairBlockedOnFloor, stairEnvelope, stairHeight, stairInterior, stairLane, stairBodyHeading, stairTravelHeading, stairTreadCenter } from "./engine/navigationSurface";
 import { furthestDirectionalGround,projectedGroundIntent,stairClickTarget } from "./engine/directionalNavigation";
 import { mountSceneObject, type MountedSceneObject } from "./plugins/sceneObjectsRuntime";
 
@@ -1106,8 +1106,9 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       // Manual-control ground: returns the floor height at (x, z) given
       // where you are now, or null when blocked. Stairs only enter at
       // a landing or from the ramp itself; side edges are guarded.
+      const walkHeight=(floor:number,x:number,z:number)=>walkSurfaceHeight(mapPlugin.walkSupport,FH,floor,x,z);
       const groundFor=(x:number,z:number,from:{x:number;y:number;z:number},ignore:Pt[]=[]) =>
-        nextWalkSurface(mapPlugin.stair,FH,mapPlugin.floors,from,x,z,(floor,nx,nz)=>free(floor,nx,nz,BODY_R,ignore));
+        nextWalkSurface(mapPlugin.stair,FH,mapPlugin.floors,from,x,z,(floor,nx,nz)=>free(floor,nx,nz,BODY_R,ignore),mapPlugin.walkSupport);
 
       // ---------------------------------------------------------- nav graph
       // Grid per floor + a ramp chain up the stair centreline. Route
@@ -1131,7 +1132,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       for (let floor = 0; floor < mapPlugin.floors; floor++)
         for (let j = 0; j < NZ; j++)
           for (let i = 0; i < NX; i++)
-            nodes.push({ x: gridX(i), y: floor * FH, z: gridZ(j), floor, ramp: false });
+            nodes.push({ x: gridX(i), y: walkHeight(floor,gridX(i),gridZ(j)), z: gridZ(j), floor, ramp: false });
       const rampStart = nodes.length;
       if (mapPlugin.stair) {
         const s = mapPlugin.stair;
@@ -1246,13 +1247,13 @@ function OfficeSceneRuntime(props: RuntimeProps) {
               (k===rampStart||k===nodes.length-1)&&clearLine(floor,x,z,n.x,n.z,ignore))return k;
             continue;
           }
-          if(!onStair&&Math.abs(y-floor*FH)<.05&&clearLine(floor,x,z,n.x,n.z,ignore))return k;
+          if(!onStair&&Math.abs(y-walkHeight(floor,x,z))<.05&&clearLine(floor,x,z,n.x,n.z,ignore))return k;
         }
         return -1;
       }
       type PathPt = [number, number, number];
       type WalkStation=MapStation&{walkY?:number};
-      const stationY=(s:MapStation)=>((s as WalkStation).walkY??s.floor*FH);
+      const stationY=(s:MapStation)=>((s as WalkStation).walkY??walkHeight(s.floor,s.x,s.z));
       function route(
         from: { x: number; y: number; z: number },
         to: MapStation,
@@ -1260,13 +1261,13 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       ): PathPt[] {
         const toY=stationY(to);
         const fromFloor=clamp(Math.round(from.y/FH),0,mapPlugin.floors-1);
-        const strictToRamp=Math.abs(toY-to.floor*FH)>.035;
+        const strictToRamp=Math.abs(toY-walkHeight(to.floor,to.x,to.z))>.035;
         const ignore: Pt[] = to.lounger ? [] : [
           [from.x, from.z],
           [to.x, to.z],
         ];
         const originIgnore=[...ignore,...departureIgnore];
-        if(!strictToRamp&&fromFloor===to.floor&&Math.abs(from.y-toY)<.035){
+        if(!strictToRamp&&fromFloor===to.floor&&(Math.abs(from.y-toY)<.035||!!mapPlugin.walkSupport&&Math.abs(from.y-walkHeight(fromFloor,from.x,from.z))<.035)){
           if (clearLine(to.floor, from.x, from.z, to.x, to.z, originIgnore)) return [[to.x, toY, to.z]];
         }
         const a = nearNode(from.x, from.y, from.z, fromFloor, originIgnore);
@@ -2287,7 +2288,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           }),
         );
         ring.rotation.x = -PI / 2;
-        ring.position.set(zone.point[0], zone.floor * FH + 0.03, zone.point[1]);
+        ring.position.set(zone.point[0], walkHeight(zone.floor,zone.point[0],zone.point[1]) + 0.03, zone.point[1]);
         ring.userData.ownerId = `spot:${zone.id}`;
         ring.userData.mapFloor=zone.floor;floorSpecific.push(ring);
         ringGroup.add(ring);
@@ -2547,7 +2548,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         if(!station)continue;
         const root=new THREE.Group();
         root.name="action:"+station.id;
-        root.position.set(station.lounger?.mounted.x??station.x,station.floor*FH+(def.markerHeight??Math.max(.52,(station.seatLift??.29)+.28)),station.lounger?.mounted.z??station.z);
+        root.position.set(station.lounger?.mounted.x??station.x,stationY(station)+(def.markerHeight??Math.max(.52,(station.seatLift??.29)+.28)),station.lounger?.mounted.z??station.z);
         root.visible=false;
         const ring=new THREE.Mesh(actionRingGeometry,actionRingMaterial);
         ring.rotation.x=-PI/2;root.add(ring);
@@ -2675,7 +2676,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       function npcDepartureIgnore(a:Actor):Pt[]{
         const p=a.root.position,anchor=a.departureAnchor;
         if(!anchor)return [];
-        if(Math.abs(p.y-anchor.floor*FH)>.1||Math.hypot(p.x-anchor.x,p.z-anchor.z)>.95||
+        if(Math.abs(p.y-walkHeight(anchor.floor,p.x,p.z))>.1||Math.hypot(p.x-anchor.x,p.z-anchor.z)>.95||
             free(anchor.floor,p.x,p.z,BODY_R)){
           a.departureAnchor=null;return [];
         }
@@ -2686,7 +2687,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         // Bounds apply to the proposed step as well as its origin. A fixed
         // seat exemption cannot carry a character beyond the departure radius.
         const ignore:Pt[]=anchor&&Math.hypot(proposedX-anchor.x,proposedZ-anchor.z)>.95?[]:departure;
-        if(a.dest&&Math.abs(p.y-a.dest.floor*FH)<.1)ignore.push([a.dest.x,a.dest.z]);
+        if(a.dest&&Math.abs(p.y-walkHeight(a.dest.floor,p.x,p.z))<.1)ignore.push([a.dest.x,a.dest.z]);
         return ignore;
       }
       function travel(a: Actor, st: MapStation): boolean {
@@ -2706,7 +2707,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           const previous=a.dest;
           const old=ALL_STATIONS.find(s=>s.id===previous.id&&s.floor===previous.floor&&
             s.x===previous.x&&s.z===previous.z);
-          if(old&&Math.abs(p.y-old.floor*FH)<.1&&Math.hypot(p.x-old.x,p.z-old.z)<.95&&
+          if(old&&Math.abs(p.y-walkHeight(old.floor,p.x,p.z))<.1&&Math.hypot(p.x-old.x,p.z-old.z)<.95&&
               !free(old.floor,p.x,p.z,BODY_R)&&!free(old.floor,old.x,old.z,BODY_R)&&
               free(old.floor,old.x,old.z,BODY_R,[[old.x,old.z]])&&
               free(old.floor,p.x,p.z,BODY_R,[[old.x,old.z]])){
@@ -2718,7 +2719,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         if (!path.length) return fail("noRoute");
         patrol.travelStarted++;patrol.lastFailure=null;
         const floor=clamp(Math.round(p.y/FH),0,mapPlugin.floors-1);
-        if(!departure.length&&Math.abs(p.y-floor*FH)<.1&&
+        if(!departure.length&&Math.abs(p.y-walkHeight(floor,p.x,p.z))<.1&&
             !free(floor,p.x,p.z,BODY_R)&&free(floor,p.x,p.z,BODY_R,[[p.x,p.z]])){
           a.departureAnchor={x:p.x,z:p.z,floor};
         }
@@ -3157,14 +3158,15 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             spot &&
             Number.isFinite(spot.x) &&
             Number.isFinite(spot.z) &&
-            Number.isFinite(spot.y??0) && (spot.y??0)>=0 && (spot.y??0)<=(mapPlugin.floors-1)*FH+.001 &&
+            Number.isFinite(spot.y??0) && (spot.y??0)>=0 && (spot.y??0)<=(mapPlugin.floors-1)*FH+(mapPlugin.walkSupport ? .241 : .001) &&
             spot.x > bnd.x0 &&
             spot.x < bnd.x1 &&
             spot.z > bnd.z0 &&
             spot.z < bnd.z1 &&
             ((!!mapPlugin.stair&&stairLane(mapPlugin.stair,spot.x)&&stairInterior(mapPlugin.stair,spot.z)&&
               Math.abs((spot.y??0)-stairHeight(mapPlugin.stair,FH,spot.z))<.24)||
-              (Math.abs((spot.y??0)-Math.round((spot.y??0)/FH)*FH)<.035&&
+              ((Math.abs((spot.y??0)-walkHeight(clamp(Math.round((spot.y??0)/FH),0,mapPlugin.floors-1),spot.x,spot.z))<.035||
+                !!mapPlugin.walkSupport&&Math.abs(spot.y??0)<.035)&&
               free(clamp(Math.round((spot.y??0)/FH),0,mapPlugin.floors-1),spot.x,spot.z,BODY_R,[[spot.x,spot.z]])))
           ) {
             const seat = ALL_STATIONS.find((st) => st.id === spot.dest);
@@ -3200,7 +3202,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
               if(physicalStair&&stairLane(physicalStair,spot.x)&&stairInterior(physicalStair,spot.z)){
                 if(!spot.walking){a.root.position.x=physicalStair.centerX;a.root.position.z=stairTreadCenter(physicalStair,spot.z);}
                 a.root.position.y=stairHeight(physicalStair,FH,a.root.position.z);
-              }else a.root.position.y=floor*FH;
+              }else a.root.position.y=walkHeight(floor,spot.x,spot.z);
               if (spot.walking && seat && (!reduced||forced?.id===seat.id) &&
                   (!forced||forced.id===seat.id)) {
                 // Resume the journey they were on, even on the final
@@ -3269,11 +3271,12 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             const ang = (k / 10) * PI * 2 + a.person.id;
             const x = pos.x + Math.cos(ang) * r;
             const z = pos.z + Math.sin(ang) * r;
-            if (reservedLoungerBlocks(a,x,pos.y,z)||!free(floor, x, z, 0.26, ignore)) continue;
+            const y=mapPlugin.walkSupport?walkHeight(floor,x,z):pos.y;
+            if (reservedLoungerBlocks(a,x,y,z)||!free(floor, x, z, 0.26, ignore)) continue;
             if (!clearLine(floor, pos.x, pos.z, x, z, ignore, 0.24)) continue;
-            const rest=routeWithSeatAccess({x,y:pos.y,z},a.dest,null,npcDepartureIgnore(a));
+            const rest=routeWithSeatAccess({x,y,z},a.dest,null,npcDepartureIgnore(a));
             if (!rest.length) continue;
-            a.path = [[x, pos.y, z], ...rest];
+            a.path = [[x, y, z], ...rest];
             a.walking = true;
             return;
           }
@@ -3363,7 +3366,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             a.root.position.x - a.dest.x,
             a.root.position.z - a.dest.z,
           );
-          const floorAway = Math.abs(a.root.position.y - a.dest.floor * FH);
+          const floorAway = Math.abs(a.root.position.y - stationY(a.dest));
           if (away > 0.06 || floorAway > 0.1) {
             a.retryIn -= dt;
             if (a.retryIn <= 0) {
@@ -3471,7 +3474,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             ) {
               // Walk the last stretch instead of snapping (teleporting
               // up to 0.6m read as clipping through the furniture).
-              a.path = [[dest.x, dest.floor * FH, dest.z]];
+              a.path = [[dest.x, stationY(dest), dest.z]];
               a.walking = true;
             } else {
               a.walking = false;
@@ -3555,14 +3558,23 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const support=(x:number,z:number,from:MotionPose)=>groundFor(x,z,from,[[from.x,from.z],[current.x,current.z]]);
         const stairVisual=bodyStair?interpolateStairMotion(bodyStair,FH,previous,current,alpha,movingVisual,support,a.visualPose):null;
         let visual=stairVisual??interpolateMotion(previous,current,alpha,movingVisual);
-        if(visual!==current&&previous&&!stairVisual&&support(visual.x,visual.z,previous)!==current.y)visual=current;
-        if(stairVisual&&visual===stairVisual&&previous){
-          a.stairVisualLift=Math.max(0,visual.y-(support(visual.x,visual.z,previous)??visual.y));
-        }else if(!movingVisual&&(a.stairVisualLift??0)>0&&!sit&&!sip){
-          a.stairVisualLift=(a.stairVisualLift??0)*Math.exp(-18*dt);
-          if(a.stairVisualLift<.001)a.stairVisualLift=0;
-          visual={...visual,y:visual.y+a.stairVisualLift};
-        }else a.stairVisualLift=0;
+        const raised=mapPlugin.walkSupport;
+        if(raised&&previous&&movingVisual){
+          const local=support(visual.x,visual.z,previous);
+          if(local===null)visual=current;
+          else visual={...visual,y:Math.max(local,visual.y,raisedWalkingHeight(raised,visual.x,visual.z,current.x-previous.x,current.z-previous.z))};
+          a.stairVisualLift=Math.max(0,visual.y-walkHeight(0,visual.x,visual.z));
+          // Keep this short visual lift for the original end-of-step decay.
+        }else{
+          if(visual!==current&&previous&&!stairVisual&&support(visual.x,visual.z,previous)!==current.y)visual=current;
+          if(stairVisual&&visual===stairVisual&&previous){
+            a.stairVisualLift=Math.max(0,visual.y-(support(visual.x,visual.z,previous)??visual.y));
+          }else if(!movingVisual&&(a.stairVisualLift??0)>0&&!sit&&!sip){
+            a.stairVisualLift=(a.stairVisualLift??0)*Math.exp(-18*dt);
+            if(a.stairVisualLift<.001)a.stairVisualLift=0;
+            visual={...visual,y:visual.y+a.stairVisualLift};
+          }else a.stairVisualLift=0;
+        }
         a.visualPose=visual;
         a.rig.position.y = (walkingNow ? 0.026 * Math.abs(u) : 0.006 * breath) + hop;
         a.hips.position.y = sit ? 0.58 : 0.505;
@@ -4201,7 +4213,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const yaw=Math.atan2(zone.look[0]-zone.point[0],zone.look[1]-zone.point[1]);
         const aspect=Math.max(1,wrap?.clientWidth??1)/Math.max(1,wrap?.clientHeight??1);
         const distance=zoomLimit(11*clamp(1.3/Math.max(.4,aspect),1,1.7),cameraZoomLimits(cameraMode,cameraBounds),manualPose.distance);
-        if(beginCameraTransition(cameraPreset([zone.point[0],zone.floor*FH+1.1,zone.point[1]],yaw,.78,distance),cameraMode,"zone",focus))
+        if(beginCameraTransition(cameraPreset([zone.point[0],walkHeight(zone.floor,zone.point[0],zone.point[1])+1.1,zone.point[1]],yaw,.78,distance),cameraMode,"zone",focus))
           uiRef.current.setZoneName(zone.name);
         savePositions();
       }
@@ -4341,7 +4353,17 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const floor=Math.round(point.y/FH);
         if(floor<0||floor>=mapPlugin.floors||Math.abs(point.y-floor*FH)>(mapPlugin.walkArea ? .26 : .16)||
           !free(floor,point.x,point.z,BODY_R))return null;
-        return {id:"ground",x:point.x,z:point.z,floor,yaw:0,action:"stand",zone:"ground"};
+        const y=walkHeight(floor,point.x,point.z);
+        if(mapPlugin.walkSupport&&y>floor*FH){
+          // Match the actual authored surface ancestor as well as height.
+          // A 13mm seam can reveal the base below a valid plank support.
+          const sameSource=(sourceName:string)=>{
+            for(let n:THREE.Object3D|null=hit.object;n;n=n.parent)if(n.name===sourceName||n.name.startsWith(sourceName+"_"))return true;
+            return false;
+          };
+          if(!mapPlugin.walkSupport.some(r=>walkSupportContains(r,point.x,point.z)&&sameSource(r.sourceName)&&r.sourceMeshPrefixes.some(prefix=>hit.object.name.startsWith(prefix))&&Math.abs(point.y-r.y)<.025))return null;
+        }
+        return {id:"ground",x:point.x,z:point.z,floor,...(mapPlugin.walkSupport?{walkY:y}:{}),yaw:0,action:"stand",zone:"ground"};
       }
       // Strict picking is also used to disambiguate broad furniture card
       // hotspots. It must never use the directional fallback.
@@ -4411,9 +4433,9 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const onStair=!!stair&&stairLane(stair,start.x)&&stairInterior(stair,start.z)&&Math.abs(start.y-stairHeight(stair,FH,start.z))<=.24;
         const next=(from:{x:number;y:number;z:number},x:number,z:number)=>{
           const y=groundFor(x,z,from,[[pos.x,pos.z]]);
-          // Directional fallback is local; only an explicit stair/upper
-          // ground click or a character already on the stair changes height.
-          if(y===null||(!onStair&&Math.abs(y-start.y)>.035))return null;
+          // Directional fallback is local. Authored low patches stay on the
+          // same floor; ordinary multi-floor height changes still require stairs.
+          if(y===null||(!onStair&&!mapPlugin.walkSupport&&Math.abs(y-start.y)>.035))return null;
           if(reservedLoungerBlocks(a,x,y,z))return null;
           return y;
         };
@@ -4447,7 +4469,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         // clicked, never by tapping a pickup-position ground hint.
         const nearby=actionAnchors.filter(o=>permitted&&!loungerRun?.state&&!o.station.coffeePickup&&(!o.station.lounger||loungerSupported(a,o.station))&&o.station.floor===floor&&
           (cameraMode!=="god"||displayedFloorFocus==="all"||Number(displayedFloorFocus)===floor)&&
-          Math.abs(p.y-floor*FH)<.05&&Math.hypot(o.station.x-p.x,o.station.z-p.z)<4.3&&
+          Math.abs(p.y-walkHeight(floor,p.x,p.z))<.05&&Math.hypot(o.station.x-p.x,o.station.z-p.z)<4.3&&
           !stationBlocked(a,o.station)&&!(control.pose&&a.dest?.id===o.station.id)&&
           (o.station.lounger?clearLine(floor,p.x,p.z,o.station.x,o.station.z,[],BODY_R):o.station.seatApproach?!!seatAccess(o.station)&&clearLine(floor,p.x,p.z,o.station.seatApproach[0],o.station.seatApproach[1],[[p.x,p.z]],BODY_R):clearLine(floor,p.x,p.z,o.station.x,o.station.z,[[p.x,p.z],[o.station.x,o.station.z]],BODY_R)));
         const selected=new Set(nearby.sort((x,y)=>Math.hypot(x.station.x-p.x,x.station.z-p.z)-Math.hypot(y.station.x-p.x,y.station.z-p.z)).slice(0,5));
