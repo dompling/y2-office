@@ -75,12 +75,46 @@ try{
  if(!baseline){
   const dimensions=await Promise.all(["只看1F","只看2F","显示双层全屋","适配当前楼层","定位人物所在层"].map(async n=>({name:n,...await btn(n).boundingBox()})));
   check("all five direct floor controls retain 44px targets inside viewport",dimensions.every(r=>r.width>=43.9&&r.height>=43.9&&r.x>=0&&r.y>=0&&r.x+r.width<=viewport.width&&r.y+r.height<=viewport.height),{dimensions});
+  const label=await page.getByTestId("actor-floor").evaluate(e=>({text:e.textContent,color:getComputedStyle(e).color,bg:getComputedStyle(e.parentElement).backgroundColor}));
+  check("active floor and stair status are explicitly readable on dark HUD",label.text.includes("全屋")&&label.text.includes("楼梯中")&&label.color==="rgb(255, 245, 223)",label);
+  // Retain actual off-centre pan and actual hand-chosen distance when
+  // changing floors, not just an untouched default centre and distance.
+  const gestureY=Math.floor(viewport.height*.43),gestureBefore=pose(await summary());
+  if(mobile){
+   const cdp=await ctx.newCDPSession(page);
+   const start=[{x:56,y:gestureY,id:0}];
+   await cdp.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:start});
+   for(let j=1;j<=4;j++){await cdp.send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:[{x:56+j*8,y:gestureY,id:0}]});await page.waitForTimeout(30);}
+   await cdp.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
+   await cdp.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[{x:65,y:gestureY,id:0},{x:135,y:gestureY,id:1}]});
+   for(let j=1;j<=4;j++){await cdp.send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:[{x:65-j*5,y:gestureY,id:0},{x:135+j*5,y:gestureY,id:1}]});await page.waitForTimeout(30);}
+   await cdp.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});await cdp.detach();
+  }else{
+   await page.mouse.move(400,gestureY);await page.mouse.down();await page.mouse.move(440,gestureY,{steps:6});await page.mouse.up();
+   await page.mouse.wheel(0,-130);
+  }
+  await page.waitForTimeout(180);
+  const edited=pose(await summary()),editedOne=pose(await selectFloor("0")),editedTwo=pose(await selectFloor("1"));
+  const sameXZ=p=>Math.hypot(p.target[0]-edited.target[0],p.target[2]-edited.target[2])<1e-8;
+  check("native pan and zoom really change world pose and both layer switches retain user settings",Math.hypot(edited.target[0]-gestureBefore.target[0],edited.target[2]-gestureBefore.target[2])>.03&&Math.abs(edited.zoomDistance-gestureBefore.zoomDistance)>.05&&[editedOne,editedTwo].every(p=>sameXZ(p)&&p.zoomDistance===edited.zoomDistance&&p.distance===edited.distance&&p.yaw===edited.yaw&&p.elevation===edited.elevation),{before:gestureBefore,edited,one:editedOne,two:editedTwo});
+  // Rapid requested layers must settle to the final state without stale
+  // mask; physical meshes and saved displayed state agree after cut.
+  for(let i=0;i<8;i++)await click(btn(i%2?"只看1F":"只看2F"));
+  await settle();const rapid=await summary(),tr=JSON.parse(rapid.dataset.cameraTransition);
+  check("rapid floor switching leaves exact final layer, no stale cover and real root agreement",rapid.dataset.godFocus==="0"&&rapid.dataset.godRequestedFocus==="0"&&tr.kind==="none"&&tr.opacity===0&&groups(rapid).ground>0&&groups(rapid).upper===0,{focus:rapid.dataset.godFocus,requested:rapid.dataset.godRequestedFocus,tr,groups:groups(rapid)});
   const rotation=async direction=>{
    let swept=0;const trace=[];
    const cdp=mobile?await ctx.newCDPSession(page):null;
    const travel=mobile?Math.min(140,viewport.width-156):Math.min(480,viewport.width-160);
    const x0=direction>0?travel+65:65,x1=direction>0?65:travel+65;
-   const top=mobile?Math.floor(viewport.height*.66):Math.floor(viewport.height*.58);
+   const top=await page.evaluate(({x0,x1,mobile})=>{
+    const canvas=document.querySelector("canvas");const h=innerHeight;
+    for(const ratio of [.51,.56,.44,.37,.29,.65,.72]){
+      const y=Math.round(h*ratio);
+      if([x0,x1].every(x=>document.elementFromPoint(x,y)===canvas&&(!mobile||document.elementFromPoint(x,y+38)===canvas)))return y;
+    }
+    throw Error("no native unobstructed rotation path");
+   },{x0,x1,mobile});
    const tries=Math.ceil(2*Math.PI/(travel*.0052))+4;
    for(let i=0;i<tries;i++){
     const a=pose(await summary());
@@ -147,7 +181,7 @@ try{
    const replay=await page.evaluate(()=>window.__y2Audit.clockReplayResult());records.downReplay=replay;
    const trace=replay.trace.map(x=>x.position).filter(Boolean);
    const maxStep=trace.length>1?Math.max(...trace.slice(1).map((p,i)=>Math.abs(p[1]-trace[i][1]))):Infinity;
-   check("real ground click walks middle tread to the lower landing with bounded vertical steps",person(landed).position[1]<.06&&person(landed).position[2]>4.55&&trace.length>10&&maxStep<.61,{landed:person(landed),maxStep,samples:trace.length});
+   check("real ground click walks middle tread to the lower landing with bounded vertical steps",person(landed).position[1]<.06&&person(landed).position[2]>4.55&&trace.length>10&&maxStep<=.19001,{landed:person(landed),maxStep,samples:trace.length});
    const upper=await selectFloor("1");
    check("landed lower-floor actor now hidden from upper observation; stairs remain",!person(upper).visible&&groups(upper).stairs>0,{actor:person(upper),groups:groups(upper)});
    await screen("landed");

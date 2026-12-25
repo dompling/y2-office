@@ -174,3 +174,7 @@ PRODUCT_SHA="$PRODUCT_SHA" node npc-wall-clock.mjs "$PWD/npc-out/site" "$PWD/npc
 H08/H09正式编译隔离旧入口：进入实际钉H08的ci/y2-compiled-fallback或H09的ci/y2-compiled-https，按其package/真实工作流执行 `BUN_FIXTURE_OUTPUT=... bun build-identity-real-bun.mjs "$PRODUCT"`、`BUN_HTTP_DEVICE=mobile node bun-http-browser.mjs "$PRODUCT"`，H08还包含 `FALLBACK_PROBE_DEVICE=mobile node fallback-probe-browser.mjs "$PRODUCT"`。这些实际脚本/命令源已核，不称在新版本重复执行通过。当脚本依赖旧入口/生成文件/外部SDK时必须如实适配和重新实测，不悄悄模拟成功。
 
 新回归发现缺口：先查[矩阵稳定ID](../../docs/regression-matrix.md)，保留旧真实失败脚本pin和业务规则变化，再加入新红→绿可复现测试，更新矩阵/入口索引、README、实际测试报告。测试证据如环境重建保全zip/patch/树hash，不能把丢失的旧commit元数据假称仍存在；同精确树重建另记真实新SHA。
+
+### God 双层观察（隔离真实渲染夹具）
+
+先按 actor-passthrough 目录 README 构建并核对精确 product SHA。使用 `PRODUCT_SHA=<sha> FREE_LOCAL=1 DEVICE=desktop|mobile|small node god-floor-browser.mjs` 分别验 1366×768、390×844、320×568。默认 transport 按已有规范，FREE_LOCAL 仅隔离 HTTPS route，不是正式 Muse 网络；输入为真实鼠标/触摸事件，时钟 replay 只供原有固定步物理输入。对照基线可用 `EXPECT_BASELINE=1`，原真实红保留。结果包含实际楼层根、投影角点、原生旋转轨迹、用户手动pan/zoom、原生地面拾取和楼梯轨迹、截图及 pin，任何断言失败 exit 非零。

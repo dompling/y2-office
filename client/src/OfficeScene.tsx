@@ -218,7 +218,6 @@ interface Person {
 
 type ViewMode = "fps" | "boss" | "god";
 
-
 const PI = Math.PI;
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 const swingTo = (a: number, b: number, f: number) =>
@@ -5434,7 +5433,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         style={hudStyle} data-office-hud=""
         onPointerDown={e=>e.stopPropagation()}
         onKeyDown={e=>{if(e.key==="Escape"&&settingsOpen){e.preventDefault();e.stopPropagation();if(hudPanel||mapMenuOpen||qualityMenuOpen)closeHud(true);else closeSettings();}}}>
-        <div className="pointer-events-auto flex items-end flex-col gap-1.5 max-w-full" data-testid="scene-hud-toolbar">
+        <div className="relative pointer-events-auto flex items-end flex-col gap-1.5 max-w-full" data-testid="scene-hud-toolbar">
           <SceneHudButton ref={settingsButton} icon="gear" label="场景设置" active={settingsOpen}
             aria-expanded={settingsOpen} aria-controls={hudId+"-settings"}
             className="rounded-full shadow-lg backdrop-blur-md"
@@ -5450,8 +5449,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           {canControlBoss&&<SceneHudButton icon="focus" label="重置视角到当前人物（仅一次）"
             className="rounded-full shadow-lg backdrop-blur-md" disabled={!sceneReady||!playable||paused||!!dialogue}
             onClick={()=>{closeHud();sceneApiRef.current?.focusPerson();}}/>}
-          {viewMode==="god"&&map.floors>1&&<div role="group" aria-label="楼层显示" className="flex flex-col items-end gap-1 rounded-2xl bg-[var(--scene-hud-panel)] p-1.5 shadow-md ring-1 ring-white/15">
-            <span className="px-1 text-[11px] font-bold text-[color:var(--scene-hud-ink)]" data-testid="actor-floor">人物：{controlledFloor==="stairs"?"楼梯中":`${Number(controlledFloor)+1}F`}</span>
+          {viewMode==="god"&&map.floors>1&&<div role="group" aria-label="楼层显示" className="absolute right-[54px] top-0 flex flex-col items-end gap-1 rounded-2xl bg-[var(--scene-hud-panel)] p-1.5 shadow-md ring-1 ring-white/15">
+            <span className="whitespace-nowrap px-1 text-[11px] font-bold text-[#fff5df]" data-testid="actor-floor">{floorFocus==="all"?"全屋":`${Number(floorFocus)+1}F`} · 人物：{controlledFloor==="stairs"?"楼梯中":`${Number(controlledFloor)+1}F`}</span>
             <div className="flex gap-1">
               {(["0","1","all"] as const).map(focus=><SceneHudButton key={focus} icon={focus==="all"?"all":focus==="0"?"floor1":"floor2"} label={focus==="all"?"显示双层全屋":`只看${Number(focus)+1}F`} active={floorFocus===focus} aria-pressed={floorFocus===focus} disabled={!playable} onClick={()=>switchFloorFocus(focus)}/>)}
             </div>
