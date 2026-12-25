@@ -10,7 +10,7 @@ const generated = "server/src/buildIdentity.generated.ts";
 const source = /\.(?:ts|tsx|js|mjs|css|json|jpe?g|png|webp|gz)$/;
 export function officeBuildId() {
   const files = ["package.json", "bun.lock", "space.json", "client/build.mjs", "client/index.html",
-    "tsconfig.base.json","client/tsconfig.json","server/tsconfig.json","scripts/generate-build-identity.mjs"];
+    "tsconfig.base.json","client/tsconfig.json","server/tsconfig.json","scripts/generate-build-identity.mjs","scripts/generate-compiled-delivery.mjs"];
   function walk(dir) {
     for (const item of readdirSync(join(root, dir), { withFileTypes: true })) {
       if (item.name.startsWith(".")) continue;

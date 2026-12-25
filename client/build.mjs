@@ -7,6 +7,8 @@
 
 import { buildClient } from "@hatch/space-sdk/build";
 import { generateBuildIdentity } from "../scripts/generate-build-identity.mjs";
+import { generateCompiledDelivery } from "../scripts/generate-compiled-delivery.mjs";
 
+generateCompiledDelivery();
 generateBuildIdentity();
 await buildClient();

@@ -1,6 +1,14 @@
 import { compiledAsset, type AssetResource } from "./types";
 
 export type AssetPhase = "queued" | "fetching" | "decoding" | "ready" | "failed" | "cancelled";
+export interface AssetAddressAttempt {
+  round: number;
+  transport: "http" | "bundle-module";
+  address: string;
+  sources: readonly string[];
+  outcome: "success" | "failure";
+  reason?: string;
+}
 export interface AssetStatus {
   id: string;
   phase: AssetPhase;
@@ -9,6 +17,7 @@ export interface AssetStatus {
   total: number;
   error?: string;
   cacheHit?: boolean;
+  addressAttempts?: readonly AssetAddressAttempt[];
 }
 type Notify = (status: AssetStatus) => void;
 type Job = { priority: number; sequence: number; run: () => void; reject: (e: unknown) => void };
@@ -19,8 +28,25 @@ const CACHE_BUDGET = 24 * 1024 * 1024;
 let cacheBytes = 0;
 // All callers use a validated, resolved absolute URL. The raw relative
 // manifest string is not a cache identity: document base can change.
-type ResolvedResource = AssetResource & { readonly candidates:readonly string[]; readonly compiled:boolean };
-const cacheKey = (r: ResolvedResource) => JSON.stringify([r.id,r.version,r.kind,r.candidates,r.compiled,r.sha256??null]);
+type CompiledDeliveryLoader=()=>Promise<{base64:string;sha256:string}>;
+// Registration is performed by the build-generated application bootstrap;
+// untrusted declarative resources have neither this exact import nor the
+// compiled provenance Symbol. No fetch URL is taken from a JSON manifest.
+type CompiledDelivery={load:CompiledDeliveryLoader;source:string};
+const compiledDeliveries=new Map<string,CompiledDelivery>();
+export function registerCompiledDelivery(url:string,loader:CompiledDeliveryLoader,sourceName?:string){
+  // The original source name is generated from the real static import.
+  // A private SDK may emit a signed URL or another transport string. Do
+  // not make the entire app fail to initialize just because its import
+  // cannot be normalized into the conventional ./assets/ shape.
+  const source=sourceName??COMPILED_ASSET.exec(compiledDeliveryPath(url)??"")?.[1];
+  if(typeof url!=="string"||!url||!source||!/^[-A-Za-z0-9._]+\.(?:glb\.gz|jpg)$/i.test(source)||
+      typeof loader!=="function"||compiledDeliveries.has(url))throw new Error("Invalid or duplicate compiled delivery registration");
+  compiledDeliveries.set(url,{load:loader,source});
+}
+type AddressCandidate={url:string;sources:string[]};
+type ResolvedResource=AssetResource & {readonly candidates:readonly AddressCandidate[];readonly compiled:boolean;readonly delivery?:CompiledDelivery};
+const cacheKey=(r:ResolvedResource)=>JSON.stringify([r.id,r.version,r.kind,r.candidates.map(c=>c.url),r.compiled,r.delivery?r.url:null,r.sha256??null]);
 function forget(key: string) {
   const prior = cache.get(key);
   if (prior) cacheBytes -= prior.byteLength;
@@ -90,6 +116,17 @@ export function sameOriginUrl(raw: string, pageHref=globalThis.location.href,
  * Root-relative and arbitrary absolute content URLs retain the
  * existing same-origin behavior. */
 const COMPILED_ASSET=/^(?:\.\/)?assets\/([A-Za-z0-9][A-Za-z0-9._-]*)$/;
+// SDK wrappers may emit a root-relative or absolute static import. Only
+// the exact build-registered import gets to normalize this broader form.
+function compiledDeliveryPath(raw:string):string|null{
+  if(COMPILED_ASSET.test(raw))return raw;
+  const root=/^\/assets\/([A-Za-z0-9][A-Za-z0-9._-]*)$/.exec(raw);
+  if(root)return "./assets/"+root[1];
+  const u=safeHttpAddress(raw);
+  if(!u||u.search||u.hash)return null;
+  const match=/\/assets\/([A-Za-z0-9][A-Za-z0-9._-]*)$/.exec(u.pathname);
+  return match?"./assets/"+match[1]:null;
+}
 
 export type CompiledAddressContext={
   pageHref?:string;
@@ -141,6 +178,9 @@ function directory(u:URL):URL{
  * can extend the search. An opaque shell without such a source fails
  * closed. The actual fetch must still validate response bytes. */
 export function compiledAssetUrls(raw:string,ctx:CompiledAddressContext):string[]{
+  return compiledAssetPlan(raw,ctx).map(c=>c.url);
+}
+function compiledAssetPlan(raw:string,ctx:CompiledAddressContext,registeredImport?:string):AddressCandidate[]{
   const match=COMPILED_ASSET.exec(raw);
   if(!match)return [];
   const file=match[1]!,relative="./assets/"+file;
@@ -148,46 +188,54 @@ export function compiledAssetUrls(raw:string,ctx:CompiledAddressContext):string[
   const secure=ctx.secureContext===true||
     observedOrigin(ctx.pageHref)?.startsWith("https:")===true||origin?.startsWith("https:")===true||
     observedOrigin(ctx.moduleHref)?.startsWith("https:")===true;
-  const out:string[]=[],origins:string[]=[];
-  const push=(u:URL|null)=>{
+  const out:AddressCandidate[]=[],origins=new Map<string,string[]>();
+  const push=(u:URL|null,label:string)=>{
     if(!u)return;
     const safe=safeHttpAddress(u.href,secure);
-    if(safe&&!out.includes(safe.href))out.push(safe.href);
+    if(!safe)return;
+    const present=out.find(c=>c.url===safe.href);
+    if(present){if(!present.sources.includes(label))present.sources.push(label);}
+    else out.push({url:safe.href,sources:[label]});
   };
-  const from=(target:string,base:URL|null)=>{
-    if(base)try{push(new URL(target,base));}catch{/* unsupported base */}
+  const from=(target:string,base:URL|null,label:string)=>{
+    if(base)try{push(new URL(target,base),label);}catch{/* unsupported base */}
   };
-  const originFrom=(href:string|undefined)=>{
+  const originFrom=(href:string|undefined,label:string)=>{
     const value=observedOrigin(href);
-    if(value&&safeHttpAddress(value,secure)&&!origins.includes(value))origins.push(value);
+    if(value&&safeHttpAddress(value,secure)){
+      const labels=origins.get(value)??[];
+      if(!labels.includes(label))labels.push(label);origins.set(value,labels);
+    }
   };
   const base=safeHttpAddress(ctx.baseHref,secure),page=safeHttpAddress(ctx.pageHref,secure);
-  // Relative-first, just as the browser loads its app entry.
-  from(relative,base);
-  // Explicit host contract for opaque srcdoc/blob-based webviews.
+  // Relative-first; preserve every actual provenance label if the URLs
+  // deduplicate. Do not pretend identical addresses are different retries.
+  from(relative,base,"document base");
   const declared=safeHttpAddress(ctx.assetBaseHref,secure);
-  if(declared)from(file,directory(declared));
-  from(relative,page);
-  // The actual fetched module may itself be in the emitted assets/
-  // directory. Otherwise resolve relative to its deployment root.
-  const scriptBase=(href:string|undefined)=>{
+  if(declared)from(file,directory(declared),"host assets base");
+  from(relative,page,"page");
+  const scriptBase=(href:string|undefined,label:string)=>{
     const u=safeHttpAddress(href,secure);
     if(!u)return;
     const folder=new URL("./",u);
-    from(folder.pathname.endsWith("/assets/")?file:relative,folder);
+    from(folder.pathname.endsWith("/assets/")?file:relative,folder,label);
   };
-  scriptBase(ctx.moduleHref);
-  scriptBase(ctx.entryHref);
-  // Some hosts mount their web app at a route without a trailing slash.
-  // Try the entire observed route as a directory after normal resolution.
-  for(const u of [base,page]){
-    if(u&&!u.pathname.endsWith("/")&&!u.pathname.split("/").pop()?.includes("."))from(relative,directory(u));
+  scriptBase(ctx.moduleHref,"module");scriptBase(ctx.entryHref,"entry");
+  for(const [u,label] of [[base,"document mount"],[page,"page mount"]] as const){
+    if(u&&!u.pathname.endsWith("/")&&!u.pathname.split("/").pop()?.includes("."))from(relative,directory(u),label);
   }
-  for(const href of [ctx.pageHref,ctx.effectiveOrigin,ctx.baseHref,ctx.moduleHref,ctx.entryHref,ctx.assetBaseHref])originFrom(href);
-  for(const o of origins)from(relative,safeHttpAddress(o+"/",secure));
+  for(const [href,label] of [[ctx.pageHref,"page"],[ctx.effectiveOrigin,"effective origin"],[ctx.baseHref,"document base"],
+    [ctx.moduleHref,"module"],[ctx.entryHref,"entry"],[ctx.assetBaseHref,"host assets base"]] as const)originFrom(href,label);
+  // An emitted absolute import is permitted only on a browser-observed
+  // deployment origin. Registration alone does not authorize an origin.
+  if(registeredImport){
+    const emitted=safeHttpAddress(registeredImport,secure);
+    if(emitted&&origins.has(emitted.origin))push(emitted,"registered emitted import");
+    else if(registeredImport.startsWith("/assets/"))from(registeredImport,page,"registered root import");
+  }
+  for(const [o,labels] of origins)for(const label of labels)from(relative,safeHttpAddress(o+"/",secure),label+" origin fallback");
   return out;
 }
-
 function actualCompiledContext():CompiledAddressContext{
   const doc=typeof document==="undefined"?undefined:document;
   const loc=globalThis.location;
@@ -212,17 +260,57 @@ function addressLabel(value:string|undefined):string{
   if(!value)return "missing";
   try{const u=new URL(value);return /^https?:$/.test(u.protocol)?u.origin:u.protocol;}catch{return "invalid";}
 }
-function candidateUrls(r:AssetResource):string[]{
-  const ctx=actualCompiledContext(),out=compiledAssetUrls(r.url,ctx);
-  if(!out.length){
-    // No paths, credentials, query tokens or fragments in a user-visible
-    // error. The host must expose a real base/origin/script address.
+function exactRegisteredAddress(raw:string,ctx:CompiledAddressContext):AddressCandidate[]{
+  // Only the already-registered static import; never turn an arbitrary
+  // parent/referrer/query parameter or signed foreign origin into trust.
+  // Preserve a builder-supplied query only on the exact address; do not
+  // copy it via alternative deployment roots.
+  const secure=ctx.secureContext===true||[ctx.pageHref,ctx.effectiveOrigin,ctx.moduleHref].some(h=>observedOrigin(h)?.startsWith("https:"));
+  if(!raw||/[\\\x00-\x20\x7f]/.test(raw)||raw.startsWith("//"))return [];
+  const observed=new Set([ctx.pageHref,ctx.baseHref,ctx.moduleHref,ctx.entryHref,ctx.effectiveOrigin,ctx.assetBaseHref].map(observedOrigin).filter(Boolean));
+  const candidate=safeHttpAddress(raw,secure);
+  if(candidate&&observed.has(candidate.origin))return [{url:candidate.href,sources:["exact registered emitted import"]}];
+  if(/^[a-z][a-z0-9+.-]*:/i.test(raw))return [];
+  for(const href of [ctx.baseHref,ctx.pageHref]){
+    const base=safeHttpAddress(href,secure);if(!base)continue;
+    try{const u=safeHttpAddress(new URL(raw,base).href,secure);if(u&&observed.has(u.origin))return [{url:u.href,sources:["exact registered relative import"]}];}catch{/* unsupported */}
+  }
+  return [];
+}
+function candidateUrls(r:AssetResource,delivery?:CompiledDelivery):AddressCandidate[]{
+  const ctx=actualCompiledContext(),raw=delivery?compiledDeliveryPath(r.url):r.url;
+  const out=raw?compiledAssetPlan(raw,ctx,delivery?r.url:undefined):delivery?exactRegisteredAddress(r.url,ctx):[];
+  if(!out.length&&!delivery){
     const hints=[["page",ctx.pageHref],["base",ctx.baseHref],["module",ctx.moduleHref],
       ["entry",ctx.entryHref],["origin",ctx.effectiveOrigin],["host assets base",ctx.assetBaseHref]]
       .map(([k,v])=>k+"="+addressLabel(v)).join(", ");
     throw new Error("Compiled asset has no usable HTTP(S) address ("+hints+"; supply the hosted assets directory)");
   }
   return out;
+}
+/** Display only observed public address components, never URL credentials,
+ * signed query strings, fragments or opaque path tokens. */
+function diagnosticAddress(raw:string):string{
+  try{
+    const u=new URL(raw);
+    const parts=u.pathname.split("/");
+    const safe=parts.map((part,i)=>(part.length>30&&(i<parts.length-1||!/[.](?:glb|gz|jpe?g|png|webp)$/i.test(part)))||/^(?:token|session|auth|key|signature)=/i.test(part)?"[opaque]":part).join("/");
+    return u.origin+safe+(u.search?"?[redacted]":"");
+  }catch{return "[invalid address]";}
+}
+function diagnosticReason(error:unknown):string{
+  return (error instanceof Error?error.message:String(error))
+    .replace(/https?:\/\/[^\s"'<>]+/g,match=>diagnosticAddress(match))
+    .replace(/((?:token|signature|password|authorization|access_token|key)=)[^\s&]+/gi,"$1[redacted]")
+    .slice(0,600);
+}
+function failureMessage(list:readonly AssetAddressAttempt[],last:unknown,unique:number){
+  const http=list.filter(a=>a.transport==="http"),modules=list.filter(a=>a.transport==="bundle-module");
+  const summary=diagnosticReason(last)+" (tried "+unique+" asset address"+(unique===1?"":"es")+
+    "; "+http.length+" HTTP attempt"+(http.length===1?"":"s")+
+    "; "+modules.length+" compiled module attempt"+(modules.length===1?"":"s")+")";
+  return [summary,...list.map(a=>"#"+a.round+" "+a.transport+" "+a.address+
+    " ["+a.sources.join(", ")+"] — "+(a.outcome==="success"?"success":a.reason??"failed"))].join("\n");
 }
 
 async function collect(stream: ReadableStream<Uint8Array>, limit: number, signal: AbortSignal,
@@ -372,9 +460,10 @@ export class AssetSession {
       // passed. The fixed path shape plus byte validation (GLB/JPEG
       // magic, budgets, SHA pin when present) is the guard here.
       // Everything else (content packs, absolute URLs) stays strict.
-      const compiled=resource[compiledAsset]===true&&COMPILED_ASSET.test(resource.url);
-      const candidates=compiled?candidateUrls(resource):[sameOriginUrl(resource.url).href];
-      return {...resource,candidates,compiled};
+      const delivery=resource[compiledAsset]===true?compiledDeliveries.get(resource.url):undefined;
+      const compiled=resource[compiledAsset]===true&&(COMPILED_ASSET.test(resource.url)||!!delivery);
+      const candidates=compiled?candidateUrls(resource,delivery):[{url:sameOriginUrl(resource.url).href,sources:["validated same origin"]}];
+      return {...resource,candidates,compiled,delivery};
     }
     catch(err){
       const message=err instanceof Error?err.message:String(err);
@@ -399,155 +488,161 @@ export class AssetSession {
       this.pump();
     });
   }
-  private async perform<T>(r: ResolvedResource,
-    parse: (bytes: ArrayBuffer, signal: AbortSignal) => Promise<T>,
-    options: { attempts?: number; dispose?: (value:T) => void }): Promise<T> {
-    const key = cacheKey(r);
-    const maxAttempts = Math.max(1, Math.min(3, options.attempts ?? 2));
-    let last: unknown;
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      if (this.closed) throw abortError();
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      let deadline: ReturnType<typeof setTimeout> | undefined;
-      const controller = new AbortController();
-      const abort = () => controller.abort();
-      this.abort.signal.addEventListener("abort", abort, { once: true });
-      let loaded = 0, total = 0;
-      let cacheHit = false;
-      try {
-        if (this.abort.signal.aborted) throw abortError();
-        let bytes = attempt === 1 ? cache.get(key) : undefined;
-        if (bytes) {
-          if(bytes.byteLength>r.maxDecodedBytes)throw new Error("Cached asset exceeds decoded byte budget");
-          cacheHit = true;
-          cache.delete(key); cache.set(key, bytes);
-          loaded = total = bytes.byteLength;
-        } else {
-          const compiled=r.compiled;
-          const retry=attempt>1?"asset-retry="+attempt+"-"+Date.now():null;
-          const candidates=r.candidates.map(u=>retry?u+(u.includes("?")?"&":"?")+retry:u);
-          deadline = setTimeout(abort, 60_000);
-          this.emit({id:r.id, phase:"fetching", attempt, loaded, total});
-          let decoded:Uint8Array|undefined;
-          let lastCandidateError:unknown;
-          for(const target of candidates){
-            if(this.closed||this.abort.signal.aborted||controller.signal.aborted)throw abortError();
-            // Per-candidate stall timer: one dead address must not
-            // poison the remaining fallbacks in this attempt.
-            const fetchController=new AbortController();
-            const linkAbort=()=>fetchController.abort();
-            this.abort.signal.addEventListener("abort",linkAbort,{once:true});
-            controller.signal.addEventListener("abort",linkAbort,{once:true});
-            if(controller.signal.aborted||this.abort.signal.aborted)linkAbort();
-            let stall:ReturnType<typeof setTimeout>|undefined;
-            const bumpStall=()=>{if(stall!==undefined)clearTimeout(stall);stall=setTimeout(linkAbort,15_000);};
-            try{
-              bumpStall();loaded=0;total=0;
-              // Compiled assets fetch like the bundle itself: plain
-              // CORS, same-origin credentials, redirects followed
-              // (the gateway may hand out a signed asset URL, as it
-              // does for images). Byte validation below is the guard.
-              // Non-compiled resources keep the strict same-origin,
-              // no-redirect policy they were validated under.
-              const targetOrigin=new URL(target).origin;
-              const response = await fetch(target, { signal: fetchController.signal,
-                mode:compiled?"cors":"same-origin",credentials: "same-origin",
-                cache: attempt === 1 ? "default" : "reload", redirect: compiled?"follow":"error" });
-              if((!compiled&&response.redirected)||response.type==="opaque"||response.type==="opaqueredirect")
-                throw new Error("Asset redirects and opaque responses are not permitted");
-              if(!compiled&&response.url&&new URL(response.url).origin!==targetOrigin)
-                throw new Error("Asset URL must remain on the current origin");
-              if (!response.ok||compiled&&response.status!==200) throw new Error("HTTP " + response.status);
-              if(compiled&&response.url&&!safeHttpAddress(response.url,new URL(target).protocol==="https:"))
-                throw new Error("Compiled asset response has no usable HTTP(S) address");
-              // A successful status can still be a gateway sign-in
-              // page. Generic binary remains valid with the existing
-              // magic/byte budget/hash validation. Never feed an
-              // explicitly incompatible media type into the decoder.
-              if(compiled){
-                const mime=response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
-                const generic=mime==="application/octet-stream"||mime==="binary/octet-stream";
-                const valid=r.kind==="glb"?mime==="model/gltf-binary"||mime==="application/gzip"||mime==="application/x-gzip":mime==="image/jpeg"||mime==="image/jpg";
-                if(mime&&!generic&&!valid)throw new Error((r.kind==="glb"?"Expected complete GLB":"Expected JPEG texture")+"; unexpected resource MIME "+mime);
-              }
-              total = Number(response.headers.get("content-length")) || 0;
-              if (total > Math.max(r.maxTransferBytes,r.maxDecodedBytes)) throw new Error("Declared transfer exceeds asset budget");
-              if (!response.body) throw new Error("Asset response has no readable body");
-              const raw = await collect(response.body, Math.max(r.maxTransferBytes,r.maxDecodedBytes), fetchController.signal, n => {
-                loaded = n; bumpStall();
-                this.emit({id:r.id, phase:"fetching", attempt, loaded, total});
-              });
-              this.emit({id:r.id, phase:"decoding", attempt, loaded, total});
-              let out = raw;
-              if (r.kind === "glb" && raw[0] === 0x1f && raw[1] === 0x8b) {
-                if(raw.byteLength > r.maxTransferBytes) throw new Error("Compressed asset exceeds transfer budget");
-                if (typeof DecompressionStream === "undefined")
-                  throw new Error("This browser does not support gzip streaming; use a current browser");
-                const stream = new Blob([raw as BlobPart]).stream().pipeThrough(new DecompressionStream("gzip"));
-                out = await collect(stream, r.maxDecodedBytes, fetchController.signal, () => bumpStall());
-              }
-              if (out.byteLength > r.maxDecodedBytes) throw new Error("Expanded asset exceeds byte budget");
-              assertBytes(r, out);
-              // A valid but stale GLB from a higher-priority address must
-              // not prevent trying the next address with the correct pin.
-              if(r.sha256!==undefined)await assertIntegrity(r,out.buffer.slice(out.byteOffset,out.byteOffset+out.byteLength) as ArrayBuffer);
-              if(fetchController.signal.aborted)throw abortError();
-              decoded=out;break;
-            }catch(err){
-              if(this.closed||this.abort.signal.aborted)throw abortError();
-              lastCandidateError=fetchController.signal.aborted&&!controller.signal.aborted
-                ?new Error("Asset download stalled"):err;
-            }finally{
-              if(stall!==undefined)clearTimeout(stall);
-              this.abort.signal.removeEventListener("abort",linkAbort);
-              controller.signal.removeEventListener("abort",linkAbort);
-            }
-          }
-          if(!decoded)throw lastCandidateError instanceof Error
-            ?new Error(lastCandidateError.message+" (tried "+candidates.length+" asset address"+(candidates.length>1?"es":"")+")")
-            :new Error("Asset fetch failed");
-          bytes = decoded.buffer.slice(decoded.byteOffset, decoded.byteOffset+decoded.byteLength) as ArrayBuffer;
-        }
-        // Pinned resources are verified before invoking any parser,
-        // including cache hits in case a prior consumer altered its view.
-        // Legacy compiled packs retain their original byte validation.
-        if(cacheHit&&r.sha256!==undefined)await assertIntegrity(r,bytes);
-        if(controller.signal.aborted||this.closed)throw abortError();
-        this.emit({id:r.id, phase:"decoding", attempt, loaded, total, cacheHit});
-        // Parsing may not be abortable in Three. Dispose late results on
-        // session close/timeout instead of attaching to an unloaded scene.
-        if (timer !== undefined) clearTimeout(timer);
-        timer = setTimeout(abort, 45_000);
-        const value = await new Promise<T>((resolve,reject) => {
-          const onAbort = () => reject(abortError());
+  private async perform<T>(r:ResolvedResource,
+    parse:(bytes:ArrayBuffer,signal:AbortSignal)=>Promise<T>,
+    options:{attempts?:number;dispose?:(value:T)=>void}):Promise<T>{
+    const key=cacheKey(r),maxAttempts=Math.max(1,Math.min(3,options.attempts??2));
+    const history:AssetAddressAttempt[]=[],attemptedUrls=new Set<string>();
+    let last:unknown=new Error("Asset fetch failed");
+    const ensureOpen=()=>{if(this.closed||this.abort.signal.aborted)throw abortError();};
+    // Each address has its own deadline: a stalled address must not
+    // consume a shared timer and skip the remaining valid addresses.
+    // The scene/session still cancels all work when closed.
+    const run=async<V>(timeout:number,task:(controller:AbortController)=>Promise<V>,dispose?:(value:V)=>void):Promise<V>=>{
+      ensureOpen();
+      const controller=new AbortController(),abort=()=>controller.abort(abortError());
+      this.abort.signal.addEventListener("abort",abort,{once:true});
+      const deadline=setTimeout(()=>controller.abort(new Error("Asset address/decode timed out")),timeout);
+      try{
+        if(this.closed||this.abort.signal.aborted)abort();
+        return await new Promise<V>((resolve,reject)=>{
+          const onAbort=()=>reject(this.closed?abortError():controller.signal.reason??new Error("Asset address/decode timed out"));
           controller.signal.addEventListener("abort",onAbort,{once:true});
-          if(controller.signal.aborted) onAbort();
-          void Promise.resolve().then(()=>parse(bytes!,controller.signal)).then(v=>{
+          if(controller.signal.aborted){onAbort();return;}
+          void Promise.resolve().then(()=>task(controller)).then(value=>{
             controller.signal.removeEventListener("abort",onAbort);
-            if(controller.signal.aborted || this.closed) { options.dispose?.(v); reject(abortError()); }
-            else resolve(v);
-          }, e=>{ controller.signal.removeEventListener("abort",onAbort); reject(e); });
+            if(this.closed||controller.signal.aborted){dispose?.(value);onAbort();}
+            else resolve(value);
+          },error=>{controller.signal.removeEventListener("abort",onAbort);reject(error);});
         });
-        if (controller.signal.aborted || this.closed) {
-          options.dispose?.(value);
-          throw abortError();
+      }finally{
+        clearTimeout(deadline);this.abort.signal.removeEventListener("abort",abort);
+      }
+    };
+    let loaded=0,total=0;
+    const publish=(phase:AssetPhase,round:number,extra:Partial<AssetStatus>={})=>
+      this.emit({id:r.id,phase,attempt:round,loaded,total,...extra});
+    const verify=async(raw:Uint8Array,signal:AbortSignal,bump:()=>void,deliveryHash?:string)=>{
+      let out=raw;
+      if(r.kind==="glb"&&raw[0]===0x1f&&raw[1]===0x8b){
+        if(raw.byteLength>r.maxTransferBytes)throw new Error("Compressed asset exceeds transfer budget");
+        if(typeof DecompressionStream==="undefined")throw new Error("This browser does not support gzip streaming; use a current browser");
+        out=await collect(new Blob([raw as BlobPart]).stream().pipeThrough(new DecompressionStream("gzip")),r.maxDecodedBytes,signal,()=>bump());
+      }
+      if(out.byteLength>r.maxDecodedBytes)throw new Error("Expanded asset exceeds byte budget");
+      assertBytes(r,out);
+      const bytes=out.buffer.slice(out.byteOffset,out.byteOffset+out.byteLength) as ArrayBuffer;
+      if(deliveryHash!==undefined){
+        if(!/^[0-9a-f]{64}$/.test(deliveryHash)||r.sha256!==undefined&&r.sha256!==deliveryHash)
+          throw new Error("Compiled module integrity pin mismatch");
+        await assertIntegrity({...r,sha256:deliveryHash},bytes);
+      }else if(r.sha256!==undefined)await assertIntegrity(r,bytes);
+      if(signal.aborted)throw abortError();
+      return bytes;
+    };
+    const decode=async(bytes:ArrayBuffer,round:number,cacheHit=false)=>{
+      if(bytes.byteLength>r.maxDecodedBytes)throw new Error("Cached asset exceeds decoded byte budget");
+      if(cacheHit&&r.sha256!==undefined)await assertIntegrity(r,bytes);
+      publish("decoding",round,{cacheHit});
+      return run(45_000,c=>parse(bytes,c.signal),options.dispose);
+    };
+    const http=async(candidate:AddressCandidate,round:number)=>run(60_000,async(controller)=>{
+      loaded=total=0;publish("fetching",round);
+      let stall:ReturnType<typeof setTimeout>|undefined,stalled=false;
+      const bump=()=>{
+        if(stall!==undefined)clearTimeout(stall);
+        stall=setTimeout(()=>{stalled=true;controller.abort(new Error("Asset download stalled"));},15_000);
+      };
+      try{
+        bump();
+        const target=candidate.url;
+        const response=await fetch(target,{signal:controller.signal,mode:r.compiled?"cors":"same-origin",
+          credentials:"same-origin",cache:round===1?"default":"reload",redirect:r.compiled?"follow":"error"});
+        if((!r.compiled&&response.redirected)||response.type==="opaque"||response.type==="opaqueredirect")
+          throw new Error("Asset redirects and opaque responses are not permitted");
+        if(!r.compiled&&response.url&&new URL(response.url).origin!==new URL(target).origin)
+          throw new Error("Asset URL must remain on the current origin");
+        if(!response.ok||r.compiled&&response.status!==200)throw new Error("HTTP "+response.status);
+        if(r.compiled&&response.url&&!safeHttpAddress(response.url,new URL(target).protocol==="https:"))
+          throw new Error("Compiled asset response has no usable HTTP(S) address");
+        if(r.compiled){
+          const mime=response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
+          const generic=mime==="application/octet-stream"||mime==="binary/octet-stream";
+          const valid=r.kind==="glb"?mime==="model/gltf-binary"||mime==="application/gzip"||mime==="application/x-gzip":mime==="image/jpeg"||mime==="image/jpg";
+          if(mime&&!generic&&!valid)throw new Error((r.kind==="glb"?"Expected complete GLB":"Expected JPEG texture")+"; unexpected resource MIME "+mime);
         }
-        retain(key, bytes);
-        this.emit({id:r.id, phase:"ready", attempt, loaded, total, cacheHit});
-        return value;
-      } catch (err) {
-        last = controller.signal.aborted && !this.closed ? new Error("Asset download/decode timed out") : err;
-        forget(key);
-        controller.abort();
-        if (this.closed) throw abortError();
-      } finally {
-        if (timer !== undefined) clearTimeout(timer);
-        if (deadline !== undefined) clearTimeout(deadline);
-        this.abort.signal.removeEventListener("abort", abort);
+        total=Number(response.headers.get("content-length"))||0;
+        const limit=Math.max(r.maxTransferBytes,r.maxDecodedBytes);
+        if(total>limit)throw new Error("Declared transfer exceeds asset budget");
+        if(!response.body)throw new Error("Asset response has no readable body");
+        const raw=await collect(response.body,limit,controller.signal,n=>{loaded=n;bump();publish("fetching",round);});
+        publish("decoding",round);
+        return await verify(raw,controller.signal,bump);
+      }catch(error){
+        if(stalled&&!this.closed)throw new Error("Asset download stalled");
+        throw error;
+      }finally{if(stall!==undefined)clearTimeout(stall);}
+    });
+    const moduleBytes=async(round:number)=>{
+      const delivery=r.delivery;if(!delivery)throw new Error("No compiled module delivery");
+      return run(60_000,async(controller)=>{
+        loaded=total=0;publish("fetching",round);
+        const payload=await delivery.load();
+        if(controller.signal.aborted)throw abortError();
+        const max=Math.max(r.maxTransferBytes,r.maxDecodedBytes);
+        if(!payload||typeof payload.base64!=="string"||typeof payload.sha256!=="string"||
+          payload.base64.length>4*Math.ceil(max/3)||payload.base64.length%4!==0||
+          !/^[A-Za-z0-9+/]*={0,2}$/.test(payload.base64))
+          throw new Error("Invalid or oversized compiled module payload");
+        const binary=atob(payload.base64);if(binary.length>max)throw new Error("Compiled module exceeds asset budget");
+        const raw=new Uint8Array(binary.length);for(let i=0;i<raw.length;i++)raw[i]=binary.charCodeAt(i);
+        loaded=total=raw.byteLength;publish("decoding",round);
+        return verify(raw,controller.signal,()=>{},payload.sha256);
+      });
+    };
+    function moduleLabel(){
+      const file=COMPILED_ASSET.exec(compiledDeliveryPath(r.url)??"")?.[1]??r.delivery?.source??"unknown";
+      return "bundle-module:"+file;
+    }
+    for(let round=1;round<=maxAttempts;round++){
+      ensureOpen();
+      const cached=round===1?cache.get(key):undefined;
+      if(cached){
+        try{
+          cache.delete(key);cache.set(key,cached);loaded=total=cached.byteLength;
+          const value=await decode(cached,round,true);
+          if(this.closed){options.dispose?.(value);throw abortError();}
+          publish("ready",round,{cacheHit:true,addressAttempts:[...history]});
+          return value;
+        }catch(error){
+          // Keep the existing fail-closed semantics for a corrupted cached
+          // pin: it consumes this round, rather than silently refetching
+          // within an attempts:1 acquisition and hiding the rejected pin.
+          ensureOpen();last=error;forget(key);continue;
+        }
+      }
+      const attempts=[...r.candidates.map(candidate=>({transport:"http" as const,address:diagnosticAddress(candidate.url),
+        sources:candidate.sources,load:()=>{attemptedUrls.add(candidate.url);return http(candidate,round);}})),
+        ...(r.delivery?[{transport:"bundle-module" as const,address:moduleLabel(),sources:["build-generated lazy binary module"],load:()=>moduleBytes(round)}]:[])];
+      for(const target of attempts){
+        ensureOpen();
+        const info={round,transport:target.transport,address:target.address,sources:[...target.sources]};
+        try{
+          const bytes=await target.load();
+          const value=await decode(bytes,round);
+          if(this.closed){options.dispose?.(value);throw abortError();}
+          history.push({...info,outcome:"success"});
+          retain(key,bytes);
+          publish("ready",round,{cacheHit:false,addressAttempts:[...history]});
+          return value;
+        }catch(error){
+          ensureOpen();last=error;forget(key);
+          history.push({...info,outcome:"failure",reason:diagnosticReason(error)});
+        }
       }
     }
-    const message = last instanceof Error ? last.message : String(last);
-    this.emit({id:r.id, phase:"failed", attempt:maxAttempts, loaded:0,total:0,error:message});
-    throw new Error(r.id + ": " + message);
+    const message=failureMessage(history,last,attemptedUrls.size);
+    this.emit({id:r.id,phase:"failed",attempt:maxAttempts,loaded:0,total:0,error:message,addressAttempts:[...history]});
+    throw new Error(r.id+": "+message);
   }
 }

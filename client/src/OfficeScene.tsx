@@ -5035,7 +5035,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
               }}
             >
               {loadStatus.stage==="degraded"?`部分角色资源失败（${loadStatus.loaded}/${loadStatus.total}），点这里重试`:"场景加载失败，点这里重试"}
-              {loadStatus.detail&&<span className="block max-w-72 whitespace-normal break-all text-left text-[10px] font-normal leading-snug" title={loadStatus.detail}>{loadStatus.detail}</span>}
+              {loadStatus.detail&&<span className="block max-h-[34dvh] max-w-[min(18rem,calc(100vw-4rem))] overflow-y-auto overscroll-contain whitespace-pre-wrap break-all text-left text-[10px] font-normal leading-snug" title={loadStatus.detail}>{loadStatus.detail}</span>}
             </button>
           ) : (
             <div

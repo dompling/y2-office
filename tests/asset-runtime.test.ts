@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { gzipSync } from "node:zlib";
 import { createHash } from "node:crypto";
-import { AssetSession, assetCacheStats, clearAssetCache, sameOriginUrl, compiledAssetUrls, type AssetStatus } from "../client/src/plugins/assetRuntime.ts";
+import { AssetSession, assetCacheStats, clearAssetCache, sameOriginUrl, compiledAssetUrls, registerCompiledDelivery, type AssetStatus } from "../client/src/plugins/assetRuntime.ts";
 import { compiledAsset, PluginRegistry, glbResource, textureResource, type AssetPlugin } from "../client/src/plugins/types.ts";
 import { mapCompatibility } from "../client/src/maps/compatibility.ts";
 import type { OfficeMapPlugin } from "../client/src/maps/types.ts";
@@ -310,4 +310,122 @@ test("compiled fetch requires full HTTP200, rejects wrong MIME/unsafe final URLs
   const tex=await s.acquire(textureResource("valid-jpeg","./assets/photo.jpg"),read,{attempts:1});assert.equal(tex.value,4);tex.release();
   assert.equal(parsed,2);
  }finally{s.close();clearAssetCache();}
+});
+
+
+test("actual HTTP attempts preserve order, unique source provenance and parser fallback",async()=>{
+ const old=Object.getOwnPropertyDescriptor(globalThis,"document");
+ const seen:string[]=[],states:AssetStatus[]=[];
+ const entry={type:"module",src:"https://entry.local/world/assets/index-1.js",hasAttribute:(k:string)=>k==="data-y2-entry"};
+ Object.defineProperty(globalThis,"document",{configurable:true,value:{baseURI:"https://base.local/deploy/",querySelectorAll:()=>[entry],querySelector:()=>({content:"https://host.local/assets/"})}});
+ const session=new AssetSession(1,st=>states.push(st));
+ try{
+  mock(async url=>{seen.push(url);
+   if(seen.length===1)throw new TypeError("Failed to fetch");
+   if(seen.length===2)return new Response("missing",{status:404});
+   if(seen.length===3)return new Response("<html>login</html>",{headers:{"content-type":"text/html"}});
+   if(seen.length===4)return response(dataGLB({asset:{version:"2.0"},extras:{badParser:true}}));
+   return response(bytes);
+  });
+  const lease=await session.acquire(glbResource("all-address-order","./assets/ordered.glb.gz",10000,10000),async data=>{
+   if(Buffer.from(data).includes("badParser"))throw new Error("Invalid model parser content");
+   return data.byteLength;
+  },{attempts:1});
+  lease.release();
+  const results=states.find(x=>x.phase==="ready")?.addressAttempts;
+  assert.equal(results?.length,5);
+  assert.deepEqual(results?.map(a=>a.outcome),["failure","failure","failure","failure","success"]);
+  assert.match(results?.[0]?.reason??"",/Failed to fetch/);
+  assert.match(results?.[1]?.reason??"",/404/);
+  assert.match(results?.[2]?.reason??"",/unexpected resource MIME/);
+  assert.match(results?.[3]?.reason??"",/Invalid model parser content/);
+  assert.deepEqual(results?.map(a=>a.address),seen);
+  assert.equal(new Set(seen).size,5);
+ }finally{session.close();clearAssetCache();if(old)Object.defineProperty(globalThis,"document",old);else Reflect.deleteProperty(globalThis,"document");}
+});
+
+test("one canonical HTTP address failure uses only exact registered compiled lazy module plus decoded SHA",async()=>{
+ const old=Object.getOwnPropertyDescriptor(globalThis,"document");
+ const states:AssetStatus[]=[],seen:string[]=[];let modules=0,parses=0;
+ const raw="./assets/one-address-fallback.glb.gz";
+ const payload={base64:gzipSync(bytes).toString("base64"),sha256:createHash("sha256").update(bytes).digest("hex")};
+ registerCompiledDelivery(raw,async()=>{modules++;return payload;});
+ const entry={type:"module",src:"https://preview.local/assets/main.js",hasAttribute:()=>true};
+ Object.defineProperty(globalThis,"document",{configurable:true,value:{baseURI:"https://preview.local/",querySelectorAll:()=>[entry],querySelector:()=>({content:"https://preview.local/assets/"})}});
+ const session=new AssetSession(1,st=>states.push(st));
+ try{
+  mock(async (url,init)=>{seen.push(url);assert.equal(init?.credentials,"same-origin");throw new TypeError("Failed to fetch");});
+  const r=glbResource("one-address-module",raw,10000,10000);
+  const acquired=await session.acquire(r,async data=>{parses++;assert.deepEqual(Buffer.from(data),bytes);return data.byteLength;},{attempts:1});acquired.release();
+  const attempts=states.find(x=>x.phase==="ready")?.addressAttempts;
+  assert.equal(seen.length,1);assert.equal(modules,1);assert.equal(parses,1);
+  assert.deepEqual(attempts?.map(a=>[a.transport,a.outcome]),[["http","failure"],["bundle-module","success"]]);
+  assert.equal(attempts?.[0]?.address,"https://preview.local/assets/one-address-fallback.glb.gz");
+  assert.ok((attempts?.[0]?.sources.length??0)>=4);
+  assert.equal(attempts?.[0]?.reason,"Failed to fetch");
+  assert.equal(attempts?.[1]?.address,"bundle-module:one-address-fallback.glb.gz");
+  // JSON serialization strips the provenance Symbol. It must never use
+  // the registered module even when the emitted URL matches exactly.
+  await assert.rejects(session.acquire(JSON.parse(JSON.stringify(r)),parse,{attempts:1}),/Failed to fetch/);
+  assert.equal(modules,1);assert.equal(seen.length,2);
+ }finally{session.close();clearAssetCache();if(old)Object.defineProperty(globalThis,"document",old);else Reflect.deleteProperty(globalThis,"document");}
+});
+
+test("all-failed diagnostics list every real attempt and redact query secrets",async()=>{
+ const old=Object.getOwnPropertyDescriptor(globalThis,"document"),states:AssetStatus[]=[];
+ Object.defineProperty(globalThis,"document",{configurable:true,value:{baseURI:"https://gateway.local/mount/"}});
+ const raw="./assets/all-failed-fallback.glb.gz";let modules=0,requests=0;
+ registerCompiledDelivery(raw,async()=>{modules++;throw new Error("Module failed https://auth.local/assets/file.js?token=private-secret");});
+ const session=new AssetSession(1,s=>states.push(s));
+ try{
+  mock(async(url)=>{requests++;if(url.startsWith("https://gateway.local/mount"))throw new TypeError("Failed to fetch");return new Response("missing",{status:404});});
+  await assert.rejects(session.acquire(glbResource("all-failed-module",raw,10000,10000),parse,{attempts:1}),(e:Error)=>
+    /tried 3 asset addresses/.test(e.message)&&/Failed to fetch/.test(e.message)&&/HTTP 404/.test(e.message)&&
+    /bundle-module:all-failed-fallback/.test(e.message)&&!e.message.includes("private-secret")&&e.message.includes("?[redacted]"));
+  const failed=states.find(a=>a.phase==="failed");
+  assert.equal(requests,3);assert.equal(modules,1);assert.equal(failed?.addressAttempts?.length,4);
+  assert.ok(failed?.addressAttempts?.every(a=>a.outcome==="failure"));
+  assert.ok(!JSON.stringify(failed).includes("private-secret"));
+ }finally{session.close();clearAssetCache();if(old)Object.defineProperty(globalThis,"document",old);else Reflect.deleteProperty(globalThis,"document");}
+});
+
+test("registered compiled module in genuinely opaque context rejects wrong hash and performs no HTTP request",async()=>{
+ const keys=["document","location","origin","isSecureContext"] as const;
+ const old=keys.map(k=>[k,Object.getOwnPropertyDescriptor(globalThis,k)] as const);
+ const set=(key:typeof keys[number],value:unknown)=>Object.defineProperty(globalThis,key,{configurable:true,value});
+ const raw="./assets/opaque-wrong-pin.glb.gz";let requests=0,parsed=0;
+ registerCompiledDelivery(raw,async()=>({base64:gzipSync(bytes).toString("base64"),sha256:"0".repeat(64)}));
+ const session=new AssetSession(1);
+ try{
+  set("location",new URL("about:srcdoc"));set("origin","null");set("isSecureContext",true);
+  set("document",{baseURI:"about:blank",querySelectorAll:()=>[],querySelector:()=>null});
+  mock(async()=>{requests++;return response(bytes);});
+  await assert.rejects(session.acquire(glbResource("opaque-module-pin",raw,10000,10000),async()=>{parsed++;return 1;},{attempts:1}),e=>e instanceof Error&&/SHA-256 content hash mismatch/.test(e.message)&&/tried 0 asset addresses/.test(e.message));
+  assert.equal(requests,0);assert.equal(parsed,0);
+ }finally{session.close();clearAssetCache();for(const [key,descriptor] of old){if(descriptor)Object.defineProperty(globalThis,key,descriptor);else Reflect.deleteProperty(globalThis,key);}}
+});
+
+
+test("build registered opaque or nonstandard imports work without extending origin trust",async()=>{
+ const keys=["document","location","origin","isSecureContext"] as const;
+ const old=keys.map(k=>[k,Object.getOwnPropertyDescriptor(globalThis,k)] as const);
+ const set=(key:typeof keys[number],value:unknown)=>Object.defineProperty(globalThis,key,{configurable:true,value});
+ const payload={base64:gzipSync(bytes).toString("base64"),sha256:createHash("sha256").update(bytes).digest("hex")};
+ const signed="https://preview.local/delivery/one?token=private-secret",unknown="https://outside.example/delivery/other?secret=private-value";
+ registerCompiledDelivery(signed,async()=>payload,"role-source.glb.gz");
+ registerCompiledDelivery(unknown,async()=>payload,"other-source.glb.gz");
+ const seen:string[]=[],states:AssetStatus[]=[];const session=new AssetSession(1,s=>states.push(s));
+ try{
+  set("location",new URL("https://preview.local/"));set("origin","https://preview.local");set("isSecureContext",true);
+  set("document",{baseURI:"https://preview.local/",querySelectorAll:()=>[],querySelector:()=>null});
+  mock(async url=>{seen.push(url);throw new TypeError("Failed to fetch");});
+  const a=await session.acquire(glbResource("signed-emitted",signed,10000,10000),parse,{attempts:1});a.release();
+  const b=await session.acquire(glbResource("unobserved-emitted",unknown,10000,10000),parse,{attempts:1});b.release();
+  assert.deepEqual(seen,[signed]);
+  const ready=states.filter(s=>s.phase==="ready");
+  assert.equal(ready[0]?.addressAttempts?.[0]?.address,"https://preview.local/delivery/one?[redacted]");
+  assert.equal(ready[0]?.addressAttempts?.[1]?.address,"bundle-module:role-source.glb.gz");
+  assert.deepEqual(ready[1]?.addressAttempts?.map(a=>a.transport),["bundle-module"]);
+  assert.ok(!JSON.stringify(ready).includes("private-secret")&&!JSON.stringify(ready).includes("private-value"));
+ }finally{session.close();clearAssetCache();for(const [key,descriptor] of old){if(descriptor)Object.defineProperty(globalThis,key,descriptor);else Reflect.deleteProperty(globalThis,key);}}
 });
