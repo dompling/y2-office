@@ -1,6 +1,10 @@
 import { useEffect, useState, useRef } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
+import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
+
+const FIELDS = actionFields<typeof Actions>();
 
 type State = ApiResponse<typeof api,"getAutonomyState">;
 export type AutonomyCommand = NonNullable<State["command"]>;
@@ -90,7 +94,7 @@ export function AutonomyPanel({autonomy,members}:{autonomy:AutonomyState;members
       {!autonomy.available&&<p role="alert" className="text-sm text-red-700">当前浏览器无法建立安全的活动会话，AI 自由发挥不可用。</p>}
       {autonomy.state.isError&&<p role="alert" className="break-all text-sm text-red-700">读取设置失败：{String(autonomy.state.error)}</p>}
       <label className="flex items-center gap-3 text-sm font-bold"><input type="checkbox" checked={enabled} disabled={!server||saving} onChange={e=>setEnabled(e.target.checked)}/>开启 AI 自由发挥</label>
-      <label className="flex flex-wrap items-center gap-2 text-sm">每 <input aria-label="触发间隔（分钟）" type="number" min={1} max={120} step={1} className="w-24 rounded-lg border border-black/20 bg-white px-3 py-2" value={minutes||""} onChange={e=>setMinutes(Number(e.target.value))} disabled={saving||!server}/> 分钟一次</label>
+      <label className="flex flex-wrap items-center gap-2 text-sm">每 <input aria-label="触发间隔（分钟）" type="number" {...FIELDS.setAutonomySettings.intervalMinutes} className="w-24 rounded-lg border border-black/20 bg-white px-3 py-2" value={minutes||""} onChange={e=>setMinutes(Number(e.target.value))} disabled={saving||!server}/> 分钟一次</label>
       <div className="flex flex-wrap items-center gap-2"><button type="button" className="rounded-full bg-[#1f2d38] px-4 py-2 text-sm font-bold text-white disabled:opacity-50" disabled={!server||saving||!Number.isInteger(minutes)||minutes<1||minutes>120||(minutes===server.intervalMinutes&&enabled===server.enabled)} onClick={async()=>{
         setSaving(true);setError("");try{await api.setAutonomySettings({enabled,intervalMinutes:minutes});await autonomy.state.refetch();void calendar.refetch();}catch(e){setError(String(e));}finally{setSaving(false);}
       }}>{saving?"正在保存…":"保存设置"}</button>

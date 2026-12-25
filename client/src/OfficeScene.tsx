@@ -4386,7 +4386,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       function clearGesture(){
         if(gestureFrame!==null)cancelAnimationFrame(gestureFrame);
         gestureFrame=null;gesture=null;multiTouch=false;
-        delete wrap.dataset.sceneTouchActive;
+        if(wrap?.dataset)delete wrap.dataset.sceneTouchActive;
       }
       let lookDrag = false;
       const onPointerDown = (e: PointerEvent) => {
