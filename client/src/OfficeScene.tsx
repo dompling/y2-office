@@ -2619,7 +2619,23 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         };
         if (!free(st.floor, st.x, st.z, BODY_R, [[st.x, st.z]])) return fail("targetBlocked");
         if (stationBlocked(a, st)) return fail("occupied");
-        const departure=npcDepartureIgnore(a);
+        let departure=npcDepartureIgnore(a);
+        // A forced task can interrupt the approach to a seat before enter()
+        // runs. Its current point may be in the expanded seat collider but
+        // outside the authored seat itself, so snapping the exemption to p
+        // cannot open an exit. Reuse only that actual old station endpoint.
+        if(!departure.length&&a.dest){
+          const previous=a.dest;
+          const old=ALL_STATIONS.find(s=>s.id===previous.id&&s.floor===previous.floor&&
+            s.x===previous.x&&s.z===previous.z);
+          if(old&&Math.abs(p.y-old.floor*FH)<.1&&Math.hypot(p.x-old.x,p.z-old.z)<.95&&
+              !free(old.floor,p.x,p.z,BODY_R)&&!free(old.floor,old.x,old.z,BODY_R)&&
+              free(old.floor,old.x,old.z,BODY_R,[[old.x,old.z]])&&
+              free(old.floor,p.x,p.z,BODY_R,[[old.x,old.z]])){
+            a.departureAnchor={x:old.x,z:old.z,floor:old.floor};
+            departure=npcDepartureIgnore(a);
+          }
+        }
         const path = routeWithSeatAccess({ x: p.x, y: p.y, z: p.z }, st,!a.walking?a.dest:null,departure);
         if (!path.length) return fail("noRoute");
         patrol.travelStarted++;patrol.lastFailure=null;
@@ -3436,7 +3452,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const current=motionPose(a),previous=previousMotion.get(a.person.id);
         const movingVisual=walkingNow&&!sit&&!sip&&!control.seatTransition;
         const support=(x:number,z:number,from:MotionPose)=>groundFor(x,z,from,[[from.x,from.z],[current.x,current.z]]);
-        const stairVisual=bodyStair?interpolateStairMotion(bodyStair,FH,previous,current,alpha,movingVisual,support):null;
+        const stairVisual=bodyStair?interpolateStairMotion(bodyStair,FH,previous,current,alpha,movingVisual,support,a.visualPose):null;
         let visual=stairVisual??interpolateMotion(previous,current,alpha,movingVisual);
         if(visual!==current&&previous&&((!stairVisual&&support(visual.x,visual.z,previous)!==current.y)||
           actors.some(other=>other!==a&&Math.abs(other.root.position.y-visual.y)<1.05&&Math.hypot(other.root.position.x-visual.x,other.root.position.z-visual.z)<.46)))visual=current;

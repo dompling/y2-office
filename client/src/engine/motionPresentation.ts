@@ -27,12 +27,22 @@ export function interpolateMotion(previous:MotionPose|undefined,current:MotionPo
 /** Interpolate only an accepted short simulation step on the actual
  * stair lane, validating the support at the intermediate XZ. Neither
  * the authoritative root nor collision queries use the visual lift. */
-export function interpolateStairMotion(stair:MapStair,height:number,previous:MotionPose|undefined,current:MotionPose,alpha:number,moving:boolean,supportAt:(x:number,z:number,from:MotionPose)=>number|null):MotionPose|null {
+export function interpolateStairMotion(stair:MapStair,height:number,previous:MotionPose|undefined,current:MotionPose,alpha:number,moving:boolean,supportAt:(x:number,z:number,from:MotionPose)=>number|null,lastVisual?:MotionPose):MotionPose|null {
   if(!previous||!moving||Math.hypot(current.x-previous.x,current.z-previous.z)>.15||
       !stairLane(stair,previous.x)||!stairLane(stair,current.x)||
       !stairEnvelope(stair,current.x,current.z,.20)||
       Math.abs(current.y-previous.y)>Math.max(.25,height/(stair.treads??1)+.06))return null;
-  const a=Number.isFinite(alpha)?Math.max(0,Math.min(1,alpha)):1;
+  let a=Number.isFinite(alpha)?Math.max(0,Math.min(1,alpha)):1;
+  const dz=current.z-previous.z;
+  if(lastVisual&&Math.abs(dz)>1e-6){
+    // A previous collision-safe render may already have reached the
+    // newest accepted pose. If it still lies on this accepted short
+    // segment, never interpolate backwards over that rendered point.
+    // A genuine reversed or redirected physical segment remains legal.
+    const renderedT=(lastVisual.z-previous.z)/dz;
+    const segmentX=previous.x+(current.x-previous.x)*renderedT;
+    if(renderedT>=0&&renderedT<=1&&Math.abs(lastVisual.x-segmentX)<.025)a=Math.max(a,renderedT);
+  }
   const x=previous.x+(current.x-previous.x)*a,z=previous.z+(current.z-previous.z)*a;
   const support=supportAt(x,z,previous);
   if(support===null)return null;

@@ -71,9 +71,11 @@ export function useAutonomy(owner:boolean,paused:boolean,controlledId:number) {
 }
 type AutonomyState=ReturnType<typeof useAutonomy>;
 export function AutonomyPanel({autonomy,members}:{autonomy:AutonomyState;members:{id:number;name:string}[]}) {
-  const [enabled,setEnabled]=useState(false),[minutes,setMinutes]=useState(10);
-  const [day,setDay]=useState(localDay),[member,setMember]=useState(""),[saving,setSaving]=useState(false),[error,setError]=useState("");
   const server=autonomy.state.data?.settings;
+  // Opening an already-loaded panel must not briefly present the old
+  // default checkbox or interval before the synchronization effect runs.
+  const [enabled,setEnabled]=useState(()=>server?.enabled??false),[minutes,setMinutes]=useState(()=>server?.intervalMinutes??10);
+  const [day,setDay]=useState(localDay),[member,setMember]=useState(""),[saving,setSaving]=useState(false),[error,setError]=useState("");
   useEffect(()=>{if(server){setEnabled(server.enabled);setMinutes(server.intervalMinutes);}},[server?.enabled,server?.intervalMinutes]);
   const from=new Date(day+"T00:00:00").getTime(),end=new Date(day+"T00:00:00");end.setDate(end.getDate()+1);
   const calendar=useQuery({queryKey:["autonomy-calendar",day,member],queryFn:()=>api.getAutonomyCalendar({from,to:end.getTime(),...(member===""?{}:{memberId:Number(member)})}),enabled:Number.isFinite(from),refetchInterval:5000});
@@ -92,7 +94,7 @@ export function AutonomyPanel({autonomy,members}:{autonomy:AutonomyState;members
       <div className="flex flex-wrap items-center gap-2"><button type="button" className="rounded-full bg-[#1f2d38] px-4 py-2 text-sm font-bold text-white disabled:opacity-50" disabled={!server||saving||!Number.isInteger(minutes)||minutes<1||minutes>120||(minutes===server.intervalMinutes&&enabled===server.enabled)} onClick={async()=>{
         setSaving(true);setError("");try{await api.setAutonomySettings({enabled,intervalMinutes:minutes});await autonomy.state.refetch();void calendar.refetch();}catch(e){setError(String(e));}finally{setSaving(false);}
       }}>{saving?"正在保存…":"保存设置"}</button>
-      <span role="status" className="text-xs opacity-80">{server?.enabled?(server.busy?"已有一位成员活动中":("已开启 · 下次 "+new Date(server.nextAt).toLocaleTimeString())):"当前关闭"}</span></div>
+      <span role="status" className="text-xs opacity-80">{!server?"正在读取设置":server.enabled?(server.busy?"已有一位成员活动中":("已开启 · 下次 "+new Date(server.nextAt).toLocaleTimeString())):"当前关闭"}</span></div>
       {error&&<p role="alert" className="break-all text-sm text-red-700">{error}</p>}
     </section>
     <section className="space-y-3">

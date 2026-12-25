@@ -59,3 +59,17 @@ test("stair interpolation retains accepted horizontal intermediate poses across 
  assert.equal(interpolateStairMotion(stair,3.8,p,q,.5,true,()=>null),null);
  assert.equal(interpolateStairMotion(stair,3.8,{...p,x:3.2},q,.5,true,support),null);
 });
+
+test("stair presentation never backtracks over the last visible position within the same accepted physical segment",()=>{
+ const stair={x0:5.74,x1:7.64,centerX:6.69,zBottom:4.55,zTop:-3.06,treads:20,railClearance:.60};
+ const prev={x:6.69,y:.76,z:3.23655098012744,heading:Math.PI},current={...prev,z:3.15155098012744};
+ const last={...prev,z:3.1682176467941066};
+ const support=()=>.76;
+ const pose=interpolateStairMotion(stair,3.8,prev,current,.2,true,support,last);
+ assert.ok(pose&&Math.abs(pose.z-last.z)<1e-9);
+ const stillForward=interpolateStairMotion(stair,3.8,prev,current,.95,true,support,last);
+ assert.ok(stillForward&&stillForward.z<last.z);
+ const reverse=interpolateStairMotion(stair,3.8,current,prev,.95,true,support,last);
+ assert.ok(reverse&&reverse.z>last.z&&reverse.z<=prev.z);
+ assert.equal(interpolateStairMotion(stair,3.8,prev,current,.2,true,()=>null,last),null);
+});
