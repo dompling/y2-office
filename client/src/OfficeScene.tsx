@@ -1,6 +1,7 @@
 import {deferCoveredStartupDraw,showStartup,finishStartup,describeAsset,StartupPackageLedger} from "./startupStatus";
 import { beginLounger,advanceLounger,requestLoungerExit,sampleLounger,validateLoungerPlan,LOUNGER_CLIPS,type LoungerPlan,type LoungerState,type LoungerClip,type LoungerPhase } from "./engine/loungerMotion";
 import { supportedStationAction } from "./engine/stationPose";
+import { exclusiveStation, stationsConflict } from "./engine/stationOccupancy";
 import type { AutonomyCommand, AutonomyMap, AutonomyReceipt, AutonomyScene } from "./AutonomyPanel";
 // Y2 事务所 scene engine — game-style, map-plugin driven.
 //
@@ -210,154 +211,6 @@ type ViewMode = "fps" | "boss" | "god";
 type FloorFocus = "all" | "0" | "1";
 
 const PI = Math.PI;
-// Greeting + ambient lines, written in Hana's copywriter voice
-// （创意与文案岗）: short, playful, office-flavoured — the owner
-// asked for her 文案 across daily chat, tap reactions and the
-// white cat （安静， now emerald with a crown). Scene play only,
-// never written to the speech record.
-function greetingLines(
-  person: { name: string; isBoss: boolean; status: SceneStatus },
-  doingTitle?: string,
-): string[] {
-  if (person.status === "offline")
-    return [
-      `Zzz…${person.name} 在梦里加班呢。`,
-      "呼呼…梦里也在开会，别吵醒啦。",
-      "电量告警，睡醒满血归来。",
-    ];
-  let base: string[];
-  if (person.isBoss) {
-    base = [
-      ...(doingTitle ? [`主人，我在开发「${doingTitle}」，干完马上汇报。`] : []),
-      "主人来啦！皇冠都亮了一度。",
-      "白猫换新装，祖母绿配金冠，好看吗？",
-      "耳朵竖起来了，专听主人说话。",
-      "巡逻完毕，全办公室岁月静好。",
-      "想派活？任务板一敲，我全员喊齐。",
-      "尾巴摇成小旗子：欢迎主人视察！",
-      "今天的安静，也在认真当老板。",
-    ];
-  } else if (/多啦/.test(person.name)) {
-    base = [
-      "叮咚！联络官多啦A，秒回在线。",
-      "传话找我，消息比风跑得快。",
-      "谁还没发言？我这就去敲门催。",
-      "四次元口袋里，全是待送的消息。",
-      "收到请回答——好，都收到了！",
-      "开会铃我来摇，一个都别想溜。",
-    ];
-  } else if (/hana/i.test(person.name)) {
-    base = [
-      "灵感叮咚上线，文案交给我。",
-      "这句我润一润，立刻发光。",
-      "脑洞已开，标题在路上了。",
-      "好看又好读，是我的招牌菜。",
-      "字里行间，全是小心思哦。",
-      "要俏皮还是要走心？你挑。",
-    ];
-  } else if (/ziggy/i.test(person.name)) {
-    base = [
-      "调研岗报到，出处我都标好了。",
-      "先核实，再开口——我的规矩。",
-      "资讯雷达转转转，新消息来了。",
-      "对比表新鲜出炉，来看一眼？",
-      "这条我查了三遍，放心用。",
-      "资料堆里，我是挖宝的人。",
-    ];
-  } else if (/恒恒/.test(person.name)) {
-    base = [
-      "执行岗在岗，清单一项不落。",
-      "说干就干，干完回来交差。",
-      "进度条我盯着，你尽管放心。",
-      "跟进到底，是我的超能力。",
-      "划掉一项，又划掉一项，爽！",
-      "收尾检查中，马上完美交付。",
-    ];
-  } else if (/gemini/i.test(person.name)) {
-    base = [
-      "设计岗在此，配色听我的。",
-      "星星一亮，灵感就到账了。",
-      "这间办公室，还能再美一点。",
-      "留白是呼吸，布局要透气。",
-      "新作品上墙啦，快来夸我。",
-      "好看，是第一生产力。",
-    ];
-  } else if (/大宝|gpt|chatgpt|openai|dots/i.test(person.name)) {
-    base = [
-      "大宝在线，骨骼都是我绑的哦。",
-      "想要新动作？说一声就安排。",
-      "智囊角待命，难题尽管砸来。",
-      "Dots 出品，必属精品。",
-      "模型跑得飞快，尾巴都跟不上。",
-      "老板的皇冠，我投赞成票。",
-    ];
-  } else {
-    base = [
-      `${person.name} 在呢，被你点到啦。`,
-      "今天也元气满满地干活！",
-      "有事尽管吩咐，随叫随到。",
-    ];
-  }
-  const statusLine =
-    person.status === "busy"
-      ? "正忙着呢，但你点我，我必回头。"
-      : person.status === "meeting"
-        ? "开会中，我的意见在任务卡上啦。"
-        : person.status === "slacking"
-          ? "充电五分钟，回来满格干活。"
-          : null;
-  return statusLine ? [statusLine, ...base] : base;
-}
-function pokeLine(person: { name: string; isBoss: boolean }): string {
-  return person.isBoss
-    ? "主人别戳啦，皇冠都要歪啦！"
-    : "别戳啦别戳啦，干活给你看嘛。";
-}
-
-// Ambient workday chat: the usual things each person murmurs
-// while working, plus replies. Scene play only.
-function ambientLines(person: { name: string; isBoss: boolean; status: SceneStatus }): string[] {
-  if (person.status === "busy")
-    return ["就差最后一笔了。", "专注模式，勿扰一小会儿。", "键盘敲出火星子了。"];
-  if (person.status === "meeting")
-    return ["我的意见记在任务卡上了。", "这个方案，我投一票。", "先记下来，会后对齐。"];
-  if (person.status === "slacking")
-    return ["沙发好软，充会儿电。", "休息五分钟，效率翻倍。", "摸鱼一时爽，一直摸…不行。"];
-  if (person.isBoss)
-    return [
-      "大家按自己的节奏来，有事喊我。",
-      "任务板理顺了，心情也顺了。",
-      "咖啡续上，灵感续上。",
-      "今天也要顺顺利利的。",
-      "各就各位，开工啦各位！",
-      "皇冠戴稳，气场全开。",
-      "谁累了就去沙发，别硬撑。",
-    ];
-  if (/多啦/.test(person.name))
-    return ["消息都盯着呢，放心。", "谁要传话？举手报名！", "刚巡了一圈，都在线。", "开会提醒，我来发。", "叮咚，又一条送达。"];
-  if (/hana/i.test(person.name))
-    return ["这句再润一下就完美了。", "灵感说来就来，先记下。", "标题想好了，超顺口。", "这一版读起来真顺。", "给这段话加点小俏皮。"];
-  if (/ziggy/i.test(person.name))
-    return ["这条资料再核实一遍。", "出处找到了，可靠。", "资讯更新了，整理中。", "对比表马上就好。", "数据不会说谎，我盯着。"];
-  if (/恒恒/.test(person.name))
-    return ["清单又划掉一项。", "进度我盯着呢。", "这事交给我跟进。", "快收尾了，再检查一遍。", "一步一步，稳稳落地。"];
-  if (/gemini/i.test(person.name))
-    return ["这面墙的留白刚刚好。", "新配色试好了，来看。", "布局再透气一点。", "展示墙又添新作品啦。", "光影落在地板上，真好看。"];
-  if (/大宝|gpt|chatgpt|openai|dots/i.test(person.name))
-    return ["骨骼绑得稳稳的。", "这个动作再优化一下。", "智囊角随时待命。", "模型跑得飞快。", "尾巴的弧度，我调好了。"];
-  return ["今天状态不错。", "把手头的事做好。", "有事随时喊我。"];
-}
-const AMBIENT_REPLIES = [
-  "收到！",
-  "好嘞，交给我。",
-  "哈哈，同意。",
-  "嗯嗯，我也是这么想的。",
-  "辛苦啦，喝口水。",
-  "那我继续忙我的啦。",
-  "说得对，就这么办。",
-  "给你点个赞。",
-];
-
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 const swingTo = (a: number, b: number, f: number) =>
   a + Math.atan2(Math.sin(b - a), Math.cos(b - a)) * f;
@@ -658,8 +511,6 @@ function OfficeSceneRuntime(props: RuntimeProps) {
     const timer=window.setTimeout(()=>setNavigationNotice(null),3000);
     return ()=>window.clearTimeout(timer);
   },[navigationNotice]);
-  // Member the boss is standing next to (encounter prompt).
-  const [nearMemberId, setNearMemberId] = useState<number | null>(null);
   const [dialogue, setDialogue] = useState<DialogueState | null>(null);
   const dialogueRef = useRef<DialogueState | null>(null);
   dialogueRef.current = dialogue;
@@ -856,7 +707,6 @@ function OfficeSceneRuntime(props: RuntimeProps) {
     setControlledAuto,
     setNavigationNotice,
     setLoungerUi,
-    setNearMemberId,
     setZoneName,
     setLoadStatus,
     openDialogue,
@@ -869,7 +719,6 @@ function OfficeSceneRuntime(props: RuntimeProps) {
     setControlledAuto,
     setNavigationNotice,
     setLoungerUi,
-    setNearMemberId,
     setZoneName,
     setLoadStatus,
     openDialogue,
@@ -940,7 +789,6 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       const onReducedMotionChanged=()=>{reduced=reducedMotion.matches;};
       uiRef.current.setLoadStatus({ stage: "building", loaded: 0, total: 0, attempt: 1 });
       if(propsRef.current.worldActive)showStartup("正在准备当前地图","仅装载当前地图的必要资源。");
-      uiRef.current.setNearMemberId(null);
       uiRef.current.setControlledAuto(true);
 
       let seed = 824472;
@@ -1566,8 +1414,6 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         greetUntil?: number;
         reactStart: number;
         reactUntil: number;
-        pokes: number;
-        lastPokeAt: number;
         lineIndex: number;
         ring: THREE.Mesh;
         ringMat: THREE.MeshBasicMaterial;
@@ -1595,7 +1441,6 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         arrivalRetries: number;
         vacateAt: number;
         chatUntil: number;
-        encounterCooldownUntil: number;
         /** Optional short grace; restores do not freeze NPC simulation. */
         graceUntil: number;
         graceStatus: string;
@@ -1807,7 +1652,6 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           arrivalRetries: 0,
           vacateAt: 0,
           chatUntil: 0,
-          encounterCooldownUntil: 0,
           graceUntil: 0,
           graceStatus: "",
           patrol:{wanderCalls:0,wanderStarted:0,wanderFailures:0,noOptions:0,travelAttempts:0,
@@ -1818,8 +1662,6 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           nextIdleAt: performance.now() + 25_000 + i * 9_000,
           reactStart: 0,
           reactUntil: 0,
-          pokes: 0,
-          lastPokeAt: 0,
           lineIndex: 0,
           ring,
           ringMat,
@@ -2294,7 +2136,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         ["PhotoPose", 2600],
         ["Talk", 2450],
       ];
-      function triggerReaction(a: Actor, faceTarget?: { x: number; z: number }): boolean {
+      // Explicit tap gesture only: no invented speech, no proximity trigger.
+      function triggerReaction(a: Actor): boolean {
         if(loungerRun?.actor===a&&loungerRun.state)return false;
         const now = performance.now();
         if (now < a.reactUntil) return false;
@@ -2310,18 +2153,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         a.reactClip = standing && fun ? fun[0] : "Talk";
         a.reactStart = now;
         a.reactUntil = now + (standing && fun ? Math.max(REACT_MS, fun[1]) : REACT_MS);
-        a.pokes = now - a.lastPokeAt < 12_000 ? a.pokes + 1 : 1;
-        a.lastPokeAt = now;
-        let line: string;
-        if (a.pokes >= 3) {
-          line = pokeLine(person);
-          a.pokes = 0;
-        } else {
-          const lines = greetingLines(person, propsRef.current.doingTitles[person.id]);
-          line = lines[a.lineIndex % lines.length] ?? lines[0] ?? "在呢！";
-          a.lineIndex++;
-        }
-        uiRef.current.showLocalBubble(person.id, line, a.reactUntil - now);
+        a.lineIndex++;
         if (person.status !== "offline") {
           const pos = a.root.position;
           burstSparks(
@@ -2331,7 +2163,6 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             person.isBoss ? 0xd9a441 : parseColor(person.color, 0xe9b949),
           );
         }
-        void faceTarget;
         return true;
       }
       function tapPerson(personId: number) {
@@ -2793,21 +2624,22 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       function stationBlocked(a: Actor, st: MapStation): boolean {
         if(reservedLoungerBlocks(a,st.x,stationY(st),st.z))return true;
         if(st.lounger&&(!loungerSupported(a,st)||!loungerClear(a,st.lounger)))return true;
-        const desired = desiredStations();
-        for (const other of actors) {
-          if (other === a) continue;
-          const otherDesired=desired.get(other.person.id)??null;
-          if(otherDesired?.id===st.id)return true;
-          if(control.active&&control.actorId===other.person.id&&control.destination?.id===st.id)return true;
-          const d = Math.hypot(
-            other.root.position.x - st.x,
-            other.root.position.z - st.z,
-          );
-          const sameFloor = Math.abs(other.root.position.y - st.floor * FH) < 1;
-          // Occupied is occupied, whatever station id they hold —
-          // duplicate-coordinate stations used to stack people.
-          if (!other.walking && sameFloor && d < 0.5) return true;
-          if (other.walking && other.dest?.id === st.id && d < 0.5) return true;
+        if(!exclusiveStation(mapPlugin.id,st))return false;
+        const desired=desiredStations();
+        const conflict=(other:MapStation|null|undefined)=>!!other&&stationsConflict(mapPlugin.id,other,st);
+        const ownDesired=conflict(desired.get(a.person.id));
+        for(const other of actors){
+          if(other===a)continue;
+          const otherControlled=control.active&&control.actorId===other.person.id;
+          // A real seat/interaction remains exclusive during approach and
+          // use. Mere standing, walking past, or overlapping is not a claim.
+          if(otherControlled&&conflict(control.destination))return true;
+          if(!otherControlled&&conflict(desired.get(other.person.id))&&
+              (!ownDesired||other.person.id<a.person.id))return true;
+          const heldStation=other.dest;
+          if(heldStation&&conflict(heldStation)&&(other.walking||
+              (other.action!=="stand"&&Math.abs(other.root.position.y-stationY(heldStation))<1&&
+              Math.hypot(other.root.position.x-heldStation.x,other.root.position.z-heldStation.z)<.5)))return true;
         }
         return false;
       }
@@ -3000,7 +2832,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const taken = new Set(actors.filter((b) => b !== a).map((b) => b.dest?.id));
         const p = a.person;
         const allowed = ALL_STATIONS.filter((st) => {
-          if (taken.has(st.id) || st.id === a.dest?.id) return false;
+          if ((exclusiveStation(mapPlugin.id,st)&&taken.has(st.id)) || st.id === a.dest?.id) return false;
           if (st.id === mapPlugin.spawn.id) return p.isBoss;
           // Own station only: nobody idles in a colleague's seat, so
           // the owner never comes back to a doubled-up chair.
@@ -3285,7 +3117,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const savedById=savedScene.peopleById??{};
         const selected=controlledActor();
         let selectedRestored=false;
-        const placed: [number, number, number][] = [];
+        const placedSeats: MapStation[] = [];
+        const availableSeat=(st:MapStation)=>!placedSeats.some(other=>stationsConflict(mapPlugin.id,other,st));
         const validAction = (v: string | undefined): StationAction =>
           v === "type" || v === "meet" || v === "rest" || v === "sip" ? v : "stand";
         // Restore the selected character first, so an NPC's stale location
@@ -3311,24 +3144,20 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           ) {
             const seat = ALL_STATIONS.find((st) => st.id === spot.dest);
             const floor=clamp(Math.round((spot.y??0)/FH),0,mapPlugin.floors-1);
-            const clash = placed.some(
-              ([px, py, pz]) =>
-                Math.abs(py - (spot.y ?? 0)) < 1 && Math.hypot(px - spot.x, pz - spot.z) < 0.42,
-            );
             // Saved seated positions refer to authored station IDs, not stale
             // XZ/pose data from an older furniture layout.
             const oldAction=validAction(spot.action??seat?.action);
             const restoredAction=supportedStationAction(mapPlugin.id,oldAction,seat);
             const invalidOldPose=oldAction!=="stand"&&restoredAction==="stand"&&!spot.walking;
             const savedSeated=!spot.walking&&restoredAction!=="stand";
-            const seatClear=!!seat&&placed.every(([px,py,pz])=>Math.abs(py-seat.floor*FH)>=1||Math.hypot(px-seat.x,pz-seat.z)>=.5)&&free(seat.floor,seat.x,seat.z,BODY_R,[[seat.x,seat.z]]);
-            if (seatClear&&seat&&(savedSeated||invalidOldPose||!spot.walking&&!clash&&Math.hypot(seat.x - spot.x, seat.z - spot.z) < 0.6)) {
+            const seatClear=!!seat&&availableSeat(seat)&&free(seat.floor,seat.x,seat.z,BODY_R,[[seat.x,seat.z]]);
+            if (seatClear&&seat&&(savedSeated||invalidOldPose)) {
               enter(a, seat);
               a.action = restoredAction;
               a.heading = savedSeated?seat.yaw:Number.isFinite(spot.yaw)?spot.yaw:seat.yaw;
               a.root.rotation.y = a.heading;
               restored = true;
-            } else if (!clash&&!savedSeated&&!invalidOldPose) {
+            } else if (!savedSeated&&!invalidOldPose) {
               // Standing/walking spot: honour it even if it grazes a
               // collider (they were really there; the old free()
               // check silently reset people standing near furniture).
@@ -3363,7 +3192,9 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             }
           }
           if (!restored) {
-            const st = forced ?? (a.person.isBoss ? mapPlugin.spawn : homeStation(a.person));
+            const preferred = forced ?? (a.person.isBoss ? mapPlugin.spawn : homeStation(a.person));
+            const st=availableSeat(preferred)?preferred:
+              ALL_STATIONS.find(s=>s.action==="stand"&&!exclusiveStation(mapPlugin.id,s)&&free(s.floor,s.x,s.z,BODY_R))??mapPlugin.spawn;
             enter(a, st);
           }
           a.forcedKey = forced?.id ?? "idle";
@@ -3375,7 +3206,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           if(!forced)a.hold=1+((actors.indexOf(a)*.73+rng()*.65)%5);
           else if(a.dest?.id!==forced.id)a.retryIn=0;
           if(a===selected)selectedRestored=restored;
-          placed.push([a.root.position.x, a.root.position.y, a.root.position.z]);
+          if(a.dest&&!a.walking&&a.action!=="stand"&&exclusiveStation(mapPlugin.id,a.dest))placedSeats.push(a.dest);
         }
         // Resume the previous owner-controlled position without silently
         // handing that person back to patrol at the end of a restore grace
@@ -3415,15 +3246,6 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             const z = pos.z + Math.sin(ang) * r;
             if (reservedLoungerBlocks(a,x,pos.y,z)||!free(floor, x, z, 0.26, ignore)) continue;
             if (!clearLine(floor, pos.x, pos.z, x, z, ignore, 0.24)) continue;
-            if (
-              actors.some(
-                (o) =>
-                  o !== a &&
-                  Math.abs(o.root.position.y - pos.y) < 1 &&
-                  Math.hypot(o.root.position.x - x, o.root.position.z - z) < 0.55,
-              )
-            )
-              continue;
             const rest=routeWithSeatAccess({x,y:pos.y,z},a.dest,null,npcDepartureIgnore(a));
             if (!rest.length) continue;
             a.path = [[x, pos.y, z], ...rest];
@@ -3460,7 +3282,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             ? null
             : (desiredMap.get(a.person.id) ?? null);
         let mustVacate=false;
-        if (!desired && a.dest && !isControlled && !inDialogue && !inGrace) {
+        if (!desired && a.dest && exclusiveStation(mapPlugin.id,a.dest) && !isControlled && !inDialogue && !inGrace) {
           const wanted = actors.some(
             (other) => other !== a && desiredMap.get(other.person.id)?.id === a.dest?.id,
           );
@@ -3557,81 +3379,9 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           a.heading = swingTo(a.heading, a.dest.yaw, Math.min(1, dt * 4));
         }
         if (a.walking && !reacting && !inDialogue) {
-          // Keep-right traffic + tangential separation (radial push
-          // once cancelled walking speed head-on and froze pairs).
-          const wp = a.path[0];
-          let fx = Math.sin(a.heading);
-          let fz = Math.cos(a.heading);
-          if (wp) {
-            const dx = wp[0] - pos.x;
-            const dz = wp[2] - pos.z;
-            const dd = Math.hypot(dx, dz);
-            if (dd > 0.001) {
-              fx = dx / dd;
-              fz = dz / dd;
-            }
-          }
-          const rx = fz;
-          const rz = -fx;
-          let pushX = 0;
-          let pushZ = 0;
-          let yielding = nowMs < a.yieldUntil;
-          for (const other of actors) {
-            if (other === a) continue;
-            if (Math.abs(other.root.position.y - pos.y) > 1.2) continue;
-            const ox = other.root.position.x;
-            const oz = other.root.position.z;
-            const dx = pos.x - ox;
-            const dz = pos.z - oz;
-            const d = Math.hypot(dx, dz);
-            if (d < 0.62) {
-              const w = d > 0.001 ? ((0.62 - d) / d) * 0.55 : 0;
-              let px = dx * w;
-              let pz = dz * w;
-              if (d <= 0.001) {
-                px = rx * 0.3;
-                pz = rz * 0.3;
-              }
-              const along = px * fx + pz * fz;
-              pushX += px - along * fx;
-              pushZ += pz - along * fz;
-            }
-            const ahead = (ox - pos.x) * fx + (oz - pos.z) * fz;
-            const side = (ox - pos.x) * rx + (oz - pos.z) * rz;
-            if (ahead > 0.05 && ahead < 0.95 && Math.abs(side) < 0.45) {
-              const strength = 0.55 * (1 - ahead / 0.95);
-              const dir = other.walking ? 1 : side > 0.02 ? -1 : 1;
-              pushX += rx * strength * dir;
-              pushZ += rz * strength * dir;
-              if (
-                other.walking &&
-                d < 0.85 &&
-                other.person.id < a.person.id &&
-                Math.sin(other.heading) * fx + Math.cos(other.heading) * fz < -0.45
-              ) {
-                a.yieldUntil = Math.max(a.yieldUntil, nowMs + 650);
-                yielding = true;
-              }
-            }
-          }
-          if (pushX || pushZ) {
-            const floor = pos.y > FH * 0.55 ? 1 : 0;
-            const onRamp = pos.y > 0.28 && pos.y < FH - 0.29;
-            if (!onRamp) {
-              const s = Math.min(1, dt * 6);
-              const nx = pos.x + pushX * s;
-              const nz = pos.z + pushZ * s;
-              if (!reservedLoungerBlocks(a,nx,pos.y,nz)&&free(floor, nx, nz, BODY_R, npcMotionIgnore(a,nx,nz))) {
-                pos.x = nx;
-                pos.z = nz;
-              } else if (!reservedLoungerBlocks(a,pos.x+pushX*s,pos.y,pos.z)&&free(floor, pos.x + pushX * s, pos.z, BODY_R, npcMotionIgnore(a,pos.x+pushX*s,pos.z))) {
-                pos.x += pushX * s;
-              } else if (!reservedLoungerBlocks(a,pos.x,pos.y,pos.z+pushZ*s)&&free(floor, pos.x, pos.z + pushZ * s, BODY_R, npcMotionIgnore(a,pos.x,pos.z+pushZ*s))) {
-                pos.z += pushZ * s;
-              }
-            }
-          }
-          if (!yielding) {
+          // Only the static-stuck watchdog may impose a short retry wait.
+          // Other actors are non-blocking, including on authored stairs.
+          if (nowMs>=a.yieldUntil) {
             let rem = dt * a.speed;
             while (rem > 0 && a.path.length) {
               const target = a.path[0];
@@ -3681,13 +3431,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           if (a.walking&&!a.path.length && a.dest) {
             const dest = a.dest;
             const away = Math.hypot(pos.x - dest.x, pos.z - dest.z);
-            const occupant = reservedLoungerBlocks(a,dest.x,stationY(dest),dest.z)||actors.some(
-              (o) =>
-                o !== a &&
-                !o.walking &&
-                Math.abs(o.root.position.y - dest.floor * FH) < 1 &&
-                Math.hypot(o.root.position.x - dest.x, o.root.position.z - dest.z) < 0.5,
-            );
+            const occupant=stationBlocked(a,dest);
             if (away <= 0.06 && Math.abs(pos.y-stationY(dest))<.04 && !occupant) {
               enter(a, dest);
             } else if (
@@ -3718,8 +3462,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         // Release the departure exemption in the tick that exits its
         // seat radius or floor, not on a later collision query.
         if(a.departureAnchor)npcDepartureIgnore(a);
-        // Constrain immediately within every motion tick, not only on
-        // the next render: traffic separation sees the physical heading.
+        // Constrain immediately within every motion tick, not only on the next render.
         const st=mapPlugin.stair;
         if(st&&stairLane(st,pos.x)&&stairInterior(st,pos.z)&&Math.abs(pos.y-stairHeight(st,FH,pos.z))<.25)a.heading=stairBodyHeading(a.heading);
         const seated=!a.walking&&(!isControlled||control.pose&&!control.moving)&&(a.action==="type"||a.action==="meet"||a.action==="rest");
@@ -3785,8 +3528,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const support=(x:number,z:number,from:MotionPose)=>groundFor(x,z,from,[[from.x,from.z],[current.x,current.z]]);
         const stairVisual=bodyStair?interpolateStairMotion(bodyStair,FH,previous,current,alpha,movingVisual,support,a.visualPose):null;
         let visual=stairVisual??interpolateMotion(previous,current,alpha,movingVisual);
-        if(visual!==current&&previous&&((!stairVisual&&support(visual.x,visual.z,previous)!==current.y)||
-          actors.some(other=>other!==a&&Math.abs(other.root.position.y-visual.y)<1.05&&Math.hypot(other.root.position.x-visual.x,other.root.position.z-visual.z)<.46)))visual=current;
+        if(visual!==current&&previous&&!stairVisual&&support(visual.x,visual.z,previous)!==current.y)visual=current;
         if(stairVisual&&visual===stairVisual&&previous){
           a.stairVisualLift=Math.max(0,visual.y-(support(visual.x,visual.z,previous)??visual.y));
         }else if(!movingVisual&&(a.stairVisualLift??0)>0&&!sit&&!sip){
@@ -4266,7 +4008,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         held.clear();stickRef.current={right:0,forward:0};thirdMoveYaw=null;
         previousMotion.clear();
         if(control.active&&control.actorId!==personId)releaseControl();
-        a.graceUntil=0;triggerReaction(a);
+        a.graceUntil=0;
         if(following())alignLock("lock-switch-person");
         savePositions();
       }
@@ -4510,7 +4252,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           // Directional fallback is local; only an explicit stair/upper
           // ground click or a character already on the stair changes height.
           if(y===null||(!onStair&&Math.abs(y-start.y)>.035))return null;
-          if(actors.some(o=>o!==a&&Math.abs(o.root.position.y-y)<1.05&&Math.hypot(o.root.position.x-x,o.root.position.z-z)<.48))return null;
+          if(reservedLoungerBlocks(a,x,y,z))return null;
           return y;
         };
         let point=intent?furthestDirectionalGround(start,intent,maxDist,next):null;
@@ -4831,7 +4573,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           }
           return;
         }
-        if (e.code === "KeyE" && !dialogueRef.current) {
+        if (e.code === "KeyE" && propsRef.current.canControlBoss!==false && !dialogueRef.current) {
           const near = nearestMember(2.1);
           if (near) {
             uiRef.current.openDialogue(near.person.id);
@@ -4925,7 +4667,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             const move=Math.min(rem,.06,dd);
             const nx=exactSide&&move===dd?p[0]:pos.x+dx/dd*move,nz=exactSide&&move===dd?p[2]:pos.z+dz/dd*move;
             const y=groundFor(nx,nz,pos,exactSide?[]:ignore);
-            if(y===null||reservedLoungerBlocks(a,nx,y,nz)||actors.some(o=>o!==a&&Math.abs(o.root.position.y-y)<1.05&&Math.hypot(o.root.position.x-nx,o.root.position.z-nz)<.48)){
+            if(y===null||reservedLoungerBlocks(a,nx,y,nz)){
               blocked=true;break;
             }
             pos.set(nx,y,nz);
@@ -5008,12 +4750,6 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const tryMove = (nx: number, nz: number): boolean => {
           const y=groundFor(nx,nz,pos,[control.startAnchor??[pos.x,pos.z]]);
           if (y === null||reservedLoungerBlocks(me,nx,y,nz)) return false;
-          for (const other of actors) {
-            if (other === me) continue;
-            if (Math.abs(other.root.position.y - y) > 1.2) continue;
-            if (Math.hypot(other.root.position.x - nx, other.root.position.z - nz) < 0.48)
-              return false;
-          }
           pos.x = nx;
           pos.z = nz;
           pos.y = y;
@@ -5034,38 +4770,6 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         // Both keyboard and stick turn toward actual movement. Rendering
         // follows that heading, but the continuous input basis stays latched.
         if(control.moving)me.heading=swingTo(me.heading,Math.atan2(pos.x-startX,pos.z-startZ),1-Math.exp(-10*dt));
-      }
-
-      // Encounter prompt + greeting when you walk up to someone.
-      let lastNearId: number | null = null;
-      function stepEncounter() {
-        if (
-          loungerRun?.state||
-          viewModeRef.current === "god" ||
-          propsRef.current.canControlBoss === false ||
-          dialogueRef.current
-        ) {
-          if (lastNearId !== null) {
-            lastNearId = null;
-            uiRef.current.setNearMemberId(null);
-          }
-          return;
-        }
-        const near = nearestMember(1.95);
-        const nearId = near?.person.id ?? null;
-        if (nearId !== lastNearId) {
-          lastNearId = nearId;
-          uiRef.current.setNearMemberId(nearId);
-          if (
-            near &&
-            control.everControlled &&
-            performance.now() - control.lastInputAt < 25_000 &&
-            performance.now() > near.encounterCooldownUntil
-          ) {
-            near.encounterCooldownUntil = performance.now() + 25_000;
-            triggerReaction(near);
-          }
-        }
       }
 
       function stepVisitorCamera(dt:number){
@@ -5183,41 +4887,6 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         }
       }
 
-      // Ambient workday chat: somebody murmurs something usual for
-      // their job, a colleague often answers. Local play only.
-      let nextChatAt = performance.now() + 5000;
-      function ambientChat(replyTo?: number) {
-        const now = performance.now();
-        const candidates = actors.filter((a) => {
-          const person = peopleRef.current.find((q) => q.id === a.person.id) ?? a.person;
-          return (
-            person.status !== "offline" &&
-            a.person.id !== replyTo &&
-            a.person.id !== dialogueMemberId &&
-            now >= a.reactUntil &&
-            (viewModeRef.current !== "boss" ||
-              Math.abs(a.root.position.y - controlledActor().root.position.y) < 2) &&
-            !bubblesRef.current.some((b) => b.personId === a.person.id)
-          );
-        });
-        if (!candidates.length) return;
-        const seated = candidates.filter((a) => !a.walking);
-        const pool = seated.length && rng() < 0.85 ? seated : candidates;
-        const a = pool[Math.floor(rng() * pool.length)];
-        if (!a) return;
-        const person = peopleRef.current.find((q) => q.id === a.person.id) ?? a.person;
-        const lines =
-          replyTo !== undefined && rng() < 0.7 ? AMBIENT_REPLIES : ambientLines(person);
-        const line = lines[Math.floor(rng() * lines.length)] ?? lines[0] ?? "嗯。";
-        a.chatUntil = now + 4200;
-        uiRef.current.showLocalBubble(person.id, line, 5200);
-        if (replyTo === undefined && rng() < 0.5) {
-          window.setTimeout(() => {
-            if (!disposed && !propsRef.current.autonomyEnabled && !flagsRef.current.paused) ambientChat(person.id);
-          }, 2600);
-        }
-      }
-
       let raf = 0;
       let last = performance.now();
       const runtimeClock=new RuntimeClock();
@@ -5324,14 +4993,9 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           goalArrow.position.y=.08+size*.5+(reduced?0:.045*Math.sin(globalT*4));
         }
         canvas.dataset.navigationMarkerVisible=String(goalMarker.visible&&goalArrow.visible);
-        stepEncounter();
         if (ms - lastPosSave > 1000) {
           lastPosSave = ms;
           savePositions();
-        }
-        if (!propsRef.current.autonomyEnabled && !flagsRef.current.paused && ms >= nextChatAt) {
-          nextChatAt = ms + 8000 + rng() * 6000;
-          ambientChat();
         }
         stepSparks();
         stepVisitorCamera(dt);
@@ -5524,7 +5188,6 @@ function OfficeSceneRuntime(props: RuntimeProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rosterKey, sceneEpoch, mapId]);
 
-  const nearMember = people.find((p) => p.id === nearMemberId) ?? null;
   const dialogueMember = people.find((p) => p.id === dialogue?.memberId) ?? null;
   const safeBottom =
     "max(var(--bottom-padding, 0px), var(--twsa-safe-area-inset-bottom, 0px))";
@@ -5678,29 +5341,6 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           className="absolute right-3 z-10 min-h-11 rounded-full bg-[#1f2d38]/90 px-4 py-2 text-sm font-bold text-white shadow-xl disabled:opacity-75"
           style={{bottom:`calc(${safeBottom} + 84px)`}}>{loungerUi.exiting?"正在安全下椅…":loungerUi.phase==="approaching"?"取消":"安全下椅"}</button>}
       {navigationNotice&&<div role="status" className="pointer-events-none absolute z-10 max-w-[80%] rounded-full bg-black/55 px-3 py-2 text-xs text-white shadow-lg" style={{left:"50%",transform:"translateX(-50%)",bottom:`calc(${safeBottom} + 78px)`}}>{navigationNotice.text}</div>}
-
-      {/* Encounter prompt: the boss walked up to a member. */}
-      {viewMode !== "god" && canControlBoss && nearMember && !dialogue && !webglError && (
-        <div
-          className="absolute inset-x-0 z-10 flex justify-center px-4"
-          style={{ bottom: `calc(${safeBottom} + 168px)` }}
-        >
-          <button
-            type="button"
-            aria-label={`和${nearMember.name}对话`}
-            className="pop-in flex items-center gap-2 rounded-full bg-[#17453a]/95 px-4 py-2.5 text-sm font-bold text-[#fff5df] shadow-2xl ring-1 ring-[#e9c46a]/60 backdrop-blur-md transition-transform active:scale-95"
-            onClick={() => openDialogue(nearMember.id)}
-          >
-            <span
-              aria-hidden="true"
-              className="h-2.5 w-2.5 rounded-full"
-              style={{ background: nearMember.color }}
-            />
-            和{nearMember.name}对话
-            <span className="rounded bg-white/20 px-1.5 py-0.5 text-[11px] font-black">E</span>
-          </button>
-        </div>
-      )}
 
       {/* Face-to-face dialogue panel. */}
       {dialogue && dialogueMember && (
