@@ -68,6 +68,8 @@ await ctx.addInitScript(()=>{
  const spot=(x,y,z,heading=yaw)=>({x,y,z,yaw:heading,dest:null,action:"stand",status:"idle",walking:false});
  localStorage.setItem("y2-office-positions-v3-y2-office",JSON.stringify({at:Date.now(),viewMode:"boss",viewVersion:4,controlledId:0,controlledManual:true,
    manualCamera:p,peopleById:{0:spot(.1,0,3.2),2:spot(.1,0,1.8),5:spot(6.69,3.8,-3.95,0)}}));
+ const island={...p,target:[-.1,.9,-3],position:[-.1, .9+Math.sin(elevation)*distance,-3+Math.cos(elevation)*distance]};
+ localStorage.setItem("y2-office-positions-v3-qingyu-island",JSON.stringify({at:Date.now(),viewMode:"boss",viewVersion:4,controlledId:5,controlledManual:true,manualCamera:island,peopleById:{0:spot(-.1,0,-3)}}));
 });
 const page=await ctx.newPage();
 page.on("pageerror",e=>errors.push(e.message));page.on("crash",()=>errors.push("renderer crashed"));
@@ -75,7 +77,7 @@ page.on("response",r=>{if(r.status()>=400)badHttp.push({url:r.url(),status:r.sta
 const click=loc=>mobile?loc.tap():loc.click();
 const named=(name)=>page.getByRole("button",{name,exact:true});
 const canvas=()=>page.locator('canvas[data-world-playable="true"]').first();
-const snap=()=>canvas().evaluate(c=>({p:JSON.parse(c.dataset.manualCameraPose),tr:c.dataset.cameraTransition?JSON.parse(c.dataset.cameraTransition):null,lock:c.dataset.cameraLocked,map:c.dataset.mapPlugin,npc:JSON.parse(c.dataset.npcMotion||"null"),reason:c.dataset.manualCameraReason,reads:c.dataset.cameraTransitionSample?JSON.parse(c.dataset.cameraTransitionSample):null,clock:JSON.parse(c.dataset.runtimeClock||"null")}));
+const snap=()=>canvas().evaluate(c=>({p:JSON.parse(c.dataset.manualCameraPose),tr:c.dataset.cameraTransition?JSON.parse(c.dataset.cameraTransition):null,lock:c.dataset.cameraLocked,map:c.dataset.mapPlugin,npc:JSON.parse(c.dataset.npcMotion||"null"),reason:c.dataset.manualCameraReason,nav:c.dataset.navigationState,reads:c.dataset.cameraTransitionSample?JSON.parse(c.dataset.cameraTransitionSample):null,clock:JSON.parse(c.dataset.runtimeClock||"null")}));
 const angle=(a,b)=>Math.abs(Math.atan2(Math.sin(a-b),Math.cos(a-b)));
 const distance=(a,b)=>Math.hypot(...a.map((x,i)=>x-b[i]));
 const check=(label,ok,detail={})=>{checks.push({label,ok:!!ok,detail});console.log(ok?"PASS":"FAIL",label,JSON.stringify(detail).slice(0,1400));};
@@ -125,6 +127,16 @@ try{
   exit=1;
  }else{
   assert.ok(checks.every(c=>c.ok),"near transition regression");
+  // Same safe point, same build, twenty actual explicit mode switches. Do
+  // not turn these into a simulated update loop or report a CPU mean as p95.
+  await recordStart();await settings();
+  for(let i=0;i<10;i++){
+   await click(named("自由镜头（手动控制）"));await waitIdle("boss");
+   await click(named("低机位自由镜头"));await waitIdle("fps");
+  }
+  const sustained=await recordEnd("twenty-switches");await closeSettings();
+  const completed=(await snap()).tr;
+  check("20 real repeated switches complete with no stuck masks",completed?.kind==="none"&&completed?.opacity===0&&completed?.completed>=21&&completed?.failed===0,{metrics:completed,frames:sustained.length});
   // Held keyboard input belongs to same actor and survives cycling FPS→3rd.
   // Actual touch stick and pinch are covered independently below/historical.
   await page.keyboard.down("KeyW");
@@ -158,11 +170,39 @@ try{
   await recordStart();await page.keyboard.press("KeyV");await page.keyboard.press("KeyV");await page.keyboard.press("KeyV");await waitIdle("boss");await page.waitForTimeout(300);
   const rapid=await recordEnd("rapid-mode");
   check("rapid mode cycling leaves no pending transition or stale cover",(await snap()).tr?.kind==="none"&&(await snap()).tr?.opacity===0,{frames:rapid.length,last:(await snap()).tr});
+  // Actual wheel (desktop) or a two-finger pinch (mobile). Begin an explicit
+  // God transition first, then immediately take over with device input.
+  const gestureBefore=await snap();
+  const xy=await page.evaluate(()=>{const c=document.querySelector('canvas[data-world-playable="true"]');for(let y=innerHeight*.38;y<innerHeight*.75;y+=12)for(let x=innerWidth*.35;x<innerWidth*.65;x+=12)if(document.elementFromPoint(x-22,y)===c&&document.elementFromPoint(x+22,y)===c)return {x,y};return null;});
+  assert.ok(xy,"real unobstructed canvas gesture surface");
+  await recordStart();await page.keyboard.press("KeyV");
+  if(mobile){
+   const cdp=await ctx.newCDPSession(page);
+   const points=spread=>[{x:xy.x-spread,y:xy.y,id:1},{x:xy.x+spread,y:xy.y,id:2}];
+   await cdp.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:points(20)});
+   await cdp.send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:points(38)});
+   await cdp.send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:points(54)});
+   await cdp.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});await cdp.detach();
+  }else{await page.mouse.move(xy.x,xy.y);await page.mouse.wheel(0,-120);}
+  await waitIdle();await page.waitForTimeout(250);const gestureAfter=await snap();const gestureTrace=await recordEnd("native-interrupt");
+  check("native wheel/pinch interrupts a pending view transition from displayed pose and creates no ground destination",gestureAfter.tr?.cancelled>(gestureBefore.tr?.cancelled??0)&&gestureAfter.p.zoomDistance!==gestureBefore.p.zoomDistance&&gestureAfter.nav===gestureBefore.nav&&gestureAfter.tr?.kind==="none"&&gestureAfter.tr?.opacity===0,{before:gestureBefore.p,after:gestureAfter.p,metrics:gestureAfter.tr,frames:gestureTrace.length});
+  // A transactional map change must resume the destination's saved camera,
+  // then recover the source map's manual position/angle/zoom on return.
+  if(gestureAfter.p.mode!=="boss"){await mode("自由镜头（手动控制）");await waitIdle("boss");await closeSettings();}
+  const beforeMap=await snap();await page.waitForTimeout(1150);
+  async function mapTo(name,id){
+   await settings();await click(named("切换地图插件"));await click(named("切换到地图"+name));
+   await waitReady(id);await page.waitForFunction(id=>{const list=[...document.querySelectorAll('canvas[data-world-ready="true"]')];return list.length===1&&list[0].dataset.mapPlugin===id;},id,{timeout:120000});await page.waitForTimeout(250);
+  }
+  await mapTo("晴屿度假岛","qingyu-island");const island=await snap();await screen("map-island");
+  check("island loads its own saved manual camera and all seven actual models",island.map==="qingyu-island"&&distance(island.p.target,[-.1,.9,-3])<.015&&island.p.zoomDistance===1.45&&island.p.mode==="boss",{pose:island.p});
+  await mapTo("Y2 事务所","y2-office");const home=await snap();await screen("map-return");
+  check("map roundtrip restores the exact prior manual camera and desired zoom",home.map==="y2-office"&&distance(home.p.position,beforeMap.p.position)<.015&&angle(home.p.yaw,beforeMap.p.yaw)<1e-6&&home.p.zoomDistance===beforeMap.p.zoomDistance,{before:beforeMap.p,after:home.p});
   const allCost=Array.from(new Map(Object.values(traces).flat().filter(t=>t.sample).map(t=>[t.sample.sequence,t.sample.cpuMs])).values());
   const costs=[...allCost].sort((a,b)=>a-b),p95=costs[Math.max(0,Math.ceil(costs.length*.95)-1)];
   // Raw cost gathered per unique transition sample; actual performance gate
   // evaluated by the report alongside same-device baseline frame metrics.
-  checks.push({label:"transition CPU raw samples",ok:costs.length>0,detail:{count:costs.length,p95,max:costs.at(-1)}});
+  check("unique real transition CPU samples p95 ≤ 1.25ms (not mean)",costs.length>=20&&p95<=1.25,{count:costs.length,p95,max:costs.at(-1)});
   check("no runtime/HTTP errors and no real action mutations",!errors.length&&!badHttp.length&&rpc.every(x=>["getOffice","getAutonomyState","getAutonomyCalendar","getPortalSpaces"].includes(x)),{errors,badHttp,rpc:[...new Set(rpc)]});
   if(checks.some(c=>!c.ok))exit=1;
  }

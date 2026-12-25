@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {cameraPosition,type ManualCameraPose} from "../client/src/engine/cameraInput";
-import {cameraTransitionKind,cameraBlendSeconds,blendCameraPose,shortestCameraAngle,cameraFadeStep,cameraTransitionDt} from "../client/src/engine/cameraTransition";
+import {cameraTransitionKind,cameraBlendSeconds,blendCameraPose,shortestCameraAngle,cameraFadeStep,cameraTransitionDt,restoredPersonalDistance} from "../client/src/engine/cameraTransition";
 const start:ManualCameraPose={target:[0,.9,0],yaw:Math.PI-.03,elevation:.16,distance:2.6,zoomDistance:5.2};
 const close={...start,target:[1,.9,0] as const,yaw:-Math.PI+.03};
 test("short same-floor switching blends the real pose via the shortest angle, keeps requested zoom and has exact endpoints",()=>{
@@ -52,4 +52,12 @@ test("slow rendered frames cannot skip the entire short blend",()=>{
   assert.equal(cameraTransitionDt(-1),0);
   assert.equal(cameraTransitionDt(NaN),0);
   assert.ok(cameraTransitionDt(.2)/cameraBlendSeconds(start,close)<.5);
+});
+
+test("God exit restores collision-shortened actual distance without consuming the requested zoom",()=>{
+  const previouslySafe={...start,distance:1.3259475850145988,zoomDistance:1.45};
+  assert.equal(restoredPersonalDistance(previouslySafe,1.45,true),previouslySafe.distance);
+  assert.equal(restoredPersonalDistance(previouslySafe,1.45,false),1.45);
+  assert.equal(restoredPersonalDistance(previouslySafe,1.1,true),1.1);
+  assert.equal(previouslySafe.zoomDistance,1.45);
 });

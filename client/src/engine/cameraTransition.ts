@@ -48,3 +48,9 @@ export function cameraFadeStep(phase:"out"|"in",elapsed:number,dt:number){
   const progress=cameraBlendProgress(total/duration);
   return {elapsed:total,opacity:phase==="out"?progress:1-progress,complete:total>=duration};
 }
+
+/** A manual pose returning from God must restore its actual safe distance,
+ * not unexpectedly expand to the independently retained requested zoom. */
+export function restoredPersonalDistance(previous:ManualCameraPose,requested:number,restoreSameManualPreset:boolean){
+  return restoreSameManualPreset?Math.min(previous.distance,requested):requested;
+}

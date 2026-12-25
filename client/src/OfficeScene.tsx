@@ -58,7 +58,7 @@ import { disposeObjectTrees } from "./plugins/disposal";
 import { decodeEmbeddedTexture,disposeDecodedTexture,parseEmbeddedGltf } from "./plugins/embeddedTextures";
 import { qualityProfile, QUALITY_LABEL, readRenderQuality, saveRenderQuality, slowManualFrames, textureAnisotropy, readNativeAA, alphaCoverageAllowed, aaDisplaySampling, hasNativeMsaa, knownNoMsaa, type RenderQuality } from "./plugins/quality";
 import { MapPackIndex } from "./plugins/mapPack";
-import {cameraTransitionKind,cameraBlendSeconds,blendCameraPose,cameraFadeStep,cameraTransitionDt,type CameraTransitionKind} from "./engine/cameraTransition";
+import {cameraTransitionKind,cameraBlendSeconds,blendCameraPose,cameraFadeStep,cameraTransitionDt,restoredPersonalDistance,type CameraTransitionKind} from "./engine/cameraTransition";
 import {initialCameraMode, relativeMotion, THIRD_PERSON, thirdPersonMovementYaw, godElevation, godFitDistance, isTap, viewFov, manualViewFov, CAMERA_ZOOM, zoomLimit, wheelZoom, classifyGesture, cameraPosition, cameraDirection, cameraElevation, indoorCameraLimit, cameraZoomLimits, panManualCamera, orbitManualCamera, zoomManualCamera, scaleZoom, restoreManualCamera, savedManualCamera, type ManualCameraPose, type SavedManualCamera, type CameraPoint } from "./engine/cameraInput";
 import {OfficeDisplays} from "./engine/officeDisplays";
 import {TaskBoardDisplay} from "./engine/taskBoardDisplay";
@@ -4110,8 +4110,10 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         if(mode==="god"){overview();return;}
         const previous=previousMode==="god"&&lastPersonalPose?lastPersonalPose:manualPose;
         const distance=zoomLimit(previous.zoomDistance,cameraZoomLimits(mode,cameraBounds),THIRD_PERSON.distance);
+        const restoreSameManual=previousMode==="god"&&lastPersonalPose!==null&&lastPersonalMode===mode&&!followsMode(mode);
         const next={...previous,target:followsMode(mode)?subjectTarget():previous.target,
-          elevation:cameraElevation(previousMode==="god"&&lastPersonalPose&&lastPersonalMode===mode?previous.elevation:mode==="fps"?.08:THIRD_PERSON.pitch,mode),distance,zoomDistance:distance};
+          elevation:cameraElevation(previousMode==="god"&&lastPersonalPose&&lastPersonalMode===mode?previous.elevation:mode==="fps"?.08:THIRD_PERSON.pitch,mode),
+          distance:restoredPersonalDistance(previous,distance,restoreSameManual),zoomDistance:distance};
         if(!beginCameraTransition(next,mode,"view-preset")){
           const a=controlledActor(),p=a.visualPose??motionPose(a);
           const fallback=cameraPreset([p.x,p.y+THIRD_PERSON.lookHeight,p.z],p.heading,mode==="fps"?.08:THIRD_PERSON.pitch,distance,mode);
