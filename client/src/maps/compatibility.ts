@@ -17,6 +17,9 @@ export function mapCompatibility(map:OfficeMapPlugin):string|null{
   if(map.floors===2&&(!map.stair||!map.requiredCapabilities.includes("two-floor")))return "Two-floor map requires stair navigation";
   if(!map.stations||!Array.isArray(map.colliders)||!Array.isArray(map.circles)||!Array.isArray(map.zones)||!Array.isArray(map.hotspots)||!Array.isArray(map.nodeGroups)||!Array.isArray(map.sceneObjects))return "Missing map navigation/object manifest";
   for(const c of map.colliders) if(!finite(c.x0,c.x1,c.z0,c.z1,c.floor)||c.x0>c.x1||c.z0>c.z1||c.floor<0||c.floor>=map.floors)return "Invalid collider";
+  if(map.taskBoards&&(!Array.isArray(map.taskBoards)||map.taskBoards.length>8||
+    new Set(map.taskBoards.map(b=>b.meshName)).size!==map.taskBoards.length||
+    map.taskBoards.some(b=>!b.meshName||!b.material||!Number.isInteger(b.floor)||b.floor<0||b.floor>=map.floors)))return "Invalid task board surfaces";
   for(const h of map.hotspots) if(!h.id||!finite(h.x,h.y,h.z,h.w,h.h,h.d,h.floor)||h.w<=0||h.h<=0||h.d<=0||h.floor<0||h.floor>=map.floors)return "Invalid interaction anchor";
   if(new Set(map.nodeGroups.map(g=>g.id)).size!==map.nodeGroups.length)return "Duplicate node addresses";
   const treadPick=map.stair?.pickTreads;

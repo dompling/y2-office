@@ -1,3 +1,4 @@
+import { AutonomyPanel, useAutonomy } from "./AutonomyPanel";
 import {
   useEffect,
   useMemo,
@@ -15,6 +16,7 @@ import { api, type ApiResponse } from "./api";
 // instead of waiting on the heaviest part of the page. Type-only here;
 // the component itself is dynamically imported in App below.
 import type { HotspotId, OfficeSceneProps, SceneSpeech } from "./OfficeScene";
+import {currentTaskBoardRows} from "./engine/taskBoardData";
 import { MusicDrawer, useMusicPlayer } from "./MusicPlayer";
 import { BOSS_AVATAR, avatarForMember } from "./avatars";
 
@@ -372,7 +374,7 @@ export function App() {
 
   // Game-style drawer opened from scene objects (公告栏/任务板/老板桌/…).
   const [drawer, setDrawer] = useState<
-    | { kind: HotspotId }
+    | { kind: HotspotId | "autonomy" }
     | { kind: "member"; id: number }
     | { kind: "taskDetail"; id: number }
     | null
@@ -419,6 +421,7 @@ export function App() {
     if(!valid)setControlledId(0);
     try{if(!readOnly)window.localStorage.setItem("y2-office-controlled-id",String(valid?controlledId:0));}catch{/* storage unavailable */}
   },[controlledId,office.data,readOnly]);
+  const autonomy=useAutonomy(viewer?.you.owner===true,drawer!=null,controlledId);
   // The record player: local WebAudio playback, open to everyone in the
   // office — visiting employees can put a record on too.
   const player = useMusicPlayer();
@@ -718,6 +721,7 @@ export function App() {
     }
   }, [data, members, controlledId]);
   const tasks = useMemo(() => data?.tasks ?? [], [data]);
+  const taskBoardRows=useMemo(()=>data?currentTaskBoardRows(tasks):undefined,[data,tasks]);
 
   const stats = useMemo(
     () => ({
@@ -858,8 +862,12 @@ export function App() {
         at: item.at,
       };
     }
+    if(viewer?.you.owner===true&&discussStart===null)for(const speech of autonomy.state.data?.recentSpeech??[]){
+      const existing=map[speech.memberId];
+      if(!existing||speech.at>existing.at)map[speech.memberId]={id:"autonomy-"+speech.id,text:speech.text,kindLabel:"AI 自由发挥",at:speech.at};
+    }
     return map;
-  }, [speechItems, tasks, members]);
+  }, [speechItems, tasks, members, autonomy.state.data?.recentSpeech,viewer?.you.owner]);
 
   // No filters, no search: 讨论中在最上面，已出结论、老板开发中其次，
   // 已完成沉底直接亮汇报。Server order holds within each group.
@@ -1043,7 +1051,7 @@ export function App() {
   const drawerTask =
     drawer?.kind === "taskDetail" ? tasks.find((t) => t.id === drawer.id) : undefined;
   const drawerTitle =
-    drawer?.kind === "announcements"
+    drawer?.kind === "autonomy" ? "AI 自由发挥 · 活动日历" : drawer?.kind === "announcements"
       ? "公告栏"
       : drawer?.kind === "tasks"
         ? "任务板"
@@ -1784,6 +1792,7 @@ export function App() {
   function renderDrawerBody() {
     if (!drawer || !data) return null;
 
+    if (drawer.kind === "autonomy") return !readOnly&&viewer?.you.owner===true?<AutonomyPanel autonomy={autonomy} members={members}/>:null;
     if (drawer.kind === "music") {
       // No readOnly gate here: listening is for everyone.
       return <MusicDrawer player={player} />;
@@ -2894,14 +2903,21 @@ export function App() {
               </button>}
             </div>}
           </div>
+          {viewer?.you.owner===true&&<button type="button" aria-label="AI 自由发挥与活动日历" onClick={()=>setDrawer({kind:"autonomy"})} className="absolute left-3 top-16 z-10 rounded-full bg-[#1f2d38]/90 px-3 py-2 text-xs font-bold text-white shadow-lg">AI · 日历</button>}
           {SceneComp ? (
             <SceneComp
               members={sceneMembers}
               doingTitles={doingTitles}
+              taskBoardRows={taskBoardRows}
               musicPlaying={player.isPlaying}
               attentionCount={attentionCount}
               concludedCount={stats.concluded}
               speeches={latestSpeeches}
+              autonomyOwner={viewer?.you.owner===true}
+              autonomyEnabled={viewer?.you.owner===true&&autonomy.state.data?.settings.enabled===true}
+              autonomyCommand={viewer?.you.owner===true?autonomy.command:null}
+              onAutonomyScene={autonomy.setScene}
+              onAutonomyReport={autonomy.report}
               paused={drawer != null || confirmDelete != null}
               canControlBoss={!readOnly}
               controlledId={controlledId}

@@ -122,3 +122,35 @@ export const memberSpeeches = sqliteTable("member_speeches", {
     .notNull()
     .$defaultFn(() => new Date()),
 });
+
+// Durable owner-enabled AI leisure rounds. Runtime scene playback, not the
+// inference call alone, determines whether an action actually completed.
+export const autonomySettings = sqliteTable("autonomy_settings", {
+  id: integer("id").primaryKey(),
+  enabled: integer("enabled", { mode: "boolean" }).notNull().default(false),
+  intervalMinutes: integer("interval_minutes").notNull().default(10),
+  nextAt: integer("next_at").notNull().default(0),
+  activeRun: text("active_run"),
+  activeExpiresAt: integer("active_expires_at").notNull().default(0),
+  lastMemberId: integer("last_member_id").notNull().default(0),
+  revision: integer("revision").notNull().default(0),
+});
+
+export const autonomyActivities = sqliteTable("autonomy_activities", {
+  id: text("id").primaryKey(),
+  createdAt: integer("created_at").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+  clientId: text("client_id").notNull(),
+  mapId: text("map_id").notNull(),
+  memberId: integer("member_id"),
+  memberName: text("member_name").notNull().default("办公室"),
+  memberRole: text("member_role").notNull().default(""),
+  trigger: text("trigger").notNull().default("timer"),
+  action: text("action").notNull().default(""),
+  targetStation: text("target_station").notNull().default(""),
+  targetZone: text("target_zone").notNull().default(""),
+  proposedSpeech: text("proposed_speech").notNull().default(""),
+  spokenText: text("spoken_text").notNull().default(""),
+  status: text("status", { enum: ["thinking", "planned", "executing", "completed", "failed", "cancelled", "skipped"] }).notNull(),
+  detail: text("detail").notNull().default(""),
+});

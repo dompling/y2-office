@@ -1,6 +1,7 @@
 import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
 import { and, asc, desc, eq } from "drizzle-orm";
 import * as schema from "./schema";
+import { autonomyActions } from "./autonomy";
 
 // Both builds share the legacy tag and prepared deterministic source ID.
 // SDK actionFields may load this module during client compilation.
@@ -380,6 +381,7 @@ const INITIAL_MEMBERS = [
 ];
 
 export const Actions = {
+  ...autonomyActions,
   getOffice: defineAction({
     description:
       "读取整个办公室：成员工位、任务（含讨论意见、结论方案、discussionStartedAt/discussionDeadlineAt 讨论倒计时）、成员发言 speeches（报到/回话/发言）、公告和最近动态。新发言或讨论意见到达时会在他角色头顶聊天气泡里冒一次（停留几秒淡出、不重播），点角色看最近发言全文。流程：新任务 status=discussing 先开会讨论，讨论限时10分钟，员工按岗位用 addOpinion 提意见，报到/回话用 recordSpeech 记；超时没意见/意见不齐不用等齐四人，老板随时可用 setConclusion 按已有意见定结论（哪怕0意见，status=concluded），再用 bossClaimTask 一键认领开发（status=boss_doing），干完 submitReport 交汇报（status=done）。任务不分给具体员工。发任务即开会：createTask 立刻事件触发老板去喊员工，不靠定时轮询；触发成功不等于消息发了，老板发完四条消息调 confirmMeetingCall 回卡确认（meetingCallConfirmedAt/meetingCallNote），没确认看门狗2分半后自动再触发（meetingKickCount 封顶3次，超了 meetingTriggerStatus=failed 可 retryMeetingTrigger 手动重试）。",

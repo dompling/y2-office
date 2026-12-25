@@ -64,6 +64,10 @@ export const y2OfficeMap: OfficeMapPlugin = {
   // Exact source geometry/material instances only; exclude room cutaways,
   // camera blockers and transparent/animated parts at runtime.
   staticBatchGroupIds:["workstations","meeting"],
+  taskBoards:[
+    {floor:0,meshName:"custom_Sign__Ground",material:"Sign / Ground"},
+    {floor:1,meshName:"custom_Board__studio_tasks",material:"Board / studio tasks"},
+  ],
   sceneObjects: [
     { kind: "task-badge", floor: 1, x: 2.95, y: 2.55, z: 0.64 },
     { kind: "record-player", floor: 0, x: 4.72, y: 1.0, z: -2.75, yaw: 0.35 },
@@ -201,6 +205,7 @@ export const y2OfficeMap: OfficeMapPlugin = {
     { id: "portal", name: "传送门", floor: 1, point: [0.66, 4.6], look: [0.54, 6.3], ring: true },
   ],
   hotspots: [
+    { id: "tasks", floor: 0, x: -4.73, y: 2.06, z: -6.35, w: 4.22, h: 1.53, d: .22 },
     { id: "tasks", floor: 1, x: 1.36, y: 1.35, z: 0.64, w: 3.1, h: 2.0, d: 0.8 },
     { id: "announcements", floor: 1, x: 2.3, y: 1.6, z: -6.05, w: 5.4, h: 2.4, d: 0.7 },
     { id: "meeting", floor: 1, x: -4.93, y: 0.75, z: -3.24, w: 2.3, h: 1.1, d: 2.3 },

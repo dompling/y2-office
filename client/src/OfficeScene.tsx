@@ -1,3 +1,4 @@
+import type { AutonomyCommand, AutonomyMap, AutonomyReceipt, AutonomyScene } from "./AutonomyPanel";
 // Y2 事务所 scene engine — game-style, map-plugin driven.
 //
 // The building itself is a replaceable map plugin (see ./maps/): this
@@ -62,6 +63,8 @@ import { decodeEmbeddedTexture,disposeDecodedTexture,parseEmbeddedGltf } from ".
 import { qualityProfile, QUALITY_LABEL, readRenderQuality, saveRenderQuality, slowManualFrames, textureAnisotropy, readNativeAA, alphaCoverageAllowed, aaDisplaySampling, hasNativeMsaa, knownNoMsaa, type RenderQuality } from "./plugins/quality";
 import { MapPackIndex } from "./plugins/mapPack";
 import { relativeMotion, THIRD_PERSON, thirdPersonBasis, thirdPersonProjection, thirdPersonMovementYaw, rearTravelHold, rearFollowYaw, rearAvatarOpacity, godElevation, godFitDistance, collisionDistance, isTap, viewFov, CAMERA_ZOOM, zoomLimit, wheelZoom, scaleZoom, smoothZoom, classifyGesture } from "./engine/cameraInput";
+import {TaskBoardDisplay} from "./engine/taskBoardDisplay";
+import type {TaskBoardRow} from "./engine/taskBoardData";
 import { applyMapArtDirection,applyMapFurniture,mapHudPalette } from "./engine/mapArtDirection";
 import { nextWalkSurface, stairBlockedOnFloor, stairEnvelope, stairHeight, stairCameraHeight, stairInterior, stairLane, stairBodyHeading, stairTreadCenter } from "./engine/navigationSurface";
 import { furthestDirectionalGround,projectedGroundIntent,stairClickTarget } from "./engine/directionalNavigation";
@@ -135,10 +138,16 @@ export interface EncounterHistoryItem {
 interface Props {
   members: SceneMember[];
   doingTitles: Record<number, string>;
+  taskBoardRows?: readonly TaskBoardRow[];
   musicPlaying?: boolean;
   attentionCount?: number;
   concludedCount?: number;
   speeches?: Record<number, SceneSpeech | undefined>;
+  autonomyOwner?: boolean;
+  autonomyEnabled?: boolean;
+  autonomyCommand?: AutonomyCommand | null;
+  onAutonomyScene?: (scene:AutonomyScene|null)=>void;
+  onAutonomyReport?: (receipt:AutonomyReceipt)=>Promise<boolean>;
   /** True while a drawer/dialog is open: keys and dragging rest. */
   paused?: boolean;
   /** The owner controls a person in third person; shared employees
@@ -456,7 +465,7 @@ export function OfficeScene(props: Props) {
     setStaging(null);
     setNotice(reason?{text:"切换失败，保留当前地图："+reason,failed:true}:null);
   }
-  useEffect(()=>()=>world.discard(),[world]);
+  useEffect(()=>()=>{world.discard();props.onAutonomyScene?.(null);},[world]);
   async function requestMap(id:string) {
     discard();
     if(id===world.active.id)return;
@@ -496,11 +505,17 @@ export function OfficeScene(props: Props) {
     if(!world.commit(slot.key))return;
     // The next runtime is already mounted and rendered. React retains its
     // keyed instance when moving it into the active slot.
+    const cmd=props.autonomyCommand;
+    if(cmd&&cmd.mapId!==slot.id)void props.onAutonomyReport?.({id:cmd.id,mapId:cmd.mapId,status:"cancelled",detail:"主人切换了地图，本轮未确认完成。"});
     saveMapId(slot.id);
     setActive(slot);setStaging(null);setNotice(null);
+    props.onAutonomyScene?.({mapId:slot.id as AutonomyMap,ready:true});
   }
   function fail(slot:WorldSlot,reason:string) {
     const kind=world.failureKind(slot.key);
+    if(world.active.key===slot.key){props.onAutonomyScene?.(null);const cmd=props.autonomyCommand;
+      if(cmd&&cmd.mapId===slot.id)void props.onAutonomyReport?.({id:cmd.id,mapId:cmd.mapId,status:"failed",detail:"游戏场景加载或渲染失败，未确认实际行动。"});}
+
     if(kind==="staged"){discard(reason);return;}
     // A two-context GPU can lose the original context under pressure. Stop
     // staging immediately and let the active runtime's established retry
@@ -519,7 +534,7 @@ export function OfficeScene(props: Props) {
         onQualityMode={mode=>{if(world.active.key===slot.key)chooseQuality(mode);}}
         onQualityGuard={reason=>{if(world.active.key===slot.key)chooseQuality("auto",reason);}}
         onViewChange={mode=>{if(world.active.key===slot.key)activeView.current=mode;}}
-        onWorldReady={()=>publish(slot)} onWorldFailure={reason=>fail(slot,reason)}/>
+        onWorldReady={()=>{if(world.active.key===slot.key)props.onAutonomyScene?.({mapId:slot.id as AutonomyMap,ready:true});else publish(slot);}} onWorldFailure={reason=>fail(slot,reason)}/>
     </div>;
   })}</div>;
 }
@@ -698,6 +713,9 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       }, 8000);
     }
   }, [speeches]);
+  useEffect(()=>{
+    if(!props.autonomyOwner)setBubbles(prev=>prev.filter(b=>!b.speech.id.startsWith("autonomy-")));
+  },[props.autonomyOwner]);
 
   useEffect(() => {
     if (sceneReady) return;
@@ -2298,6 +2316,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         targets.push(box);
       }
 
+      let taskBoards:TaskBoardDisplay|undefined;
       const mountedObjects:MountedSceneObject[]=[];
       async function mountObjects() {
         // Required map props are mounted before opening character assets;
@@ -2339,6 +2358,11 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             building.traverse(o=>{if(o instanceof THREE.Mesh)baseMeshCount++;});
             const artReport=applyMapArtDirection(building,mapPlugin.artDirection);
             const furnitureReport=applyMapFurniture(building,mapPlugin.artDirection);
+            if(mapPlugin.taskBoards?.length){
+              taskBoards=new TaskBoardDisplay(building,mapPlugin.taskBoards);
+              taskBoards.update(propsRef.current.taskBoardRows);
+              canvas.dataset.taskBoards=JSON.stringify(taskBoards.snapshot());
+            }
             canvas.dataset.mapFurniture=String(furnitureReport.replaced);
             canvas.dataset.mapTaskTv=String(furnitureReport.tv);
             canvas.dataset.mapArtDirection=artReport.id;
@@ -2429,7 +2453,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
               // A render-only proxy outside the addressed source tree.
               // The original GLB/mesh names, picking, transforms, collision
               // and visible floor hierarchy are never replaced.
-              staticBatches=new StaticMapBatches(scene,mapPlugin.staticBatchGroupIds.flatMap(id=>mapPack!.group(id)),new Set([...cameraBlockers,...godHidden]),mapPlugin.staticBatchCellMeters);
+              staticBatches=new StaticMapBatches(scene,mapPlugin.staticBatchGroupIds.flatMap(id=>mapPack!.group(id)),new Set([...cameraBlockers,...godHidden,...(taskBoards?.meshes??[])]),mapPlugin.staticBatchCellMeters);
             }
             canvas.dataset.staticBatches=JSON.stringify(staticBatches?.report??{batches:0,sources:0,savedSubmissions:0});
           let meshCount=0;
@@ -2450,6 +2474,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           if(!disposed)void activateRoles();
         } catch(err) {
           if(bundleLease&&bundleLease.value.scene.parent!==scene){
+            taskBoards?.dispose();taskBoards=undefined;
             try{dropGltf(bundleLease.value);}finally{bundleLease.release();building=null;}
           }
           if(disposed)return;
@@ -2608,6 +2633,126 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         a.anchorZ = p.z;
         a.stuckT = 0;
         return true;
+      }
+      // Only the server's currently leased, validated intention is executable.
+      // No generated coordinates, scripts, arbitrary commands or fabricated speech.
+      type FreeRound={id:string;actor:Actor;station:MapStation;phase:"claim"|"moving"|"finish";action:AutonomyCommand["action"];startX:number;startZ:number;startY:number;companionId?:number};
+      let freeRound:FreeRound|null=null;
+      let lastFreeRound="";
+      let autonomyMoves=0;canvas.dataset.autonomyMoves="0";
+      function endFreeRound(){
+        if(!freeRound)return;
+        const a=freeRound.actor;
+        if(freeRound.phase!=="claim")a.graceUntil=0;
+        if(freeRound.phase!=="finish"&&freeRound.action==="chat")a.chatUntil=0;
+        if(freeRound.phase==="moving"&&a.walking&&a.dest?.id===freeRound.station.id&&!(control.active&&control.actorId===a.person.id)){
+          a.path=[];a.walking=false;a.dest=null;a.action="stand";
+        }
+        if(freeRound.phase!=="claim")a.hold=Math.max(a.hold,2);
+        freeRound=null;
+      }
+      function reportFree(cmd:AutonomyCommand,status:AutonomyReceipt["status"],extra:Partial<AutonomyReceipt>={}){
+        return propsRef.current.onAutonomyReport?.({id:cmd.id,mapId:cmd.mapId,status,...extra})??Promise.resolve(false);
+      }
+      function freeRoundAvailable(cmd:AutonomyCommand){
+        const p=propsRef.current,latest=p.autonomyCommand;
+        const person=peopleRef.current.find(q=>q.id===cmd.memberId);
+        return !disposed&&worldReported&&p.worldActive&&!p.worldHold&&p.canControlBoss!==false&&p.autonomyOwner===true&&
+          p.autonomyEnabled===true&&latest?.id===cmd.id&&latest.memberId===cmd.memberId&&latest.mapId===cmd.mapId&&
+          latest.action===cmd.action&&latest.preferredZone===cmd.preferredZone&&latest.expiresAt===cmd.expiresAt&&
+          cmd.mapId===mapPlugin.id&&Date.now()<cmd.expiresAt&&
+          person&&(person.status==="idle"||person.status==="slacking")&&p.controlledId!==cmd.memberId&&
+          !(control.active&&control.actorId===cmd.memberId)&&dialogueMemberId!==cmd.memberId&&!dialogueRef.current&&
+          !(p.attentionCount??0)&&!flagsRef.current.bossDeveloping;
+      }
+      // An idle Talk clip alone is not conversation. Require a visible,
+      // stationary, actually nearby non-controlled companion on the same
+      // walkable floor, with a clear horizontal sight line.
+      function chatCompanion(a:Actor,st:MapStation,wanted?:number){
+        return actors.find(other=>{
+          if(other===a||other.person.id===propsRef.current.controlledId||
+             other.person.id===dialogueMemberId||(wanted!==undefined&&other.person.id!==wanted)||
+             !other.model?.visible||!other.root.visible||other.walking||
+             (other.action!=="stand"&&other.action!=="rest"))return false;
+          const p=peopleRef.current.find(q=>q.id===other.person.id);
+          if(!p||(p.status!=="idle"&&p.status!=="slacking"))return false;
+          const pos=other.root.position,d=Math.hypot(pos.x-st.x,pos.z-st.z);
+          return Math.abs(pos.y-stationY(st))<.20&&d>=.65&&d<=2.1&&
+            clearLine(st.floor,st.x,st.z,pos.x,pos.z,[[st.x,st.z],[pos.x,pos.z]]);
+        });
+      }
+      function stepFreeRound(ms:number){
+        const p=propsRef.current,cmd=p.autonomyCommand;
+        if(!p.worldActive||!worldReported){endFreeRound();return;}
+        if(!cmd||!p.autonomyOwner||!p.autonomyEnabled||cmd.mapId!==mapPlugin.id||Date.now()>=cmd.expiresAt){
+          endFreeRound();return;
+        }
+        const a=actors.find(actor=>actor.person.id===cmd.memberId);
+        const person=peopleRef.current.find(q=>q.id===cmd.memberId);
+        const unavailable=!a||!a.model||!person||!freeRoundAvailable(cmd);
+        if(unavailable){
+          if(lastFreeRound!==cmd.id||freeRound?.phase==="moving"||freeRound?.phase==="claim"){lastFreeRound=cmd.id;void reportFree(cmd,"cancelled",{detail:"成员不可用、正在处理事务或由主人操作；未确认行动。"});}
+          endFreeRound();return;
+        }
+        if(freeRound&&freeRound.id!==cmd.id)endFreeRound();
+        if(!a||!person)return;
+        if(!freeRound&&lastFreeRound!==cmd.id&&cmd.status==="planned"&&!flagsRef.current.paused){
+          lastFreeRound=cmd.id;
+          const home=homeStation(a.person);
+          const choices=cmd.action==="work"?(person.status==="idle"&&home.action==="type"&&home.id!==S.coffeeBack.id?[home]:[]):
+            cmd.action==="rest"?S.sofa.filter(st=>st.action==="rest"&&st.seatApproach!==undefined):
+            cmd.action==="coffee"?[S.coffeeBack,...S.coffeeStools].filter(st=>st.action==="sip"&&(st.seatLift===undefined||st.seatApproach!==undefined)):
+            S.wander.filter(st=>st.action==="stand"&&st.zone!=="boss");
+          const candidates=choices.filter(st=>(cmd.action!=="chat"||!!chatCompanion(a,st))&&(!cmd.preferredZone||st.zone===cmd.preferredZone)&&(cmd.action!=="walk"||Math.hypot(a.root.position.x-st.x,a.root.position.z-st.z,a.root.position.y-stationY(st))>.35)&&!stationBlocked(a,st)&&free(st.floor,st.x,st.z,BODY_R,[[st.x,st.z]])&&
+            (Math.hypot(a.root.position.x-st.x,a.root.position.z-st.z)<.07 && Math.abs(a.root.position.y-stationY(st))<.12 ||
+             routeWithSeatAccess({x:a.root.position.x,y:a.root.position.y,z:a.root.position.z},st,!a.walking?a.dest:null).length>0));
+          const station=candidates.sort((x,y)=>Math.hypot(a.root.position.x-x.x,a.root.position.z-x.z,a.root.position.y-stationY(x))-Math.hypot(a.root.position.x-y.x,a.root.position.z-y.z,a.root.position.y-stationY(y)))[0];
+          if(!station){void reportFree(cmd,"failed",{detail:cmd.action==="chat"?"没有可达安全站点旁的同层空闲可聊成员；未发言。":"当前地图没有可达、空闲且支持该动作的安全锚点；未执行。"});return;}
+          const companionId=cmd.action==="chat"?chatCompanion(a,station)?.person.id:undefined;
+          const round:FreeRound={id:cmd.id,actor:a,station,phase:"claim",action:cmd.action,startX:a.root.position.x,startZ:a.root.position.z,startY:a.root.position.y,companionId};freeRound=round;
+          void reportFree(cmd,"executing",{station:station.id,zone:station.zone}).then(accepted=>{
+            if(disposed||freeRound!==round||!accepted){if(freeRound===round)endFreeRound();return;}
+            if(!freeRoundAvailable(cmd)||flagsRef.current.paused||propsRef.current.paused){
+              void reportFree(cmd,"cancelled",{detail:"执行回执返回时主人、场景、控制角色或任务状态已变化；未启动移动。"});endFreeRound();return;
+            }
+            if(cmd.action==="chat"&&(companionId===undefined||!chatCompanion(a,station,companionId))){
+              void reportFree(cmd,"failed",{detail:"附近空闲同伴已离开；未发言。"});endFreeRound();return;
+            }
+            const freshPerson=peopleRef.current.find(q=>q.id===cmd.memberId);
+            if(!freshPerson){endFreeRound();return;}
+            const same=Math.hypot(a.root.position.x-station.x,a.root.position.z-station.z)<.07&&Math.abs(a.root.position.y-stationY(station))<.12;
+            if(same&&!stationBlocked(a,station))enter(a,station);
+            else if(!travel(a,station)){void reportFree(cmd,"failed",{detail:"实际导航无法进入所选锚点，未执行。"});endFreeRound();return;}
+            round.phase="moving";
+            canvas.dataset.autonomyMoves=String(++autonomyMoves);
+            a.graceStatus=freshPerson.status;a.graceUntil=performance.now()+Math.max(0,cmd.expiresAt-Date.now());
+            a.reactUntil=0;
+          });
+          return;
+        }
+        const round=freeRound;
+        if(!round||round.phase!=="moving"||round.actor!==a)return;
+        if(a.dest?.id!==round.station.id){
+          void reportFree(cmd,"failed",{detail:"导航目标发生冲突，未确认到达。"});endFreeRound();return;
+        }
+        if(!a.walking&&Math.hypot(a.root.position.x-round.station.x,a.root.position.z-round.station.z)<.08&&Math.abs(a.root.position.y-stationY(round.station))<.13){
+          if(round.action==="walk"&&Math.hypot(a.root.position.x-round.startX,a.root.position.z-round.startZ,a.root.position.y-round.startY)<.30){void reportFree(cmd,"failed",{detail:"未观察到实际散步位移，未确认完成。"});endFreeRound();return;}
+          if(round.action==="chat"){
+            if(round.companionId===undefined||!chatCompanion(a,round.station,round.companionId)){
+              a.chatUntil=0;void reportFree(cmd,"failed",{detail:"到达时同层空闲同伴已离开或被遮挡；未发言。"});endFreeRound();return;
+            }
+            a.chatUntil=ms+6000;
+          }
+          const clip=a.clipName;
+          if(round.action==="walk"&&clip!=="Idle"||round.action==="chat"&&clip!=="Talk"||
+            round.action==="work"&&clip!=="Typing"||round.action==="coffee"&&clip!=="Coffee"||
+            round.action==="rest"&&clip!=="LoungeIdle"&&clip!=="SitDown")return;
+          round.phase="finish";
+          void reportFree(cmd,"completed",{station:round.station.id,zone:round.station.zone}).then(ok=>{
+            if(!ok&&freeRound===round){void reportFree(cmd,"failed",{detail:"完成回执未获确认，未计为实际完成。"});}
+            if(freeRound===round)endFreeRound();
+          });
+        }
       }
       function wanderOptions(a: Actor): MapStation[] {
         const taken = new Set(actors.filter((b) => b !== a).map((b) => b.dest?.id));
@@ -4649,7 +4794,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         uiRef.current.showLocalBubble(person.id, line, 5200);
         if (replyTo === undefined && rng() < 0.5) {
           window.setTimeout(() => {
-            if (!disposed && !flagsRef.current.paused) ambientChat(person.id);
+            if (!disposed && !propsRef.current.autonomyEnabled && !flagsRef.current.paused) ambientChat(person.id);
           }, 2600);
         }
       }
@@ -4741,6 +4886,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const alpha=tick.remainderSeconds/runtimeClock.stepSeconds;
         for(const a of actors)updateActorPose(a,dt,ms,alpha);
         if(perf.enabled){poseFrames++;maxPoseUpdatesPerFrame=Math.max(maxPoseUpdatesPerFrame,poseUpdates-oldPose);maxMixerUpdatesPerFrame=Math.max(maxMixerUpdatesPerFrame,mixerUpdates-oldMixers);}
+        stepFreeRound(ms);
         refreshActionAnchors(dt);
         if(goalMarker.visible){
           const pulse=reduced?1:1+.075*Math.sin(globalT*4);
@@ -4758,7 +4904,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           lastPosSave = ms;
           savePositions();
         }
-        if (!flagsRef.current.paused && ms >= nextChatAt) {
+        if (!propsRef.current.autonomyEnabled && !flagsRef.current.paused && ms >= nextChatAt) {
           nextChatAt = ms + 8000 + rng() * 6000;
           ambientChat();
         }
@@ -4781,6 +4927,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           a.root.visible = !hide;
           if (a.model) a.model.visible = !hide;
         }
+        if(taskBoards?.update(propsRef.current.taskBoardRows))
+          canvas.dataset.taskBoards=JSON.stringify(taskBoards.snapshot());
         const simEnd=sampleCpu?performance.now():0;
         applyCamera(dt);
         // Resize the drawing buffer BEFORE drawing the same frame. A post-
@@ -4908,6 +5056,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         for(const object of mountedObjects.splice(0))object.unmount();
         staticBatches?.dispose();
         rearFade.clear();
+        taskBoards?.dispose();
         disposeObjectTrees(templateGltf?[scene,templateGltf.scene]:[scene]);
         envTarget?.dispose();
         renderer.dispose();
@@ -4956,7 +5105,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       )}
 
       {/* Speech bubbles: just the words, small frosted pill. */}
-      {bubbles.map(({ personId, speech, react }) => {
+      {bubbles.filter(b=>props.autonomyOwner||!b.speech.id.startsWith("autonomy-")).map(({ personId, speech, react }) => {
         const person = people.find((p) => p.id === personId);
         if (!person) return null;
         return (
