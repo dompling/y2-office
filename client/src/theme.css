@@ -67,6 +67,105 @@ body {
   }
 }
 
+/* Keep the same quiet native scrollbar throughout the office (including
+   nested lists/textareas). A transparent track follows the active surface. */
+:root {
+  --office-scroll-thumb: #938a79;
+  --office-scroll-thumb-hover: #6b6252;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --office-scroll-thumb: #8f9789;
+    --office-scroll-thumb-hover: #bbc3b5;
+  }
+}
+
+/* Dark or saturated status pills still need a thumb legible on their fill. */
+.office-scroll-contrast {
+  --office-scroll-thumb: #f0d8ce;
+  --office-scroll-thumb-hover: #fff5ee;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--office-scroll-thumb) transparent;
+}
+
+/* Chromium/WebKit: preserve a comfortable native hit area while making
+   the visible thumb slim and rounded. Firefox uses the standard rules.
+   Keep the pseudo-element styles outside supports() for older WebKit. */
+@supports selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: auto;
+    scrollbar-color: auto;
+  }
+}
+*::-webkit-scrollbar {
+  width: 12px;
+  height: 12px;
+}
+*::-webkit-scrollbar-track,
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+*::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background: var(--office-scroll-thumb);
+  background-clip: padding-box;
+}
+*::-webkit-scrollbar-thumb:hover,
+*::-webkit-scrollbar-thumb:active {
+  background-color: var(--office-scroll-thumb-hover);
+}
+
+/* Default styling also works where forced-colors is not supported.
+   Only opt out for users explicitly using system high-contrast colors. */
+@media (forced-colors: active) {
+  * {
+    scrollbar-width: auto;
+    scrollbar-color: auto;
+  }
+  *::-webkit-scrollbar,
+  *::-webkit-scrollbar-track,
+  *::-webkit-scrollbar-corner,
+  *::-webkit-scrollbar-thumb,
+  *::-webkit-scrollbar-thumb:hover,
+  *::-webkit-scrollbar-thumb:active {
+    all: revert;
+  }
+}
+
+/* A rounded surface must not itself own the native scrolling track:
+   classic scrollbar implementations can paint a square strip over its
+   corners. Clip at the stationary shell, with the scroller inset inside. */
+.office-scroll-shell {
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+  overflow: hidden;
+}
+.office-scroll-body {
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  min-block-size: 0;
+  margin: 6px;
+  padding: 6px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+.office-scroll-body:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  border-radius: 8px;
+}
+.office-scroll-drawer {
+  margin: 6px 8px;
+  padding: 6px 12px 18px;
+}
+
 /* Drawer / dialog entrance: slide up with a gentle spring overshoot. */
 @keyframes sheet-in {
   0% { transform: translateY(56px) scale(0.97); opacity: 0; }

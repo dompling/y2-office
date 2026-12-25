@@ -413,6 +413,12 @@ export function App() {
       return 0;
     }
   });
+  useEffect(()=>{
+    if(!office.data)return;
+    const valid=controlledId===0||office.data.members.some(m=>m.id===controlledId);
+    if(!valid)setControlledId(0);
+    try{if(!readOnly)window.localStorage.setItem("y2-office-controlled-id",String(valid?controlledId:0));}catch{/* storage unavailable */}
+  },[controlledId,office.data,readOnly]);
   // The record player: local WebAudio playback, open to everyone in the
   // office — visiting employees can put a record on too.
   const player = useMusicPlayer();
@@ -3311,21 +3317,23 @@ export function App() {
             role="dialog"
             aria-modal="true"
             aria-label={drawerTitle}
-            className="sheet-in relative max-h-[calc(100dvh-10.5rem)] w-full max-w-xl overflow-y-auto rounded-[28px] bg-[var(--surface)]/95 px-5 pb-6 pt-3 shadow-[0_24px_60px_rgba(15,30,42,0.45)] ring-1 ring-[#94a8b8]/40 backdrop-blur-xl sm:max-h-[84dvh]"
+            className="sheet-in office-scroll-shell relative max-h-[calc(100dvh-10.5rem)] w-full max-w-xl rounded-[28px] bg-[var(--surface)]/95 shadow-[0_24px_60px_rgba(15,30,42,0.45)] ring-1 ring-[#94a8b8]/40 backdrop-blur-xl sm:max-h-[84dvh]"
           >
-            <div aria-hidden="true" className="mx-auto mb-2 h-1.5 w-12 rounded-full bg-[#94a8b8]/60" />
-            <div className="mb-4 flex items-center justify-between gap-3">
-              <h2 className="text-lg font-black">{drawerTitle}</h2>
-              <button
-                type="button"
-                aria-label="关闭"
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--surface-alt)] text-lg font-bold leading-none transition-transform active:scale-90"
-                onClick={() => setDrawer(null)}
-              >
-                ×
-              </button>
+            <div className="office-scroll-body office-scroll-drawer" tabIndex={0}>
+              <div aria-hidden="true" className="mx-auto mb-2 h-1.5 w-12 rounded-full bg-[#94a8b8]/60" />
+              <div className="mb-4 flex items-center justify-between gap-3">
+                <h2 className="text-lg font-black">{drawerTitle}</h2>
+                <button
+                  type="button"
+                  aria-label="关闭"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--surface-alt)] text-lg font-bold leading-none transition-transform active:scale-90"
+                  onClick={() => setDrawer(null)}
+                >
+                  ×
+                </button>
+              </div>
+              {renderDrawerBody()}
             </div>
-            {renderDrawerBody()}
           </div>
         </div>
       )}

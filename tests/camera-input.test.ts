@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import * as THREE from "three";
 import {RearAvatarFade} from "../client/src/engine/rearAvatarFade";
-import {relativeMotion,THIRD_PERSON,thirdPersonBasis,thirdPersonProjection,thirdPersonMovementYaw,rearAvatarOpacity,godElevation,godFitDistance,collisionDistance,isTap,viewFov,stairCameraYaw,CAMERA_ZOOM,zoomLimit,wheelZoom,scaleZoom,smoothZoom,classifyGesture} from "../client/src/engine/cameraInput";
+import {relativeMotion,THIRD_PERSON,thirdPersonBasis,thirdPersonProjection,thirdPersonMovementYaw,rearTravelHold,rearFollowYaw,rearAvatarOpacity,godElevation,godFitDistance,collisionDistance,isTap,viewFov,stairCameraYaw,CAMERA_ZOOM,zoomLimit,wheelZoom,scaleZoom,smoothZoom,classifyGesture} from "../client/src/engine/cameraInput";
 test("WASD is relative to displayed heading, diagonals normalized",()=>{
   assert.deepEqual(relativeMotion(0,0,1),{x:0,z:1});
   assert.deepEqual(relativeMotion(0,1,0),{x:-1,z:0});
@@ -154,4 +154,26 @@ test("rear avatar fade owns only material copies and restores original masked/li
  fade.apply(root,1);assert.equal(one.material,mat);assert.equal(released,1);assert.equal(mat.map,next);assert.equal(mat.opacity,.8);assert.equal(mat.depthWrite,true);assert.equal(mat.alphaTest,.4);
  fade.apply(root,.16);fade.apply(undefined,1);assert.equal(one.material,mat);
  tex.dispose();next.dispose();mat.dispose();geom.dispose();
+});
+
+
+test("rear view locks bearing through path turns and returns slowly by the shortest angle only after stopping",()=>{
+ let yaw=Math.PI-.1;
+ for(const h of [1.4,0,-2.7,.6])assert.equal(rearFollowYaw(yaw,h,true,1/30),yaw);
+ const target=-Math.PI+.1,first=rearFollowYaw(yaw,target,false,1/30);
+ assert.ok(first>yaw&&first-yaw<.06);
+ yaw=first;
+ for(let i=0;i<120;i++)yaw=rearFollowYaw(yaw,target,false,1/60);
+ assert.ok(Math.abs(Math.atan2(Math.sin(yaw-target),Math.cos(yaw-target)))<.01);
+ const turning=rearFollowYaw(0,Math.PI,false,1/60);
+ assert.ok(Math.abs(turning)>0&&Math.abs(turning)<.03);
+ assert.equal(rearFollowYaw(turning,Math.PI,true,1/60),turning);
+});
+
+
+test("consecutive destination clicks keep a short camera hold through brief gaps and release only when activity actually stops",()=>{
+ let hold=rearTravelHold(0,true,1/30);assert.equal(hold,.20);
+ hold=rearTravelHold(hold,false,.06);assert.ok(hold>.13);
+ hold=rearTravelHold(hold,true,.03);assert.equal(hold,.20);
+ hold=rearTravelHold(hold,false,.20);assert.equal(hold,0);
 });

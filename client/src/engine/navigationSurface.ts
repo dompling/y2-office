@@ -16,6 +16,26 @@ export function stairHeight(stair:MapStair,height:number,z:number){
   if(!count)return k*height;
   return Math.max(0,Math.ceil(k*count-1e-7))*height/count;
 }
+/** Continuous camera incline; the authoritative tread height stays
+ * discrete. The camera pivot follows distance along the stairs, not the
+ * 19cm changes in the collision support height. */
+export function stairCameraHeight(stair:MapStair,height:number,z:number){
+  return height*Math.max(0,Math.min(1,(stair.zBottom-z)/(stair.zBottom-stair.zTop)));
+}
+/** Visual-only step-up anticipation. Before crossing a riser the body's
+ * display pose rises over the last half tread, always at/above the
+ * actual collision support. Walking backwards reverses the same curve.
+ * A stopped character still uses its real tread, not this offset. */
+export function stairWalkingHeight(stair:MapStair,height:number,z:number){
+  const count=stair.treads;
+  if(!count)return stairHeight(stair,height,z);
+  const width=(stair.zBottom-stair.zTop)/count;
+  const k=(stair.zBottom-z)/width;
+  const i=Math.max(0,Math.min(count,Math.ceil(k-1e-7)));
+  if(i===count)return height;
+  const t=Math.max(0,Math.min(1,(k-i+.5)*2));
+  return Math.min(height,(i+t*t*(3-2*t))*height/count);
+}
 /** Standing/clicked locations on an actual tread use its centre, so the
  * chibi's approximately .21m shoes do not straddle a higher riser. */
 export function stairTreadCenter(stair:MapStair,z:number){

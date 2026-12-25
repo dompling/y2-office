@@ -54,16 +54,16 @@ import { PreparedAssets } from "./engine/preparedAssets";
 import { FloorBoundsIndex,NearestNavIndex } from "./engine/navigationIndex";
 import { RuntimeClock } from "./engine/runtimeClock";
 import { VirtualJoystick } from "./VirtualJoystick";
-import { combineMovement, interpolateMotion, locomotionCue, type MotionPose, type MotionVector } from "./engine/motionPresentation";
+import { combineMovement, interpolateMotion, interpolateStairMotion, locomotionCue, type MotionPose, type MotionVector } from "./engine/motionPresentation";
 import { WorldManager } from "./engine/worldManager";
 import { RearAvatarFade } from "./engine/rearAvatarFade";
 import { disposeObjectTrees } from "./plugins/disposal";
 import { decodeEmbeddedTexture,disposeDecodedTexture,parseEmbeddedGltf } from "./plugins/embeddedTextures";
 import { qualityProfile, QUALITY_LABEL, readRenderQuality, saveRenderQuality, slowManualFrames, textureAnisotropy, readNativeAA, alphaCoverageAllowed, aaDisplaySampling, hasNativeMsaa, knownNoMsaa, type RenderQuality } from "./plugins/quality";
 import { MapPackIndex } from "./plugins/mapPack";
-import { relativeMotion, THIRD_PERSON, thirdPersonBasis, thirdPersonProjection, thirdPersonMovementYaw, rearAvatarOpacity, godElevation, godFitDistance, collisionDistance, isTap, viewFov, CAMERA_ZOOM, zoomLimit, wheelZoom, scaleZoom, smoothZoom, classifyGesture } from "./engine/cameraInput";
+import { relativeMotion, THIRD_PERSON, thirdPersonBasis, thirdPersonProjection, thirdPersonMovementYaw, rearTravelHold, rearFollowYaw, rearAvatarOpacity, godElevation, godFitDistance, collisionDistance, isTap, viewFov, CAMERA_ZOOM, zoomLimit, wheelZoom, scaleZoom, smoothZoom, classifyGesture } from "./engine/cameraInput";
 import { applyMapArtDirection,applyMapFurniture,mapHudPalette } from "./engine/mapArtDirection";
-import { nextWalkSurface, stairBlockedOnFloor, stairEnvelope, stairHeight, stairInterior, stairLane, stairBodyHeading, stairTreadCenter } from "./engine/navigationSurface";
+import { nextWalkSurface, stairBlockedOnFloor, stairEnvelope, stairHeight, stairCameraHeight, stairInterior, stairLane, stairBodyHeading, stairTreadCenter } from "./engine/navigationSurface";
 import { furthestDirectionalGround,projectedGroundIntent,stairClickTarget } from "./engine/directionalNavigation";
 import { mountSceneObject, type MountedSceneObject } from "./plugins/sceneObjectsRuntime";
 
@@ -385,9 +385,11 @@ export interface SavedSpot {
 export interface SavedSceneState {
   at?: number;
   people?: Record<string, SavedSpot>;
+  peopleById?: Record<string, SavedSpot>;
   viewMode?: ViewMode;
   viewVersion?: number;
   controlledId?: number;
+  controlledManual?:boolean;
   cam?: { yaw: number; el: number; dist: number; pitch?: number; zoomDistance?:number; fpsZoom?:number };
   god?: { x: number; y: number; z: number; yaw: number; el: number; dist: number; autoFit?: boolean; focus?: FloorFocus };
 }
@@ -398,7 +400,12 @@ export function loadSavedSceneState(mapId: string): SavedSceneState {
   for (const key of [sceneStateKey(mapId), `y2-office-positions-v2-${mapId}`]) {
     try {
       const raw = window.localStorage.getItem(key);
-      if (raw) return JSON.parse(raw) as SavedSceneState;
+      if(raw){
+        const state=JSON.parse(raw) as SavedSceneState;
+        if(!state||typeof state!=="object"||Array.isArray(state))continue;
+        if(state.viewMode!=="god"&&state.viewMode!=="boss"&&state.viewMode!=="fps")delete state.viewMode;
+        return state;
+      }
     } catch {
       // Storage unavailable or corrupt: open fresh.
     }
@@ -876,7 +883,11 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       if (!manifest || manifest.kind !== "map") throw new Error("地图插件未注册");
       const FH = mapPlugin.floorHeight;
       const roster = peopleRef.current;
-      const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const reducedMotion=window.matchMedia("(prefers-reduced-motion: reduce)");
+      let reduced=reducedMotion.matches;
+      // Existing journeys may finish, but the preference is checked for
+      // subsequent voluntary wandering, including after a live change.
+      const onReducedMotionChanged=()=>{reduced=reducedMotion.matches;};
       uiRef.current.setLoadStatus({ stage: "building", loaded: 0, total: 0, attempt: 1 });
       uiRef.current.setNearMemberId(null);
       uiRef.current.setControlledAuto(true);
@@ -1321,6 +1332,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       function route(
         from: { x: number; y: number; z: number },
         to: MapStation,
+        departureIgnore:Pt[]=[],
       ): PathPt[] {
         const toY=stationY(to);
         const fromFloor=clamp(Math.round(from.y/FH),0,mapPlugin.floors-1);
@@ -1329,11 +1341,12 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           [from.x, from.z],
           [to.x, to.z],
         ];
+        const originIgnore=[...ignore,...departureIgnore];
         if(!strictToRamp&&fromFloor===to.floor&&Math.abs(from.y-toY)<.035){
-          if (clearLine(to.floor, from.x, from.z, to.x, to.z, ignore)) return [[to.x, toY, to.z]];
+          if (clearLine(to.floor, from.x, from.z, to.x, to.z, originIgnore)) return [[to.x, toY, to.z]];
         }
-        const a = nearNode(from.x, from.y, from.z, fromFloor, ignore);
-        const bIdx = nearNode(to.x, toY, to.z, to.floor, ignore);
+        const a = nearNode(from.x, from.y, from.z, fromFloor, originIgnore);
+        const bIdx = nearNode(to.x, toY, to.z, to.floor, to.floor===fromFloor?originIgnore:ignore);
         if (a < 0 || bIdx < 0) return [];
         const goal = nodes[bIdx];
         if (!goal) return [];
@@ -1405,7 +1418,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
                     cur[2],
                     rk()[0],
                     rk()[2],
-                    ignore,
+                    Math.round(cur[1]/FH)===fromFloor?originIgnore:ignore,
                   ))
               )
                 k--;
@@ -1443,11 +1456,11 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       }
       /** Start and finish a calibrated chair via its authored clear access
        * point, not through its back/armrest or an arbitrary seat shortcut. */
-      function routeWithSeatAccess(from:{x:number;y:number;z:number},to:MapStation,departing?:MapStation|null):PathPt[]{
+      function routeWithSeatAccess(from:{x:number;y:number;z:number},to:MapStation,departing?:MapStation|null,departureIgnore:Pt[]=[]):PathPt[]{
         const exit=departing?.seatApproach&&departing.id!==to.id&&Math.hypot(from.x-departing.x,from.z-departing.z)<.12?seatAccess(departing):null;
         if(departing?.seatApproach&&departing.id!==to.id&&Math.hypot(from.x-departing.x,from.z-departing.z)<.12&&!exit)return [];
         const entry=to.seatApproach?seatAccess(to):null;if(to.seatApproach&&!entry)return [];
-        const middle=route(exit?{x:exit.x,y:stationY(exit),z:exit.z}:from,entry??to);
+        const middle=route(exit?{x:exit.x,y:stationY(exit),z:exit.z}:from,entry??to,exit?[]:departureIgnore);
         if(!middle.length)return [];
         return [...(exit?[[exit.x,stationY(exit),exit.z] as PathPt]:[]),...middle,...(entry?[[to.x,stationY(to),to.z] as PathPt]:[])];
       }
@@ -1510,8 +1523,12 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         dest: MapStation | null;
         action: StationAction;
         hold: number;
+        idleClockMs:number;
+        departureAnchor:{x:number;z:number;floor:number}|null;
+        stuckRecoveries:number;
         heading: number;
         visualPose?:MotionPose;
+        stairVisualLift?:number;
         phase: number;
         speed: number;
         seq: number;
@@ -1525,9 +1542,12 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         vacateAt: number;
         chatUntil: number;
         encounterCooldownUntil: number;
-        /** Restored spot is honoured until this time (no forced move). */
+        /** Optional short grace; restores do not freeze NPC simulation. */
         graceUntil: number;
         graceStatus: string;
+        patrol:{wanderCalls:number;wanderStarted:number;wanderFailures:number;noOptions:number;
+          travelAttempts:number;travelStarted:number;targetBlocked:number;occupied:number;noRoute:number;
+          stuckReplans:number;stuckNoRoute:number;stuckRetired:number;lastFailure:string|null};
         /** V4 game-action clip for tap reactions / idle / jump. */
         reactClip: string;
         actionClip: string;
@@ -1708,6 +1728,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           dest: null,
           action: "stand",
           hold: 3 + i * 1.7,
+          idleClockMs:0,departureAnchor:null,stuckRecoveries:0,
           heading: 0,
           phase: i * 0.81,
           speed: 1.12 + (i % 3) * 0.14,
@@ -1724,6 +1745,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           encounterCooldownUntil: 0,
           graceUntil: 0,
           graceStatus: "",
+          patrol:{wanderCalls:0,wanderStarted:0,wanderFailures:0,noOptions:0,travelAttempts:0,
+            travelStarted:0,targetBlocked:0,occupied:0,noRoute:0,stuckReplans:0,stuckNoRoute:0,stuckRetired:0,lastFailure:null},
           reactClip: "Wave",
           actionClip: "",
           actionUntil: 0,
@@ -2236,9 +2259,25 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         targets.push(ring);
       }
       ringGroup.visible = false;
-      const goalMarker=new THREE.Mesh(new THREE.RingGeometry(.22,.3,32),
-        new THREE.MeshBasicMaterial({color:0xffd18b,transparent:true,opacity:.7,side:THREE.DoubleSide,depthWrite:false}));
-      goalMarker.rotation.x=-PI/2;goalMarker.visible=false;scene.add(goalMarker);
+      // Ground destination feedback is visual only: never registered in
+      // the collision/picking target list. One ring and one billboard.
+      const goalMarker=new THREE.Group();goalMarker.name="navigation:destination";goalMarker.visible=false;
+      const goalRing=new THREE.Mesh(new THREE.RingGeometry(.20,.31,32),
+        new THREE.MeshBasicMaterial({color:0x24d5ec,transparent:true,opacity:.86,side:THREE.DoubleSide,depthWrite:false}));
+      goalRing.rotation.x=-PI/2;goalMarker.add(goalRing);
+      const arrowCanvas=document.createElement("canvas");arrowCanvas.width=arrowCanvas.height=128;
+      const arrowCtx=arrowCanvas.getContext("2d");
+      if(arrowCtx){
+        arrowCtx.beginPath();arrowCtx.moveTo(39,14);arrowCtx.lineTo(89,14);arrowCtx.lineTo(89,51);
+        arrowCtx.lineTo(116,51);arrowCtx.lineTo(64,112);arrowCtx.lineTo(12,51);arrowCtx.lineTo(39,51);arrowCtx.closePath();
+        arrowCtx.lineJoin="round";arrowCtx.strokeStyle="#17485a";arrowCtx.lineWidth=13;arrowCtx.stroke();
+        arrowCtx.strokeStyle="#ffffff";arrowCtx.lineWidth=7;arrowCtx.stroke();
+        arrowCtx.fillStyle="#2ed9ef";arrowCtx.fill();
+      }
+      const arrowTex=new THREE.CanvasTexture(arrowCanvas);arrowTex.colorSpace=THREE.SRGBColorSpace;
+      const goalArrow=new THREE.Sprite(new THREE.SpriteMaterial({map:arrowTex,transparent:true,depthWrite:false,depthTest:true}));
+      goalArrow.name="navigation:destination-arrow";goalArrow.scale.set(.72,.72,1);goalArrow.position.y=.44;goalMarker.add(goalArrow);
+      scene.add(goalMarker);
       type ActionAnchor={station:MapStation;label:string;kind:"sit"|"work"|"coffee"|"rest";root:THREE.Group;hit:THREE.Mesh};
       const actionAnchors:ActionAnchor[]=[];
       const actionRingGeometry=new THREE.RingGeometry(.18,.24,24);
@@ -2467,12 +2506,13 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         a.action = st.action;
         a.walking = false;
         a.path = [];
+        a.departureAnchor=null;a.stuckRecoveries=0;
         const status =
           peopleRef.current.find((q) => q.id === a.person.id)?.status ?? a.person.status;
         const atHome = st.id === homeStation(a.person).id;
         a.hold =
           status === "idle" && atHome
-            ? 15 + ((a.person.id * 2.37 + a.seq * 1.13) % 11)
+            ? 6 + ((a.person.id * 2.37 + a.seq * 1.13) % 8)
             : 5 + ((a.person.id * 1.73 + a.seq * 0.73) % 6);
         a.heading = st.yaw;
         a.stuckT = 0;
@@ -2523,12 +2563,42 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         }
         return false;
       }
+      // The path planner exempts its exact seat endpoint within free()
+      // seat radius. Keep that same fixed endpoint for each physical step;
+      // replacing it with the moving position trapped NPCs in the expanded
+      // chair collider as soon as they left the real box.
+      function npcDepartureIgnore(a:Actor):Pt[]{
+        const p=a.root.position,anchor=a.departureAnchor;
+        if(!anchor)return [];
+        if(Math.abs(p.y-anchor.floor*FH)>.1||Math.hypot(p.x-anchor.x,p.z-anchor.z)>.95||
+            free(anchor.floor,p.x,p.z,BODY_R)){
+          a.departureAnchor=null;return [];
+        }
+        return [[anchor.x,anchor.z]];
+      }
+      function npcMotionIgnore(a:Actor):Pt[]{
+        const p=a.root.position,ignore:Pt[]=npcDepartureIgnore(a);
+        if(a.dest&&Math.abs(p.y-a.dest.floor*FH)<.1)ignore.push([a.dest.x,a.dest.z]);
+        return ignore;
+      }
       function travel(a: Actor, st: MapStation): boolean {
         const p = a.root.position;
-        if (!free(st.floor, st.x, st.z, BODY_R, [[st.x, st.z]])) return false;
-        if (stationBlocked(a, st)) return false;
-        const path = routeWithSeatAccess({ x: p.x, y: p.y, z: p.z }, st,!a.walking?a.dest:null);
-        if (!path.length) return false;
+        const patrol=a.patrol;patrol.travelAttempts++;
+        const fail=(reason:"targetBlocked"|"occupied"|"noRoute")=>{
+          patrol[reason]++;patrol.lastFailure=reason;return false;
+        };
+        if (!free(st.floor, st.x, st.z, BODY_R, [[st.x, st.z]])) return fail("targetBlocked");
+        if (stationBlocked(a, st)) return fail("occupied");
+        const departure=npcDepartureIgnore(a);
+        const path = routeWithSeatAccess({ x: p.x, y: p.y, z: p.z }, st,!a.walking?a.dest:null,departure);
+        if (!path.length) return fail("noRoute");
+        patrol.travelStarted++;patrol.lastFailure=null;
+        const floor=clamp(Math.round(p.y/FH),0,mapPlugin.floors-1);
+        if(!departure.length&&Math.abs(p.y-floor*FH)<.1&&
+            !free(floor,p.x,p.z,BODY_R)&&free(floor,p.x,p.z,BODY_R,[[p.x,p.z]])){
+          a.departureAnchor={x:p.x,z:p.z,floor};
+        }
+        a.stuckRecoveries=0;
         a.dest = st;
         a.action = st.action;
         a.path = path;
@@ -2556,19 +2626,23 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           if (st.zone === "boss") return false;
           return true;
         });
-        if (a.dest?.id !== homeStation(p).id && rng() < (p.isBoss ? 0.3 : 0.72))
-          return [homeStation(p)];
         return allowed;
       }
       function nextWander(a: Actor) {
-        for (let tries = 0; tries < 7; tries++) {
+        a.patrol.wanderCalls++;
+        const opts=wanderOptions(a),home=homeStation(a.person);
+        if(!opts.length)a.patrol.noOptions++;
+        const preferHome=rng()<(a.person.isBoss ? .3 : .4);
+        for(let tries=0;tries<7&&opts.length;tries++){
           a.seq++;
-          const opts = wanderOptions(a);
-          if (!opts.length) break;
-          const st = opts[Math.floor(rng() * opts.length)];
-          if (st && travel(a, st)) return;
+          const homeIndex=tries===0&&preferHome?opts.findIndex(st=>st.id===home.id):-1;
+          const [st]=opts.splice(homeIndex>=0?homeIndex:Math.floor(rng()*opts.length),1);
+          if(st&&travel(a,st.id===home.id?home:st)){a.patrol.wanderStarted++;return;}
         }
-        a.hold = 2.5;
+        // Distinct candidates per retry: a blocked desk cannot consume
+        // seven attempts or starve every subsequent patrol.
+        a.patrol.wanderFailures++;
+        a.hold=2.5;
       }
 
       // Last-time scene state, per map plugin, in this browser:
@@ -2580,45 +2654,47 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       const savedScene = loadSavedSceneState(mapPlugin.id);
       const savedGod = (savedScene.viewVersion ?? 0) >= 3 ? savedScene.god : undefined;
       const camState = {
-        camYaw: savedScene.cam?.yaw ?? 0,
-        camEl: savedScene.cam?.el ?? 0.42,
+        camYaw: Number.isFinite(savedScene.cam?.yaw)?savedScene.cam!.yaw:0,
+        camEl: Number.isFinite(savedScene.cam?.el)?savedScene.cam!.el:.42,
         // Previous versions stored a fixed rig distance, not a user's zoom.
         // Only the explicit zoomDistance field restores the new preference.
         camDist: zoomLimit(savedScene.cam?.zoomDistance,CAMERA_ZOOM.third,THIRD_PERSON.distance),
         fpsZoom: zoomLimit(savedScene.cam?.fpsZoom,CAMERA_ZOOM.fps,1),
-        fpsPitch: savedScene.cam?.pitch ?? 0,
-        godX: savedGod?.x ?? mapPlugin.godView.target[0],
-        godY: savedGod?.y ?? (mapPlugin.godView.targetY ?? 0),
-        godZ: savedGod?.z ?? mapPlugin.godView.target[1],
-        godYaw: savedGod?.yaw ?? mapPlugin.godView.yaw,
-        godEl: savedGod?.el ?? mapPlugin.godView.elevation,
-        godDist: savedGod?.dist ?? 0,
+        fpsPitch: Number.isFinite(savedScene.cam?.pitch)?savedScene.cam!.pitch!:0,
+        godX: Number.isFinite(savedGod?.x)?clamp(savedGod!.x,bnd.x0,bnd.x1):mapPlugin.godView.target[0],
+        godY: Number.isFinite(savedGod?.y)?clamp(savedGod!.y,0,mapPlugin.floors*FH):(mapPlugin.godView.targetY??0),
+        godZ: Number.isFinite(savedGod?.z)?clamp(savedGod!.z,bnd.z0,bnd.z1):mapPlugin.godView.target[1],
+        godYaw: Number.isFinite(savedGod?.yaw)?savedGod!.yaw:mapPlugin.godView.yaw,
+        godEl: Number.isFinite(savedGod?.el)?savedGod!.el:mapPlugin.godView.elevation,
+        godDist: Number.isFinite(savedGod?.dist)?savedGod!.dist:0,
       };
       function savePositions() {
-        if(!propsRef.current.worldActive)return;
+        // A partial/failed world or a read-only visitor must not overwrite
+        // the last successfully opened owner's position with defaults.
+        if(!propsRef.current.worldActive||!worldReported||propsRef.current.canControlBoss===false)return;
         try {
           const existing = loadSavedSceneState(mapPlugin.id);
           const people: Record<string, SavedSpot> = { ...(existing.people ?? {}) };
+          const peopleById:Record<string,SavedSpot>={...(existing.peopleById??{})};
           for (const a of actors) {
             const person =
               peopleRef.current.find((q) => q.id === a.person.id) ?? a.person;
-            people[a.person.name] = {
-              x: Math.round(a.root.position.x * 100) / 100,
-              y: Math.round(a.root.position.y * 100) / 100,
-              z: Math.round(a.root.position.z * 100) / 100,
-              yaw: Math.round(a.heading * 100) / 100,
+            const spot:SavedSpot={
+              x:a.root.position.x,y:a.root.position.y,z:a.root.position.z,yaw:a.heading,
               dest: a.dest?.id ?? null,
               action: a.walking ? "stand" : a.action,
               status: person.status,
-              walking: a.walking,
+              walking:a.walking||(control.active&&control.actorId===a.person.id&&control.moving),
             };
+            people[a.person.name]=spot;peopleById[String(a.person.id)]=spot;
           }
           const state: SavedSceneState = {
             at: Date.now(),
-            people,
+            people,peopleById,
             viewMode: viewModeRef.current,
             viewVersion: 3,
-            controlledId: controlledIdRef.current,
+            controlledId: controlledActor().person.id,
+            controlledManual:control.active&&control.actorId===controlledActor().person.id,
             cam: {
               yaw: camState.camYaw,
               el: camState.camEl,
@@ -2712,26 +2788,30 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         }
       }
 
-      // Initial placement: last time's exact spot + action first,
-      // else forced station, else home/spawn. A restored person
-      // stays put (grace period) — reopening never resets the room;
-      // only a status change since the save shortens the grace.
+      // Initial placement: restore exact spot/pose, not a new idle
+      // timeout. Saved travel is replanned with the current roster and
+      // collision model; task assignments still take precedence.
       {
         const desired = desiredStations();
         const saved = savedScene.people ?? {};
+        const savedById=savedScene.peopleById??{};
+        const selected=controlledActor();
+        let selectedRestored=false;
         const placed: [number, number, number][] = [];
         const validAction = (v: string | undefined): StationAction =>
           v === "type" || v === "meet" || v === "rest" || v === "sip" ? v : "stand";
-        for (const a of actors) {
-          const person =
-            peopleRef.current.find((q) => q.id === a.person.id) ?? a.person;
-          const forced = desired.get(a.person.id);
-          const spot = saved[a.person.name];
+        // Restore the selected character first, so an NPC's stale location
+        // cannot displace the owner from a valid saved spot.
+        for (const a of [selected,...actors.filter(x=>x!==selected)]) {
+          const person=peopleRef.current.find(q=>q.id===a.person.id)??a.person;
+          const forced=desired.get(a.person.id);
+          const spot=savedById[String(a.person.id)]??saved[a.person.name];
           let restored = false;
           if (
             spot &&
             Number.isFinite(spot.x) &&
             Number.isFinite(spot.z) &&
+            Number.isFinite(spot.y??0) && (spot.y??0)>=0 && (spot.y??0)<=(mapPlugin.floors-1)*FH+.001 &&
             spot.x > bnd.x0 &&
             spot.x < bnd.x1 &&
             spot.z > bnd.z0 &&
@@ -2742,7 +2822,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
               free(clamp(Math.round((spot.y??0)/FH),0,mapPlugin.floors-1),spot.x,spot.z,BODY_R,[[spot.x,spot.z]])))
           ) {
             const seat = ALL_STATIONS.find((st) => st.id === spot.dest);
-            const floor = (spot.y ?? 0) > FH * 0.55 ? 1 : 0;
+            const floor=clamp(Math.round((spot.y??0)/FH),0,mapPlugin.floors-1);
             const clash = placed.some(
               ([px, py, pz]) =>
                 Math.abs(py - (spot.y ?? 0)) < 1 && Math.hypot(px - spot.x, pz - spot.z) < 0.42,
@@ -2751,7 +2831,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             // XZ/pose data from an older furniture layout.
             const savedSeated=!spot.walking&&validAction(spot.action)!=="stand";
             const seatClear=!!seat&&placed.every(([px,py,pz])=>Math.abs(py-seat.floor*FH)>=1||Math.hypot(px-seat.x,pz-seat.z)>=.5)&&free(seat.floor,seat.x,seat.z,BODY_R,[[seat.x,seat.z]]);
-            if (seatClear&&seat&&(savedSeated||!clash&&Math.hypot(seat.x - spot.x, seat.z - spot.z) < 0.6)) {
+            if (seatClear&&seat&&(savedSeated||!spot.walking&&!clash&&Math.hypot(seat.x - spot.x, seat.z - spot.z) < 0.6)) {
               enter(a, seat);
               a.action = validAction(spot.action ?? seat.action);
               a.heading = savedSeated?seat.yaw:Number.isFinite(spot.yaw)?spot.yaw:seat.yaw;
@@ -2776,11 +2856,17 @@ function OfficeSceneRuntime(props: RuntimeProps) {
                 if(!spot.walking){a.root.position.x=physicalStair.centerX;a.root.position.z=stairTreadCenter(physicalStair,spot.z);}
                 a.root.position.y=stairHeight(physicalStair,FH,a.root.position.z);
               }else a.root.position.y=floor*FH;
-              if (spot.walking && seat && Math.hypot(seat.x - spot.x, seat.z - spot.z) >= 0.6) {
-                // Resume the journey they were on.
-                a.dest = seat;
-                a.action = seat.action;
-                a.retryIn = 1.6;
+              if (spot.walking && seat && (!reduced||forced?.id===seat.id) &&
+                  (!forced||forced.id===seat.id)) {
+                // Resume the journey they were on, even on the final
+                // 0.6m approach. Stay standing until a valid route starts;
+                // never snap into a seat or use its pose mid-route.
+                const remaining=Math.hypot(seat.x-a.root.position.x,seat.z-a.root.position.z);
+                if(seatClear&&remaining<=.06&&Math.abs(a.root.position.y-stationY(seat))<.04)enter(a,seat);
+                else{
+                  a.dest=seat;a.action="stand";
+                  a.retryIn=forced?0:.15+actors.indexOf(a)*.08;
+                }
               }
               restored = true;
             }
@@ -2790,19 +2876,28 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             enter(a, st);
           }
           a.forcedKey = forced?.id ?? "idle";
-          const statusSame = !spot?.status || spot.status === person.status;
-          a.graceUntil = restored
-            ? performance.now() + (statusSame ? 110_000 : 9_000)
-            : 0;
-          a.graceStatus = person.status;
-          a.hold = restored
-            ? statusSame
-              ? 90 + rng() * 60
-              : 8
-            : a.person.isBoss && !forced
-              ? 18
-              : 4 + rng() * 7;
+          // A reload is not a reason to suspend any NPC: stagger the
+          // first voluntary idle decisions; forced status changes act
+          // immediately and restored journeys retry independently.
+          a.graceUntil=0;
+          a.graceStatus=person.status;
+          if(!forced)a.hold=1+((actors.indexOf(a)*.73+rng()*.65)%5);
+          else if(a.dest?.id!==forced.id)a.retryIn=0;
+          if(a===selected)selectedRestored=restored;
           placed.push([a.root.position.x, a.root.position.y, a.root.position.z]);
+        }
+        // Resume the previous owner-controlled position without silently
+        // handing that person back to patrol at the end of a restore grace
+        // period. A saved explicitly auto-patrolling person stays auto.
+        if(selectedRestored&&savedScene.controlledId===selected.person.id&&savedScene.controlledManual!==false&&
+            propsRef.current.canControlBoss!==false&&viewModeRef.current!=="god"){
+          control.active=true;control.actorId=selected.person.id;control.everControlled=true;control.persistent=true;
+          control.lastInputAt=performance.now();control.startAnchor=[selected.root.position.x,selected.root.position.z];
+          control.pose=selected.action!=="stand"&&!!selected.dest;
+          control.destination=control.pose?selected.dest:null;
+          selected.walking=false;selected.path=[];selected.graceUntil=0;selected.forcedKey="__controlled";
+          if(!control.pose){selected.dest=null;selected.action="stand";}
+          uiRef.current.setControlledAuto(false);
         }
       }
 
@@ -2813,10 +2908,15 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         a.anchorZ = pos.z;
         if (!a.dest) return;
         const floor = pos.y > FH * 0.55 ? 1 : 0;
-        const ignore: Pt[] = [
-          [pos.x, pos.z],
-          [a.dest.x, a.dest.z],
-        ];
+        const ignore=npcMotionIgnore(a);
+        a.patrol.stuckReplans++;
+        if(++a.stuckRecoveries>=4){
+          // Repeated replans without physical progress must not keep a
+          // permanent walking animation alive. Preserve any forced task.
+          a.patrol.stuckRetired++;a.patrol.lastFailure="stuckRetired";a.walking=false;a.path=[];a.action="stand";
+          if(!desiredStations().get(a.person.id))a.dest=null;
+          a.hold=1.2;a.retryIn=.9;a.stuckRecoveries=0;return;
+        }
         for (const r of [0.55, 0.8, 1.05]) {
           for (let k = 0; k < 10; k++) {
             const ang = (k / 10) * PI * 2 + a.person.id;
@@ -2833,7 +2933,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
               )
             )
               continue;
-            const rest = routeWithSeatAccess({ x, y: pos.y, z }, a.dest);
+            const rest=routeWithSeatAccess({x,y:pos.y,z},a.dest,null,npcDepartureIgnore(a));
             if (!rest.length) continue;
             a.path = [[x, pos.y, z], ...rest];
             a.walking = true;
@@ -2841,8 +2941,9 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           }
         }
         a.yieldUntil = performance.now() + 900;
-        const fresh = routeWithSeatAccess({ x: pos.x, y: pos.y, z: pos.z }, a.dest);
-        if (fresh.length) a.path = fresh;
+        const fresh=routeWithSeatAccess({x:pos.x,y:pos.y,z:pos.z},a.dest,null,npcDepartureIgnore(a));
+        if(fresh.length)a.path=fresh;
+        else{a.patrol.stuckNoRoute++;a.patrol.lastFailure="stuckNoRoute";}
       }
 
       let globalT = 0;
@@ -2853,6 +2954,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       // Skeleton evaluation, badge drawing and visual offsets run once per
       // rendered frame below, regardless of the number of simulation steps.
       function stepActorMotion(a: Actor, dt: number, desiredMap: ReadonlyMap<number, MapStation | null>, nowMs: number) {
+        const idleElapsed=a.idleClockMs>0?Math.min(.5,Math.max(0,(nowMs-a.idleClockMs)/1000)):dt;
+        a.idleClockMs=nowMs;
         const person = peopleRef.current.find((p) => p.id === a.person.id) ?? a.person;
         const isControlled = control.active && control.actorId === a.person.id;
         const inDialogue = dialogueMemberId === a.person.id;
@@ -2864,11 +2967,13 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           isControlled || inDialogue || inGrace
             ? null
             : (desiredMap.get(a.person.id) ?? null);
+        let mustVacate=false;
         if (!desired && a.dest && !isControlled && !inDialogue && !inGrace) {
           const wanted = actors.some(
             (other) => other !== a && desiredMap.get(other.person.id)?.id === a.dest?.id,
           );
           if (wanted) {
+            mustVacate=true;
             if (a.walking) {
               const now = nowMs;
               if (now >= a.vacateAt) {
@@ -2889,7 +2994,13 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           a.forcedKey = key;
           if (desired) {
             a.reactUntil = 0;
-            if (!travel(a, desired)) a.retryIn = 1.2;
+            if (!travel(a, desired)) {
+              a.retryIn=1.2;
+              // A newly assigned task outranks an old voluntary journey.
+              // If its route is blocked, wait/retry from this physical
+              // position rather than finishing the obsolete patrol.
+              if(a.walking&&a.dest?.id!==desired.id){a.walking=false;a.path=[];a.action="stand";}
+            }
           } else if (!isControlled && !inDialogue && !inGrace) {
             a.hold = Math.min(a.hold, 1.2);
           }
@@ -2903,7 +3014,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         }
         if (
           !a.walking &&
-          a.dest &&
+          a.dest && !a.dest.id.startsWith("restored-") &&
+          (!desired||a.dest.id===desired.id) &&
           nowMs >= a.reactUntil &&
           !isControlled &&
           !inDialogue
@@ -2918,7 +3030,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             if (a.retryIn <= 0) {
               a.retryIn = 0.9;
               a.arrivalRetries++;
-              if (!travel(a, a.dest) && !desired && a.arrivalRetries > 6) {
+              if (!travel(a, a.dest) && !desired && (!reduced||mustVacate) && a.arrivalRetries > 6) {
                 a.arrivalRetries = 0;
                 nextWander(a);
               }
@@ -3017,8 +3129,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
               const s = Math.min(1, dt * 6);
               const nx = pos.x + pushX * s;
               const nz = pos.z + pushZ * s;
-              const ignore: Pt[] = [[pos.x, pos.z]];
-              if (a.dest) ignore.push([a.dest.x, a.dest.z]);
+              const ignore=npcMotionIgnore(a);
               if (free(floor, nx, nz, BODY_R, ignore)) {
                 pos.x = nx;
                 pos.z = nz;
@@ -3046,9 +3157,9 @@ function OfficeSceneRuntime(props: RuntimeProps) {
               const nx = pos.x + (dx / dd) * take;
               const nz = pos.z + (dz / dd) * take;
               const expectedY=pos.y+dy*(take/dd);
-              const ignore:Pt[]=[[pos.x,pos.z]];
-              if(a.dest)ignore.push([a.dest.x,a.dest.z]);
+              const ignore=npcMotionIgnore(a);
               const tryStep=(x:number,z:number)=>{
+                if(Math.hypot(x-pos.x,z-pos.z)<1e-6)return false;
                 const y=groundFor(x,z,pos,ignore);
                 if(y===null||Math.abs(y-expectedY)>.29)return false;
                 pos.set(x,y,z);return true;
@@ -3071,13 +3182,13 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             if (Math.hypot(pos.x - a.anchorX, pos.z - a.anchorZ) > 0.3) {
               a.anchorX = pos.x;
               a.anchorZ = pos.z;
-              a.stuckT = 0;
+              a.stuckT = 0;a.stuckRecoveries=0;
             } else {
               a.stuckT += dt;
               if (a.stuckT > 2.4 && a.path.length) escapeStuck(a);
             }
           }
-          if (!a.path.length && a.dest) {
+          if (a.walking&&!a.path.length && a.dest) {
             const dest = a.dest;
             const away = Math.hypot(pos.x - dest.x, pos.z - dest.z);
             const occupant = actors.some(
@@ -3107,8 +3218,11 @@ function OfficeSceneRuntime(props: RuntimeProps) {
               a.retryIn = Math.min(a.retryIn, 0.5);
             }
           }
-        } else if (!desired && !reduced && !reacting && !isControlled && !inDialogue) {
-          a.hold -= dt;
+        } else if (!desired && (!reduced||mustVacate) && !reacting && !isControlled && !inDialogue) {
+          // Dwell is wall-clock activity, not distance/physics. One
+          // bounded timer per frame prevents low WebGL FPS from stretching
+          // a 4s pause into tens of seconds or catching up after background.
+          a.hold-=idleElapsed;
           if (a.hold <= 0 && !inGrace) nextWander(a);
         }
         // Constrain immediately within every motion tick, not only on
@@ -3169,9 +3283,19 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         // Use a visual-only pose; authoritative root, navigation, collisions
         // and persisted coordinates never see sub-tick positions.
         const current=motionPose(a),previous=previousMotion.get(a.person.id);
-        let visual=interpolateMotion(previous,current,alpha,walkingNow&&!sit&&!sip&&!control.seatTransition);
-        if(visual!==current&&previous&&(groundFor(visual.x,visual.z,previous,[[previous.x,previous.z],[current.x,current.z]])!==current.y||
+        const movingVisual=walkingNow&&!sit&&!sip&&!control.seatTransition;
+        const support=(x:number,z:number,from:MotionPose)=>groundFor(x,z,from,[[from.x,from.z],[current.x,current.z]]);
+        const stairVisual=bodyStair?interpolateStairMotion(bodyStair,FH,previous,current,alpha,movingVisual,support):null;
+        let visual=stairVisual??interpolateMotion(previous,current,alpha,movingVisual);
+        if(visual!==current&&previous&&((!stairVisual&&support(visual.x,visual.z,previous)!==current.y)||
           actors.some(other=>other!==a&&Math.abs(other.root.position.y-visual.y)<1.05&&Math.hypot(other.root.position.x-visual.x,other.root.position.z-visual.z)<.46)))visual=current;
+        if(stairVisual&&visual===stairVisual&&previous){
+          a.stairVisualLift=Math.max(0,visual.y-(support(visual.x,visual.z,previous)??visual.y));
+        }else if(!movingVisual&&(a.stairVisualLift??0)>0&&!sit&&!sip){
+          a.stairVisualLift=(a.stairVisualLift??0)*Math.exp(-18*dt);
+          if(a.stairVisualLift<.001)a.stairVisualLift=0;
+          visual={...visual,y:visual.y+a.stairVisualLift};
+        }else a.stairVisualLift=0;
         a.visualPose=visual;
         a.rig.position.y = (walkingNow ? 0.026 * Math.abs(u) : 0.006 * breath) + hop;
         a.hips.position.y = sit ? 0.58 : 0.505;
@@ -3382,8 +3506,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       }
 
       // ---------------------------------------------------------- camera + input
-      // Third person follows the visual actor heading; intentional zoom
-      // and obstacle clearance remain separate from continuous movement.
+      // Third person follows position, locks bearing while moving and eases
+      // behind the actor at rest; intentional zoom remains separate.
       let camYaw = savedScene.cam ? camState.camYaw : controlledActor().heading;
       let camEl =
         viewModeRef.current === "fps"
@@ -3397,6 +3521,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       let camYawT = camYaw;
       let camElT = camEl;
       let thirdMoveYaw:number|null=null;
+      let rearHold=0;
       const rearFade=new RearAvatarFade();
       // God view: dollhouse orbit around a floor target.
       const godTarget = new THREE.Vector3(camState.godX, camState.godY, camState.godZ);
@@ -3440,17 +3565,26 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const me=controlledActor(),p=me.visualPose??motionPose(me);
         const stair=mapPlugin.stair,stairRig=mapPlugin.cameraOcclusion?.stairCamera;
         const inStair=!!stair&&!!stairRig&&stairLane(stair,p.x)&&stairInterior(stair,p.z)&&Math.abs(p.y-stairHeight(stair,FH,p.z))<.25;
-        // The rendered model and the camera use the very same interpolated
-        // direction. Never orbit toward a second yaw or a moving head bone.
-        camYaw=camYawT=p.heading;
+        // Preserve the user's current world bearing throughout travel.
+        // The avatar may turn through a route or stair, but the camera
+        // only returns gently behind the body after input/path completion.
+        const owned=control.active&&control.actorId===me.person.id;
+        const input=owned&&(Math.hypot(stickRef.current.right,stickRef.current.forward)>.001||
+          ["KeyW","KeyA","KeyS","KeyD","ArrowUp","ArrowLeft","ArrowDown","ArrowRight"].some(key=>held.has(key)));
+        const moving=me.walking||(owned&&(control.moving||control.path.length>0||control.locomotion.grace>0||input));
+        rearHold=rearTravelHold(rearHold,moving,dt);
+        const locked=moving||rearHold>0;
+        camYaw=rearFollowYaw(camYaw,p.heading,locked,dt);camYawT=camYaw;
+        canvas.dataset.thirdPersonHeadingLocked=String(locked);
         canvas.dataset.stairCameraConstrained=String(inStair);
         camEl=THIRD_PERSON.pitch;
         camZoomDist=smoothZoom(camZoomDist,camDistT,dt);
         const dir=new THREE.Vector3(...thirdPersonBasis(camYaw).back);
-        const floor=clamp(Math.round(p.y/FH),0,mapPlugin.floors-1);
+        const floor=clamp(Math.round(me.root.position.y/FH),0,mapPlugin.floors-1);
+        const cameraY=stair&&stairLane(stair,p.x)&&stairEnvelope(stair,p.x,p.z,.20)&&Math.abs(me.root.position.y-stairHeight(stair,FH,me.root.position.z))<.25?stairCameraHeight(stair,FH,p.z):p.y;
         // Stable body pivot. Follow the deliberate seated forward offset,
         // but not breathing, hop, head/chest animation or skin offsets.
-        const anchor=new THREE.Vector3(p.x+Math.sin(camYaw)*me.seatFwd,p.y+THIRD_PERSON.lookHeight,p.z+Math.cos(camYaw)*me.seatFwd);
+        const anchor=new THREE.Vector3(p.x+Math.sin(p.heading)*me.seatFwd,cameraY+THIRD_PERSON.lookHeight,p.z+Math.cos(p.heading)*me.seatFwd);
         let want=geometryClearance(anchor,dir,camZoomDist);
         const isOnStair=!!stair&&stairLane(stair,p.x)&&stairEnvelope(stair,p.x,p.z);
         for(let d=.14;d<=want+.001;d+=.14){
@@ -3493,7 +3627,9 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         camYaw = swingTo(camYaw, camYawT, kYaw);
         fpsPitch += (camElT - fpsPitch) * (1 - Math.exp(-18 * dt));
         if (!dialogueMemberId&&!control.moving) me.heading = swingTo(me.heading, camYawT, kYaw);
-        const eye=new THREE.Vector3(p.x,p.y+1.3,p.z);
+        const stair=mapPlugin.stair;
+        const cameraY=stair&&stairLane(stair,p.x)&&stairEnvelope(stair,p.x,p.z,.20)&&Math.abs(me.root.position.y-stairHeight(stair,FH,me.root.position.z))<.25?stairCameraHeight(stair,FH,p.z):p.y;
+        const eye=new THREE.Vector3(p.x,cameraY+1.3,p.z);
         const ahead=new THREE.Vector3(Math.sin(camYaw),0,Math.cos(camYaw));
         eye.addScaledVector(ahead,geometryClearance(eye,ahead,.10));
         const look = new THREE.Vector3(
@@ -3559,7 +3695,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         canvas.dataset.thirdPersonAvatarOpacity=opacity.toFixed(4);
       }
       function setMode(mode: ViewMode) {
-        held.clear();stickRef.current={right:0,forward:0};thirdMoveYaw=null;
+        held.clear();stickRef.current={right:0,forward:0};thirdMoveYaw=null;rearHold=0;
         previousMotion.clear();
         blend = {
           t0: performance.now(),
@@ -3586,7 +3722,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       function switchPerson(personId: number) {
         const a = actors.find((q) => q.person.id === personId);
         if (!a) return;
-        held.clear();stickRef.current={right:0,forward:0};thirdMoveYaw=null;
+        held.clear();stickRef.current={right:0,forward:0};thirdMoveYaw=null;rearHold=0;
         previousMotion.clear();
         if (control.active && control.actorId !== personId) releaseControl();
         blend = {
@@ -3676,6 +3812,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           godDistT=scaleZoom(godDistT,factor,CAMERA_ZOOM.god,true);
           camState.godDist=godDistT;
         }
+        savePositions();
       }
 
       const ray = new THREE.Raycaster();
@@ -3791,11 +3928,17 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       }
       function commitWalk(a:Actor,target:WalkStation,path:PathPt[],leaving:MapStation|null,label:string,mode:"direct"|"clamped"){
         const pos=a.root.position;
-        takeControl(a);clearManualDestination();a.dest=null;a.action="stand";a.walking=false;
+        const redirect=control.active&&control.actorId===a.person.id&&control.path.length>0&&
+          control.destination?.id==="ground"&&target.id==="ground"&&!control.seatTransition;
+        const cue=control.locomotion;
+        takeControl(a);clearManualDestination();
+        if(redirect)control.locomotion=cue;
+        a.dest=null;a.action="stand";a.walking=false;
         control.startAnchor=[pos.x,pos.z];control.destination=target;control.path=path;
         control.seatTransition=!!target.seatApproach||!!leaving?.seatApproach;
         control.targetLabel=label;control.persistent=true;control.lastInputAt=performance.now();
         goalMarker.position.set(target.x,stationY(target)+.035,target.z);goalMarker.visible=true;
+        goalArrow.visible=target.id==="ground";
         canvas.dataset.navigationState="walking";
         canvas.dataset.navigationTarget=JSON.stringify({x:target.x,y:stationY(target),z:target.z,id:target.id});
         canvas.dataset.navigationRejected="";
@@ -4402,7 +4545,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       sceneApiRef.current = {
         setMode,
         switchPerson,
-        setFloorFocus: () => {applyVisibility();if(viewModeRef.current==="god")overview(true);},
+        setFloorFocus: () => {applyVisibility();if(viewModeRef.current==="god")overview(true);savePositions();},
         overview: () => overview(),
         resumePatrol:()=>releaseControl(),
         openDialogue: (memberId) => {
@@ -4553,9 +4696,10 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         // A sleeping tab may not receive animation frames. Discard the
         // elapsed wall interval on both hide and resume, not just while
         // hidden frames happen to run.
-        last=performance.now();runtimeClock.reset();previousMotion.clear();stickRef.current={right:0,forward:0};held.clear();thirdMoveYaw=null;
+        last=performance.now();runtimeClock.reset();previousMotion.clear();for(const a of actors)a.idleClockMs=0;stickRef.current={right:0,forward:0};held.clear();thirdMoveYaw=null;
         if (document.visibilityState === "hidden") savePositions();
       };
+      reducedMotion.addEventListener("change",onReducedMotionChanged);
       document.addEventListener("visibilitychange", onHideSave);
       window.addEventListener("pagehide", savePositions);
       window.addEventListener("beforeunload", savePositions);
@@ -4589,7 +4733,17 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         for(const a of actors)updateActorPose(a,dt,ms,alpha);
         if(perf.enabled){poseFrames++;maxPoseUpdatesPerFrame=Math.max(maxPoseUpdatesPerFrame,poseUpdates-oldPose);maxMixerUpdatesPerFrame=Math.max(maxMixerUpdatesPerFrame,mixerUpdates-oldMixers);}
         refreshActionAnchors(dt);
-        if(goalMarker.visible&&!reduced){const pulse=1+.06*Math.sin(globalT*3);goalMarker.scale.set(pulse,pulse,1);}
+        if(goalMarker.visible){
+          const pulse=reduced?1:1+.075*Math.sin(globalT*4);
+          goalRing.scale.set(pulse,pulse,1);
+          // Bound the billboard's apparent size on a close portrait screen
+          // without making distant map-wide clicks unreadably small.
+          const depth=Math.max(.25,cam.position.distanceTo(goalMarker.position));
+          const size=Math.min(.72,Math.max(.16,2*Math.tan(cam.fov*PI/360)*depth*64/Math.max(1,canvas.clientHeight)));
+          goalArrow.scale.set(size,size,1);
+          goalArrow.position.y=.08+size*.5+(reduced?0:.045*Math.sin(globalT*4));
+        }
+        canvas.dataset.navigationMarkerVisible=String(goalMarker.visible&&goalArrow.visible);
         stepEncounter();
         if (ms - lastPosSave > 1000) {
           lastPosSave = ms;
@@ -4637,6 +4791,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         if(worldAssetsReady&&!worldReported&&renderer.info.render.calls>0&&
            canvas.width>0&&canvas.height>0&&!renderer.getContext().isContextLost()) {
           worldReported=true;canvas.dataset.worldReady="true";
+          if(propsRef.current.worldActive){saveMapId(mapPlugin.id);savePositions();}
           perf.mark("first-ready-frame");
           propsRef.current.onWorldReady();
         }
@@ -4656,6 +4811,14 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         }
         if(ms-telemetryAt>1000) {
           telemetryAt=ms;
+          const desired=desiredStations();
+          canvas.dataset.npcMotion=JSON.stringify({reduced,actors:actors.map(a=>({
+            id:a.person.id,status:peopleRef.current.find(p=>p.id===a.person.id)?.status??a.person.status,
+            controlled:control.active&&control.actorId===a.person.id,desired:desired.get(a.person.id)?.id??null,
+            graceMs:Math.max(0,a.graceUntil-ms),holdSeconds:Math.max(0,a.hold),walking:a.walking,
+            action:a.action,dest:a.dest?.id??null,pathLength:a.path.length,
+            position:a.root.position.toArray(),...a.patrol
+          }))});
           canvas.dataset.renderCalls=String(renderer.info.render.calls);
           canvas.dataset.renderTriangles=String(renderer.info.render.triangles);
           canvas.dataset.frameMs=qualityEma.toFixed(1);canvas.dataset.actualFrameMs=frameMs.toFixed(1);
@@ -4709,6 +4872,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         clearHD();
         assetSession.close();
         savePositions();
+        reducedMotion.removeEventListener("change",onReducedMotionChanged);
         document.removeEventListener("visibilitychange", onHideSave);
         window.removeEventListener("pagehide", savePositions);
         window.removeEventListener("beforeunload", savePositions);
@@ -4839,15 +5003,18 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             </div>}
           </div>}
         </div>
-        {settingsOpen&&hudPanel==="info"&&<section id={hudId+"-info"} role="region" aria-label="地图信息" className="pointer-events-auto max-h-[min(35dvh,320px)] w-72 max-w-full overflow-y-auto rounded-2xl bg-[#fffaf0]/97 p-3 shadow-2xl ring-1 ring-black/10">
+        {settingsOpen&&hudPanel==="info"&&<section id={hudId+"-info"} role="region" aria-label="地图信息" className="pointer-events-auto max-h-[min(35dvh,320px)] w-72 max-w-full office-scroll-shell rounded-2xl bg-[#fffaf0]/97 shadow-2xl ring-1 ring-black/10">
+          <div className="office-scroll-body" tabIndex={0}>
           <div className="flex items-start justify-between gap-2"><div><h3 className="text-sm font-black text-[color:var(--scene-hud-ink)]">{map.name}</h3><p className="text-xs text-[#7a6f5c]">{map.subtitle}</p></div>
             <SceneHudButton icon="close" label="收起地图信息" onClick={()=>closeHud(true)}/></div>
           {getMapFallbackReason()&&<p className="mt-2 text-xs font-medium text-[#a8432a]">地图不兼容，已返回默认地图</p>}
           {zoneName&&<p className="mt-2 text-xs text-[color:var(--scene-hud-ink)]">当前区域：{zoneName}</p>}
           <p className="mt-2 text-xs leading-relaxed text-[#5c5546]">{map.description}</p>
           <div className="mt-1.5 flex flex-wrap gap-x-2 gap-y-0.5">{map.credits.map(credit=>credit.url?<a key={credit.label} href={credit.url} target="_blank" rel="noopener noreferrer" className="text-[11px] text-[color:var(--scene-hud-link)] underline">{credit.label}</a>:<span key={credit.label} className="text-[11px] text-[#7a6f5c]">{credit.label}</span>)}</div>
+          </div>
         </section>}
-        {settingsOpen&&hudPanel==="help"&&<section id={hudId+"-help"} role="region" aria-label="操作与状态" className="pointer-events-auto max-h-[min(35dvh,320px)] w-72 max-w-full overflow-y-auto rounded-2xl bg-[#fffaf0]/97 p-3 shadow-2xl ring-1 ring-black/10">
+        {settingsOpen&&hudPanel==="help"&&<section id={hudId+"-help"} role="region" aria-label="操作与状态" className="pointer-events-auto max-h-[min(35dvh,320px)] w-72 max-w-full office-scroll-shell rounded-2xl bg-[#fffaf0]/97 shadow-2xl ring-1 ring-black/10">
+          <div className="office-scroll-body" tabIndex={0}>
           <div className="flex items-center justify-between gap-2"><h3 className="text-sm font-black text-[color:var(--scene-hud-ink)]">操作与状态</h3><SceneHudButton icon="close" label="收起操作与状态" onClick={()=>closeHud(true)}/></div>
           <p role="status" className="mt-2 rounded-lg bg-[var(--scene-hud-notice)] p-2 text-xs font-bold text-[color:var(--scene-hud-ink)]">{!canControlBoss?"观察模式":controlledAuto?`${controlledPerson?.name??"安静"}自由活动巡逻中`:`你正在控制${controlledPerson?.name??"安静"} · 点击地面或摇杆移动`}</p>
           {canControlBoss&&!controlledAuto&&<SceneHudButton icon="auto" label="恢复自由巡逻" onClick={()=>sceneApiRef.current?.resumePatrol()}/>}
@@ -4857,16 +5024,21 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             <li><b>互动：</b>附近可用座位/工位会有微光，点击后走过去坐下或操作；地面点击可起身。点击人物与物件的既有功能保留。</li>
             <li><b>画质：</b>齿轮里的钻石图标切换自动、精细、高清；若设备卡顿自动保护可恢复。</li>
           </ul>
+          </div>
         </section>}
-        {settingsOpen&&qualityMenuOpen&&<section id={hudId+"-quality"} role="region" aria-label="画质设置" className="pointer-events-auto max-h-[min(34dvh,260px)] overflow-y-auto w-64 max-w-full rounded-2xl bg-[#fffaf0]/97 p-3 shadow-2xl ring-1 ring-black/10">
+        {settingsOpen&&qualityMenuOpen&&<section id={hudId+"-quality"} role="region" aria-label="画质设置" className="pointer-events-auto max-h-[min(34dvh,260px)] office-scroll-shell w-64 max-w-full rounded-2xl bg-[#fffaf0]/97 shadow-2xl ring-1 ring-black/10">
+          <div className="office-scroll-body" tabIndex={0}>
           <p className="text-xs font-black text-[color:var(--scene-hud-ink)]">渲染画质 · {QUALITY_LABEL[props.qualityMode]}</p><p className="text-[11px] text-[#7a6f5c]">{qualityInfo||"等待首帧"}</p>
           <div className="mt-2 flex gap-2 justify-center">{(["auto","balanced","hd"] as const).map(mode=><SceneHudButton key={mode} icon={mode} label={"画质 "+QUALITY_LABEL[mode]} active={props.qualityMode===mode} aria-pressed={props.qualityMode===mode} onClick={()=>{props.onQualityMode(mode);closeHud(true);}}/>)}</div>
           <p className="mt-2 text-[11px] leading-relaxed text-[#7a6f5c]">从左到右：自动 / 精细 / 高清。受设备与像素预算限制；严重卡顿会保护性切回自动。</p>
+          </div>
         </section>}
-        {settingsOpen&&mapMenuOpen&&<section id={hudId+"-maps"} role="region" aria-label="地图插件" className="pointer-events-auto max-h-[min(34dvh,300px)] overflow-y-auto w-64 max-w-full rounded-2xl bg-[#fffaf0]/97 p-3 shadow-2xl ring-1 ring-black/10">
+        {settingsOpen&&mapMenuOpen&&<section id={hudId+"-maps"} role="region" aria-label="地图插件" className="pointer-events-auto max-h-[min(34dvh,300px)] office-scroll-shell w-64 max-w-full rounded-2xl bg-[#fffaf0]/97 shadow-2xl ring-1 ring-black/10">
+          <div className="office-scroll-body" tabIndex={0}>
           <p className="text-xs font-black text-[color:var(--scene-hud-ink)]">{map.name} · 当前地图</p>
           <div className="mt-2 flex flex-wrap gap-2 justify-center">{MAP_PLUGINS.map(plugin=><SceneHudButton key={plugin.id} icon={plugin.id==="y2-office"?"office":plugin.id==="qingyu-island"?"island":plugin.id==="lumen-station"?"rocket":"map"} label={`切换到地图${plugin.name}`} active={plugin.id===mapId} aria-pressed={plugin.id===mapId} onClick={()=>{closeSettings();switchMap(plugin.id);}}/>)}</div>
           <p className="mt-2 text-[11px] leading-relaxed text-[#7a6f5c]">{MAP_PLUGINS.map(plugin=>plugin.name).join(" / ")}</p>
+          </div>
         </section>}
         {getMapFallbackReason()&&!mapSwitchNotice&&<div role="alert" className="pointer-events-auto self-end max-w-64 rounded-xl bg-[#fffaf0]/95 px-3 py-2 text-[11px] text-[#a8432a] shadow-lg">地图不兼容，已返回默认地图</div>}
         {props.qualityNotice&&<div role="status" className="pointer-events-auto self-end max-w-64 rounded-xl bg-[#fffaf0]/95 px-3 py-2 text-[11px] text-[color:var(--scene-hud-ink)] shadow-lg">{props.qualityNotice}</div>}
@@ -4940,7 +5112,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
                 结束
               </button>
             </div>
-            <div className="max-h-44 space-y-1.5 overflow-y-auto px-4 pb-2">
+            <div className="mx-2 max-h-44 space-y-1.5 overflow-y-auto overscroll-contain px-2 pb-2" tabIndex={0}>
               {dialogue.messages.length === 0 && (
                 <p className="py-1 text-sm text-[#7a6f5c]">
                   你走到{dialogueMember.name}面前了，说点什么吧。
@@ -5033,7 +5205,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
               }}
             >
               {loadStatus.stage==="degraded"?`部分角色资源失败（${loadStatus.loaded}/${loadStatus.total}），点这里重试`:"场景加载失败，点这里重试"}
-              {loadStatus.detail&&<span className="block max-h-[34dvh] max-w-[min(18rem,calc(100vw-4rem))] overflow-y-auto overscroll-contain whitespace-pre-wrap break-all text-left text-[10px] font-normal leading-snug" title={loadStatus.detail}>{loadStatus.detail}</span>}
+              {loadStatus.detail&&<span className="office-scroll-contrast block max-h-[34dvh] max-w-[min(18rem,calc(100vw-4rem))] overflow-y-auto overscroll-contain whitespace-pre-wrap break-all text-left text-[10px] font-normal leading-snug" title={loadStatus.detail}>{loadStatus.detail}</span>}
             </button>
           ) : (
             <div

@@ -12,6 +12,23 @@ export const THIRD_PERSON={pitch:.34,distance:4.15,shoulder:0,lookHeight:.93,fov
 export function thirdPersonMovementYaw(previous:number|null,active:boolean,visibleYaw:number) {
   return active ? previous??visibleYaw : null;
 }
+/** Movement locks the current visible camera bearing, not the avatar's
+ * changing path heading. When movement ends, ease along the shortest
+ * angle toward the back; a new movement interrupts this recovery. */
+/** A short grace window treats successive accepted destination clicks
+ * as one travel interaction, not repeated stop/turn/start sequences. */
+export function rearTravelHold(previous:number,moving:boolean,dt:number){
+  return moving?.20:Math.max(0,previous-(Number.isFinite(dt)?Math.max(0,dt):0));
+}
+export function rearFollowYaw(current:number,heading:number,moving:boolean,dt:number){
+  if(!Number.isFinite(current))return Number.isFinite(heading)?heading:0;
+  if(moving||!Number.isFinite(heading))return current;
+  const delta=Math.atan2(Math.sin(heading-current),Math.cos(heading-current));
+  if(Math.abs(delta)<.008)return current+delta;
+  const elapsed=Number.isFinite(dt)?Math.max(0,Math.min(.2,dt)):0;
+  const step=Math.min(Math.abs(delta)*(-Math.expm1(-3.8*elapsed)),1.65*elapsed);
+  return current+Math.sign(delta)*step;
+}
 export const CAMERA_ZOOM={third:{min:1.55,max:8},fps:{min:.82,max:1.75},god:{min:6,max:110}} as const;
 type ZoomLimits={min:number;max:number};
 /** Stored values may be missing or corrupt. Never send NaN or an

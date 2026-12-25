@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {nextWalkSurface,stairBlockedOnFloor,stairHeight,stairInterior,stairLane,stairBodyHeading,stairTreadCenter} from "../client/src/engine/navigationSurface";
+import {nextWalkSurface,stairBlockedOnFloor,stairHeight,stairCameraHeight,stairWalkingHeight,stairInterior,stairLane,stairBodyHeading,stairTreadCenter} from "../client/src/engine/navigationSurface";
 import type {MapStair} from "../client/src/maps/types";
 const s:MapStair={x0:5.74,x1:7.64,centerX:6.69,zBottom:4.55,zTop:-3.06,treads:20,railClearance:.60};
 const FH=3.8,free=(floor:number,x:number,z:number)=>x>-7.3&&x<7.3&&z>-6&&z<6&&!stairBlockedOnFloor(s,floor,x,z);
@@ -45,4 +45,21 @@ test("stopped stair actor faces the tread centre instead of straddling adjacent 
   assert.equal(stairHeight(s,FH,z-.125),stairHeight(s,FH,z+.125));
   assert.equal(stairBodyHeading(Math.PI/2),0);assert.equal(stairBodyHeading(Math.PI*.75),Math.PI);
   for(let i=0;i<20;i++){const a=s.zBottom-(i+.12)*(s.zBottom-s.zTop)/20,c=stairTreadCenter(s,a);assert.equal(stairHeight(s,FH,a),stairHeight(s,FH,c));}
+});
+
+
+test("stair presentation rises continuously without ever rendering below the physical support",()=>{
+ const width=(s.zBottom-s.zTop)/s.treads!;
+ const rise=FH/s.treads!;
+ let prev=0,prevCamera=0;
+ for(let j=0;j<=20400;j++){
+  const z=s.zBottom+.20-j/2000;
+  const visual=stairWalkingHeight(s,FH,z),physical=stairHeight(s,FH,z),camera=stairCameraHeight(s,FH,z);
+  assert.ok(visual>=physical-1e-8&&visual<=physical+rise+1e-8);
+  assert.ok(visual>=prev-1e-8&&visual-prev<.005);
+  assert.ok(camera>=prevCamera-1e-8&&camera-prevCamera<.001);
+  prev=visual;prevCamera=camera;
+ }
+ assert.equal(stairCameraHeight(s,FH,s.zTop),FH);
+ assert.equal(stairWalkingHeight(s,FH,s.zBottom-.5*width),rise);
 });

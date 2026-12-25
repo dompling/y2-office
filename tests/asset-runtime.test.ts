@@ -429,3 +429,22 @@ test("build registered opaque or nonstandard imports work without extending orig
   assert.ok(!JSON.stringify(ready).includes("private-secret")&&!JSON.stringify(ready).includes("private-value"));
  }finally{session.close();clearAssetCache();for(const [key,descriptor] of old){if(descriptor)Object.defineProperty(globalThis,key,descriptor);else Reflect.deleteProperty(globalThis,key);}}
 });
+
+test("generated compiled delivery pin rejects wrong HTTP bytes before parse, then verifies exact module bytes",async()=>{
+ const old=Object.getOwnPropertyDescriptor(globalThis,"document");
+ const raw="./assets/generated-pin-http.glb.gz";
+ const expected=createHash("sha256").update(bytes).digest("hex"),wrong=dataGLB({asset:{version:"2.0"},extras:{wrong:true}});
+ const payload={base64:gzipSync(bytes).toString("base64"),sha256:expected};
+ let modules=0,parses=0,requests=0;
+ registerCompiledDelivery(raw,async()=>{modules++;return payload;},"generated-pin-http.glb.gz",expected);
+ Object.defineProperty(globalThis,"document",{configurable:true,value:{baseURI:"https://preview.local/",querySelectorAll:()=>[],querySelector:()=>null}});
+ const session=new AssetSession(1);
+ try{
+  mock(async()=>{requests++;return response(wrong);});
+  const r=glbResource("generated-pin-http",raw,10000,10000);
+  const result=await session.acquire(r,async data=>{parses++;assert.deepEqual(Buffer.from(data),bytes);return data.byteLength;},{attempts:1});
+  result.release();assert.equal(requests,1);assert.equal(parses,1);assert.equal(modules,1);
+  await assert.rejects(session.acquire({...r,sha256:"0".repeat(64)},parse,{attempts:1}),/integrity pin mismatch/);
+  assert.equal(requests,1);
+ }finally{session.close();clearAssetCache();if(old)Object.defineProperty(globalThis,"document",old);else Reflect.deleteProperty(globalThis,"document");}
+});

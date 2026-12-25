@@ -1,4 +1,5 @@
 import { compiledAsset, type AssetResource } from "./types";
+import {persistentAssetKey,readPersistentAsset,writePersistentAsset,removePersistentAsset} from "./persistentAssetCache";
 
 export type AssetPhase = "queued" | "fetching" | "decoding" | "ready" | "failed" | "cancelled";
 export interface AssetAddressAttempt {
@@ -32,17 +33,18 @@ type CompiledDeliveryLoader=()=>Promise<{base64:string;sha256:string}>;
 // Registration is performed by the build-generated application bootstrap;
 // untrusted declarative resources have neither this exact import nor the
 // compiled provenance Symbol. No fetch URL is taken from a JSON manifest.
-type CompiledDelivery={load:CompiledDeliveryLoader;source:string};
+type CompiledDelivery={load:CompiledDeliveryLoader;source:string;sha256?:string};
 const compiledDeliveries=new Map<string,CompiledDelivery>();
-export function registerCompiledDelivery(url:string,loader:CompiledDeliveryLoader,sourceName?:string){
+export function registerCompiledDelivery(url:string,loader:CompiledDeliveryLoader,sourceName?:string,sha256?:string){
   // The original source name is generated from the real static import.
   // A private SDK may emit a signed URL or another transport string. Do
   // not make the entire app fail to initialize just because its import
   // cannot be normalized into the conventional ./assets/ shape.
   const source=sourceName??COMPILED_ASSET.exec(compiledDeliveryPath(url)??"")?.[1];
   if(typeof url!=="string"||!url||!source||!/^[-A-Za-z0-9._]+\.(?:glb\.gz|jpg)$/i.test(source)||
-      typeof loader!=="function"||compiledDeliveries.has(url))throw new Error("Invalid or duplicate compiled delivery registration");
-  compiledDeliveries.set(url,{load:loader,source});
+      typeof loader!=="function"||compiledDeliveries.has(url)||
+      sha256!==undefined&&!/^[0-9a-f]{64}$/.test(sha256))throw new Error("Invalid or duplicate compiled delivery registration");
+  compiledDeliveries.set(url,{load:loader,source,sha256});
 }
 type AddressCandidate={url:string;sources:string[]};
 type ResolvedResource=AssetResource & {readonly candidates:readonly AddressCandidate[];readonly compiled:boolean;readonly delivery?:CompiledDelivery};
@@ -463,7 +465,9 @@ export class AssetSession {
       const delivery=resource[compiledAsset]===true?compiledDeliveries.get(resource.url):undefined;
       const compiled=resource[compiledAsset]===true&&(COMPILED_ASSET.test(resource.url)||!!delivery);
       const candidates=compiled?candidateUrls(resource,delivery):[{url:sameOriginUrl(resource.url).href,sources:["validated same origin"]}];
-      return {...resource,candidates,compiled,delivery};
+      if(delivery?.sha256!==undefined&&resource.sha256!==undefined&&delivery.sha256!==resource.sha256)
+        throw new Error("Compiled asset integrity pin mismatch");
+      return {...resource,sha256:resource.sha256??delivery?.sha256,candidates,compiled,delivery};
     }
     catch(err){
       const message=err instanceof Error?err.message:String(err);
@@ -493,6 +497,14 @@ export class AssetSession {
     options:{attempts?:number;dispose?:(value:T)=>void}):Promise<T>{
     const key=cacheKey(r),maxAttempts=Math.max(1,Math.min(3,options.attempts??2));
     const history:AssetAddressAttempt[]=[],attemptedUrls=new Set<string>();
+    // Only immutable, externally pinned resources are eligible. For v2 data
+    // packs require an unsigned same-origin URL and a public HTTP response;
+    // the latter is checked on write. Signed v1 compiled imports are keyed
+    // by digest, never by storing their address. Reject opaque/no-base views.
+    const persistable=r.sha256!==undefined&&r.candidates.length>0&&
+      (r.compiled?!!r.delivery?.sha256:r.candidates.every(c=>!new URL(c.url).search));
+    let diskKey:string|undefined;
+
     let last:unknown=new Error("Asset fetch failed");
     const ensureOpen=()=>{if(this.closed||this.abort.signal.aborted)throw abortError();};
     // Each address has its own deadline: a stalled address must not
@@ -571,13 +583,16 @@ export class AssetSession {
           const valid=r.kind==="glb"?mime==="model/gltf-binary"||mime==="application/gzip"||mime==="application/x-gzip":mime==="image/jpeg"||mime==="image/jpg";
           if(mime&&!generic&&!valid)throw new Error((r.kind==="glb"?"Expected complete GLB":"Expected JPEG texture")+"; unexpected resource MIME "+mime);
         }
+        const policy=response.headers.get("cache-control")??"";
+        const privateResponse=/(?:^|,)\s*(?:private|no-store|no-cache)\b/i.test(policy);
+        const cacheable=!privateResponse&&(r.compiled||/(?:^|,)\s*public\b/i.test(policy));
         total=Number(response.headers.get("content-length"))||0;
         const limit=Math.max(r.maxTransferBytes,r.maxDecodedBytes);
         if(total>limit)throw new Error("Declared transfer exceeds asset budget");
         if(!response.body)throw new Error("Asset response has no readable body");
         const raw=await collect(response.body,limit,controller.signal,n=>{loaded=n;bump();publish("fetching",round);});
         publish("decoding",round);
-        return await verify(raw,controller.signal,bump);
+        return {bytes:await verify(raw,controller.signal,bump),cacheable};
       }catch(error){
         if(stalled&&!this.closed)throw new Error("Asset download stalled");
         throw error;
@@ -588,6 +603,7 @@ export class AssetSession {
       return run(60_000,async(controller)=>{
         loaded=total=0;publish("fetching",round);
         const payload=await delivery.load();
+
         if(controller.signal.aborted)throw abortError();
         const max=Math.max(r.maxTransferBytes,r.maxDecodedBytes);
         if(!payload||typeof payload.base64!=="string"||typeof payload.sha256!=="string"||
@@ -597,7 +613,7 @@ export class AssetSession {
         const binary=atob(payload.base64);if(binary.length>max)throw new Error("Compiled module exceeds asset budget");
         const raw=new Uint8Array(binary.length);for(let i=0;i<raw.length;i++)raw[i]=binary.charCodeAt(i);
         loaded=total=raw.byteLength;publish("decoding",round);
-        return verify(raw,controller.signal,()=>{},payload.sha256);
+        return {bytes:await verify(raw,controller.signal,()=>{},payload.sha256),cacheable:!!delivery.sha256};
       });
     };
     function moduleLabel(){
@@ -621,6 +637,31 @@ export class AssetSession {
           ensureOpen();last=error;forget(key);continue;
         }
       }
+      if(round===1&&persistable){
+        diskKey=await persistentAssetKey("y2-verified-v1:"+key);
+        ensureOpen();
+        const disk=diskKey?await readPersistentAsset(diskKey,r.maxDecodedBytes):undefined;
+        ensureOpen();
+        if(disk&&diskKey){
+          try{
+            // No stored digest is trusted. Re-run format & authoritative
+            // manifest/build hash checks before invoking the real parser.
+            assertBytes(r,new Uint8Array(disk));
+            loaded=total=disk.byteLength;
+            const value=await decode(disk,round,true);
+            if(this.closed){options.dispose?.(value);throw abortError();}
+            retain(key,disk);
+            publish("ready",round,{cacheHit:true,addressAttempts:[...history]});
+            return value;
+          }catch(error){
+            ensureOpen();last=error;
+            await removePersistentAsset(diskKey);
+            ensureOpen();
+            // A corrupt on-disk cache is not a network attempt. Still try the
+            // ordinary validated transports, even with attempts:1.
+          }
+        }
+      }
       const attempts=[...r.candidates.map(candidate=>({transport:"http" as const,address:diagnosticAddress(candidate.url),
         sources:candidate.sources,load:()=>{attemptedUrls.add(candidate.url);return http(candidate,round);}})),
         ...(r.delivery?[{transport:"bundle-module" as const,address:moduleLabel(),sources:["build-generated lazy binary module"],load:()=>moduleBytes(round)}]:[])];
@@ -628,8 +669,18 @@ export class AssetSession {
         ensureOpen();
         const info={round,transport:target.transport,address:target.address,sources:[...target.sources]};
         try{
-          const bytes=await target.load();
+          const {bytes,cacheable}=await target.load();
           const value=await decode(bytes,round);
+          if(this.closed){options.dispose?.(value);throw abortError();}
+          if(diskKey&&cacheable){
+            // Parsing must succeed first; check the bytes again in case
+            // a parser detached or altered its input buffer. Cache failures
+            // must not turn a successfully loaded verified asset into failure.
+            try{
+              await assertIntegrity(r,bytes);
+              await writePersistentAsset(diskKey,bytes);
+            }catch{/* storage is optional */}
+          }
           if(this.closed){options.dispose?.(value);throw abortError();}
           history.push({...info,outcome:"success"});
           retain(key,bytes);
