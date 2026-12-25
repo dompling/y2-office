@@ -2,6 +2,8 @@ import {showStartup,finishStartup} from "./startupStatus";
 import { NoticeCard } from "./ui/NoticeCard";
 import { enqueueNotice,dismissNotice,type Notice } from "./ui/noticeQueue";
 import { useOfficeTheme } from "./ui/officeTheme";
+import { LiveFeed } from "./ui/LiveFeedCard";
+import { buildLiveFeed, resolveLiveFeedEnabled } from "./ui/liveFeed";
 import { AutonomyPanel, useAutonomy } from "./AutonomyPanel";
 import {
   useEffect,
@@ -720,6 +722,8 @@ export function App() {
   }, [data, members, controlledId]);
   const tasks = useMemo(() => data?.tasks ?? [], [data]);
   const taskBoardRows=useMemo(()=>data?currentTaskBoardRows(tasks):undefined,[data,tasks]);
+  const liveFeedEnabled=useMemo(()=>resolveLiveFeedEnabled(typeof window!=="undefined"?window.location.search:""),[]);
+  const liveFeedItems=useMemo(()=>liveFeedEnabled&&data?buildLiveFeed({tasks:data.tasks,announcements:data.announcements,speeches:data.speeches,activity:data.activity}):[],[liveFeedEnabled,data]);
 
   const stats = useMemo(
     () => ({
@@ -3390,6 +3394,7 @@ export function App() {
         </div>
       )}
 
+      {liveFeedEnabled&&<LiveFeed items={liveFeedItems} hidden={!!confirmDelete}/>}
       {notices[0]&&<NoticeCard key={notices[0].id} notice={notices[0]} hidden={!!confirmDelete} onDismiss={closeNotice}/>}
     </OneScreen>
   );

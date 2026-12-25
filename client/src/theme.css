@@ -400,3 +400,189 @@ body {
 }
 
 input::placeholder,textarea::placeholder {color:var(--dim); opacity:1;}
+
+/* ---- 4C: Live activity feed (MVP) ---- */
+.live-feed-host {
+  position: fixed;
+  top: 72px;
+  right: 16px;
+  z-index: 26;
+  width: 248px;
+  max-width: calc(100vw - 32px);
+  pointer-events: auto;
+  transition: opacity 180ms ease, transform 180ms ease;
+}
+.live-feed-host.is-collapsed {
+  width: auto;
+}
+.live-feed-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(10, 33, 29, 0.14);
+  background: rgba(247, 243, 234, 0.9);
+  color: #0a211d;
+  font-size: 12px;
+  font-weight: 600;
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  box-shadow: 0 4px 16px rgba(10, 33, 29, 0.12);
+  cursor: pointer;
+}
+.live-feed-card {
+  display: flex;
+  flex-direction: column;
+  max-height: min(40vh, 280px);
+  border-radius: 14px;
+  border: 1px solid rgba(10, 33, 29, 0.14);
+  background: rgba(247, 243, 234, 0.9);
+  color: #0a211d;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 8px 24px rgba(10, 33, 29, 0.14);
+  overflow: hidden;
+}
+:root[data-office-theme="dark"] .live-feed-pill,
+:root[data-office-theme="dark"] .live-feed-card {
+  border-color: rgba(29, 233, 182, 0.2);
+  background: rgba(10, 33, 29, 0.84);
+  color: #eef6f3;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.36);
+}
+.live-feed-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px;
+  border-bottom: 1px solid rgba(10, 33, 29, 0.1);
+}
+:root[data-office-theme="dark"] .live-feed-head {
+  border-bottom-color: rgba(29, 233, 182, 0.14);
+}
+.live-feed-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.live-feed-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #1de9b6;
+  box-shadow: 0 0 0 3px rgba(29, 233, 182, 0.22);
+  flex-shrink: 0;
+}
+.live-feed-title {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+.live-feed-count {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgba(29, 233, 182, 0.18);
+  color: #0f766e;
+}
+:root[data-office-theme="dark"] .live-feed-count {
+  color: #1de9b6;
+}
+.live-feed-collapse {
+  border: none;
+  background: transparent;
+  color: var(--dim);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.live-feed-list {
+  list-style: none;
+  margin: 0;
+  padding: 6px 8px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.live-feed-item {
+  padding: 6px 8px;
+  border-radius: 10px;
+  background: rgba(10, 33, 29, 0.045);
+  border: 1px solid rgba(10, 33, 29, 0.06);
+}
+:root[data-office-theme="dark"] .live-feed-item {
+  background: rgba(255, 255, 255, 0.05);
+  border-color: rgba(255, 255, 255, 0.07);
+}
+.live-feed-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 2px;
+  font-size: 10.5px;
+}
+.live-feed-tag {
+  font-weight: 700;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: rgba(29, 233, 182, 0.16);
+  color: #0f766e;
+}
+:root[data-office-theme="dark"] .live-feed-tag {
+  color: #1de9b6;
+}
+.live-feed-tag-announcement {
+  background: rgba(223, 179, 106, 0.24);
+  color: #7c5b1e;
+}
+:root[data-office-theme="dark"] .live-feed-tag-announcement {
+  color: #dfb36a;
+}
+.live-feed-member {
+  font-weight: 600;
+  color: inherit;
+  opacity: 0.86;
+}
+.live-feed-time {
+  margin-left: auto;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+.live-feed-text {
+  font-size: 12px;
+  line-height: 1.38;
+  word-break: break-word;
+}
+.live-feed-summary {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--dim);
+  line-height: 1.3;
+}
+.live-feed-empty {
+  padding: 16px 12px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--dim);
+}
+@media (max-width: 640px) {
+  .live-feed-host {
+    top: 64px;
+    right: 10px;
+    width: min(210px, calc(100vw - 20px));
+  }
+  .live-feed-card {
+    max-height: min(30vh, 210px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .live-feed-host {
+    transition: none;
+  }
+}
