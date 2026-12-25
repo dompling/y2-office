@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {cameraPosition,type ManualCameraPose} from "../client/src/engine/cameraInput";
-import {cameraTransitionKind,cameraBlendSeconds,blendCameraPose,shortestCameraAngle,cameraFadeStep} from "../client/src/engine/cameraTransition";
+import {cameraTransitionKind,cameraBlendSeconds,blendCameraPose,shortestCameraAngle,cameraFadeStep,cameraTransitionDt} from "../client/src/engine/cameraTransition";
 const start:ManualCameraPose={target:[0,.9,0],yaw:Math.PI-.03,elevation:.16,distance:2.6,zoomDistance:5.2};
 const close={...start,target:[1,.9,0] as const,yaw:-Math.PI+.03};
 test("short same-floor switching blends the real pose via the shortest angle, keeps requested zoom and has exact endpoints",()=>{
@@ -44,4 +44,12 @@ test("fade-out always reaches full cover before revealing even at throttled fram
   const c=cameraFadeStep("in",0,.02);assert.ok(c.opacity<1&&c.opacity>0);
   const d=cameraFadeStep("in",c.elapsed,.2);assert.equal(d.opacity,0);assert.equal(d.complete,true);
   assert.equal(cameraFadeStep("out",0,NaN).opacity,0);
+});
+
+test("slow rendered frames cannot skip the entire short blend",()=>{
+  assert.equal(cameraTransitionDt(.2),.075);
+  assert.equal(cameraTransitionDt(1/30),1/30);
+  assert.equal(cameraTransitionDt(-1),0);
+  assert.equal(cameraTransitionDt(NaN),0);
+  assert.ok(cameraTransitionDt(.2)/cameraBlendSeconds(start,close)<.5);
 });

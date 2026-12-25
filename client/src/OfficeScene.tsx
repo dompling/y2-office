@@ -58,7 +58,7 @@ import { disposeObjectTrees } from "./plugins/disposal";
 import { decodeEmbeddedTexture,disposeDecodedTexture,parseEmbeddedGltf } from "./plugins/embeddedTextures";
 import { qualityProfile, QUALITY_LABEL, readRenderQuality, saveRenderQuality, slowManualFrames, textureAnisotropy, readNativeAA, alphaCoverageAllowed, aaDisplaySampling, hasNativeMsaa, knownNoMsaa, type RenderQuality } from "./plugins/quality";
 import { MapPackIndex } from "./plugins/mapPack";
-import {cameraTransitionKind,cameraBlendSeconds,blendCameraPose,cameraFadeStep,type CameraTransitionKind} from "./engine/cameraTransition";
+import {cameraTransitionKind,cameraBlendSeconds,blendCameraPose,cameraFadeStep,cameraTransitionDt,type CameraTransitionKind} from "./engine/cameraTransition";
 import {initialCameraMode, relativeMotion, THIRD_PERSON, thirdPersonMovementYaw, godElevation, godFitDistance, isTap, viewFov, manualViewFov, CAMERA_ZOOM, zoomLimit, wheelZoom, classifyGesture, cameraPosition, cameraDirection, cameraElevation, indoorCameraLimit, cameraZoomLimits, panManualCamera, orbitManualCamera, zoomManualCamera, scaleZoom, restoreManualCamera, savedManualCamera, type ManualCameraPose, type SavedManualCamera, type CameraPoint } from "./engine/cameraInput";
 import {OfficeDisplays} from "./engine/officeDisplays";
 import {TaskBoardDisplay} from "./engine/taskBoardDisplay";
@@ -3981,7 +3981,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             return true;
           }
           if(tr.kind==="blend"){
-            tr.elapsed+=dt;
+            tr.elapsed+=cameraTransitionDt(dt);
             const t=Math.min(1,tr.elapsed/tr.duration);
             const candidate=blendCameraPose(tr.from,tr.to,t);
             // Do not suddenly shorten the intermediate rig when a wall is

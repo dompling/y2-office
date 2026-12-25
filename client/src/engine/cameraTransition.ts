@@ -8,6 +8,9 @@ export const CAMERA_TRANSITION={fadeOut:.12,fadeIn:.16,maxBlendMetres:2.4} as co
 const metric=(a:CameraPoint,b:CameraPoint)=>Math.hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2]);
 export const shortestCameraAngle=(a:number,b:number)=>Math.atan2(Math.sin(b-a),Math.cos(b-a));
 const mix=(a:number,b:number,t:number)=>a+(b-a)*t;
+/** Don't skip an entire visible transition after a slow render or tab stall.
+ * Normal 30/60/120 Hz paths remain wall-time based. */
+export function cameraTransitionDt(dt:number){return Number.isFinite(dt)?Math.max(0,Math.min(.075,dt)):0;}
 export function cameraBlendProgress(t:number){
   const p=Math.max(0,Math.min(1,t));
   return p*p*(3-2*p);
