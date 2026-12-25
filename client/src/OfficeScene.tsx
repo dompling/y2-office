@@ -69,6 +69,7 @@ import { CameraBlockerIndex } from "./engine/cameraBlockerIndex";
 import { OcclusionFadeController } from "./engine/occlusionFade";
 import { MapSurroundings } from "./engine/mapSurroundings";
 import { getThemeAtmosphere, resolveSceneTheme, resolveSurroundingsEnabled } from "./engine/themeAtmosphere";
+import { AssetStreamer, resolveStreamingEnabled } from "./engine/assetStreamer";
 import {actorFloor,godActorVisible,godFloorBounds,centerGodFloor,fitGodFloor,type FloorFocus,type ActorFloor} from "./engine/godFloorView";
 import { nextWalkSurface, walkSurfaceHeight, walkSupportContains, raisedWalkingHeight, stairBlockedOnFloor, stairEnvelope, stairHeight, stairInterior, stairLane, stairBodyHeading, stairTravelHeading, stairTreadCenter } from "./engine/navigationSurface";
 import { furthestDirectionalGround,projectedGroundIntent,stairClickTarget } from "./engine/directionalNavigation";
@@ -1088,6 +1089,10 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       };
       canvas.dataset.surroundingsEnabled = String(surroundingsEnabled);
       canvas.dataset.surroundingsDrawCalls = "0";
+      const streamingEnabled = resolveStreamingEnabled(window.location.search);
+      const assetStreamer = streamingEnabled ? new AssetStreamer({ enabled: true, isMobile: lightProfile }) : null;
+      canvas.dataset.streamingEnabled = String(streamingEnabled);
+      canvas.dataset.streamingMaxConcurrency = String(assetStreamer ? assetStreamer.maxConcurrency : 0);
       skyGroup.visible = surroundingsEnabled ? true : cameraMode !== "god";
       scene.add(skyGroup);
 
@@ -5286,6 +5291,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         // initialized safe camera, the actual selected role and a real frame.
         if(!worldPlayable&&submittedFrame&&cameraInitialized&&((mapPrepared&&propsRef.current.worldActive&&readyRoles.has(controlledActor().person.id))||worldAssetsReady)){
           worldPlayable=true;canvas.dataset.worldPlayable="true";perf.mark("first-playable-frame");setPlayable(true);scheduleSurroundingsMount();
+          if(assetStreamer){const s=assetStreamer.getStats();canvas.dataset.streamingEpoch=String(s.epoch);canvas.dataset.streamingResidentBytes=String(s.residentBytes);}
           if(propsRef.current.worldActive)finishStartup("playable");
           firstPlayableWake?.();
         }
@@ -5405,7 +5411,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           if(actor.mixer) actor.mixer.uncacheRoot(actor.mixer.getRoot());
         }
         for(const object of mountedObjects.splice(0))object.unmount();
-        if(surroundingsTimer!==null){window.clearTimeout(surroundingsTimer);surroundingsTimer=null;}themeObserver?.disconnect();themeObserver=null;surroundings?.dispose();surroundings=null;occlusionFade.dispose();staticBatches?.dispose();
+        if(surroundingsTimer!==null){window.clearTimeout(surroundingsTimer);surroundingsTimer=null;}themeObserver?.disconnect();themeObserver=null;surroundings?.dispose();surroundings=null;assetStreamer?.dispose();occlusionFade.dispose();staticBatches?.dispose();
         officeDisplays?.dispose();
         taskBoards?.dispose();
         disposeObjectTrees(templateGltf?[scene,templateGltf.scene]:[scene]);
