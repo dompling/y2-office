@@ -98,6 +98,8 @@ try{
   check("旧轮意见留历史、真实本轮无意见计数为零",body.includes("上一轮旧意见不计入本轮")&&body.includes("上一轮")&&body.includes("本轮 0 条"),{});
   await snap("partial-history");
   check("重开保留旧结论但必须标成上一轮历史，不能显示为本轮结论",body.includes("上一轮旧结论")&&body.includes("上一轮结论（历史）"),{});
+  await page.getByText("上一轮结论（历史）",{exact:true}).first().scrollIntoViewIfNeeded();
+  await snap("historical-conclusion");
   await native(page.getByRole("button",{name:"对任务「"+title+"」提意见"}).first());
   const text=page.getByRole("textbox",{name:"对任务「"+title+"」的讨论意见"});
   await text.waitFor();
@@ -112,8 +114,13 @@ try{
   check("真实前端向实际本地 Actions 发送当前轮和明确转述目标",written?.args.roundStartedAt===round&&written.args.authorMemberId===2&&after.opinions.some(o=>o.currentRound&&o.source==="transcribed"&&o.authorName==="老板安静"&&!o.verifiedIdentity),{sent:written});
   check("转述未冒充本人意见或回执",after.meetingVerifiedMemberIds.length===1&&after.meetingVerifiedMemberIds[0]===1&&after.opinions.filter(o=>o.currentRound&&o.verifiedIdentity).length===0,{verified:after.meetingVerifiedMemberIds});
   await snap("transcribed");
-  await native(page.getByRole("button",{name:"汇总任务「"+title+"」的意见生成结论"}).first());
   const conclusion=page.getByRole("textbox",{name:"任务「"+title+"」的结论方案"});
+  const directly=page.getByRole("button",{name:"给任务「"+title+"」定结论方案"}).first();
+  await native(directly);await conclusion.waitFor();
+  check("随时定结论入口不自动带入上一轮旧结论",await conclusion.inputValue()==="",{});
+  await snap("direct-conclusion-empty");
+  await native(directly);await conclusion.waitFor({state:"hidden"});
+  await native(page.getByRole("button",{name:"汇总任务「"+title+"」的意见生成结论"}).first());
   await conclusion.waitFor();
   const draft=await conclusion.inputValue();
   check("新轮结论草稿仅含本轮意见，不自动复用旧轮结论",draft.includes("转述自 Hana")&&!draft.includes("上一轮旧意见")&&!draft.includes("上一轮旧结论"),{draft});
@@ -121,7 +128,8 @@ try{
   await native(page.getByRole("button",{name:"定结论，交给老板",exact:true}).first());
   await page.getByText("新轮隔离结论",{exact:true}).first().waitFor({timeout:15000});
   const end=await get(id);
-  check("真实前端结论带轮次，实际数据库任务状态变为已出结论",requests.filter(r=>r.action==="setConclusion").at(-1)?.args.roundStartedAt===round&&end.status==="concluded"&&end.conclusion==="新轮隔离结论",{});
+  check("真实前端结论带轮次，实际数据库任务状态变为已出结论",requests.filter(r=>r.action==="setConclusion").at(-1)?.args.roundStartedAt===round&&end.status==="concluded"&&end.conclusion==="新轮隔离结论"&&end.conclusionAt!==null,{});
+  check("提交B后本轮仅有B结论，A不再被标为当前",await page.getByText("上一轮结论（历史）",{exact:true}).count()===0&&end.opinions.some(o=>!o.currentRound&&o.body==="上一轮旧意见不计入本轮"),{});
   await snap("conclusion");
   check("无真实外部通信/JS异常/RPC错误（3D模块有意隔离）",external.length===0&&jsErrors.length===0&&errors.length===0,{external,jsErrors,errors,spawns:spawns.length});
  }finally{
