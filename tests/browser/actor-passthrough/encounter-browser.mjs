@@ -12,7 +12,7 @@ assert.equal(pin,process.env.PRODUCT_SHA,"exact product pin");
 const mobile=process.env.DEVICE==="mobile",dom=process.env.MODE==="dom",label=(mobile?"mobile":"desktop")+"-encounter-"+(dom?"dom":"world");
 const transport=await fixtureTransport(site),browser=await chromium.launch({headless:true,args:dom?["--no-sandbox","--disable-dev-shm-usage","--disable-gpu","--disable-webgl"]:transport.args});
 const ctx=await browser.newContext({viewport:mobile?{width:390,height:844}:{width:1366,height:768},deviceScaleFactor:mobile?2:1,isMobile:mobile,hasTouch:mobile,reducedMotion:"no-preference"}),page=await ctx.newPage();
-const rows=[],errors=[],requests=[];
+const rows=[],errors=[],requests=[],picks=[];
 const check=(name,ok,data={})=>{rows.push({name,ok:!!ok,data});console.log(ok?"PASS":"FAIL",name,JSON.stringify(data).slice(0,1000));if(!ok)process.exitCode=1;};
 const save=(n,x)=>fs.writeFileSync(path.join(ev,label+"-"+n+".json"),JSON.stringify(x,null,2));
 const snap=n=>page.screenshot({path:path.join(ev,label+"-"+n+".png"),timeout:120000});
@@ -22,6 +22,7 @@ await transport.route(ctx);page.on("pageerror",e=>errors.push(String(e)));page.o
 await ctx.addInitScript(dom=>{
  window.__Y2_ENCOUNTER_DOM_ONLY=dom;window.__Y2_ENCOUNTER_AUDIT=true;window.__encounterBubbles=[];window.__crossingEncounterCalls=[];
  window.__Y2_CROSSING=true;window.__Y2_CLEAR_STAIRS=false;window.__Y2_STAIR_IDLE_OFFICE=true;
+ window.__encounterNative=[];for(const type of ["pointerdown","pointerup"])window.addEventListener(type,e=>window.__encounterNative.push({type,trusted:e.isTrusted,pointerType:e.pointerType,tag:e.target?.tagName,dialog:!!e.target?.closest?.("[role=dialog]")}),true);
  if(!dom){
   let audit;Object.defineProperty(window,"__y2Audit",{configurable:true,get:()=>audit,set(v){audit=v;v.setClockReplay([]);}});
   localStorage.setItem("y2-office-map-plugin","y2-office");
@@ -65,10 +66,12 @@ async function open(){
   const p=observation.pick;
   const a=observation.summary.roles.find(r=>r.id===0).position,b=observation.summary.roles.find(r=>r.id===1).position;
   assert.ok(Math.hypot(a[0]-b[0],a[2]-b[2])>=1.5&&Math.hypot(a[0]-b[0],a[2]-b[2])<=2,"actual near role from restored position");
+  await page.evaluate(()=>window.__y2Audit.clearPointerTrace());
   if(mobile)await page.touchscreen.tap(p.x,p.y);else await page.mouse.click(p.x,p.y);
-  save("last-actual-pick",observation);
+  picks.push(observation);save("actual-picks",picks);
  }
  await dialog().waitFor({state:"visible",timeout:25000});
+ if(!dom){const trace=await page.evaluate(()=>window.__y2Audit.pointerTrace);assert.ok(trace.some(t=>t.what==="hit"&&t.id==="p:1"),"actual native picker did not hit intended actor");picks.at(-1).pointerTrace=trace;save("actual-picks",picks);}
 }
 async function send(text){
  await dialog().getByRole("textbox",{name:"对多啦A说的话"}).fill(text);
@@ -115,7 +118,7 @@ try{
   check("未连接角色的真实面板显示不可用而非即时假回复",(await counts()).bubbles===beforeSwitch.bubbles&&(await g.innerText()).includes("尚未接通"),{text:await g.innerText()});
   await snap("unconnected");
   await native(g.getByRole("button",{name:"结束对话"}));
-  await mode("unverified");await open();await send("隔离测试：未核验");
+  await mode("waiting");await open();await send("隔离测试：未核验");await mode("unverified");
   await dialog().getByText(/未通过本人身份核验/).waitFor({state:"visible",timeout:25000});
   check("未核验文字不进入真实对话或气泡",!(await dialog().innerText()).includes("逐字回复")&&(await counts()).bubbles===beforeSwitch.bubbles,{text:await dialog().innerText()});
   await close();await mode("held");await open();await send("隔离测试：主人撤权");
@@ -127,6 +130,6 @@ try{
  }
  check("没有浏览器JS/HTTP错误",errors.length===0,{errors});
  if(dom)check("DOM专项确实无画布GPU上下文",await page.locator("canvas").count()===0,{mode:"DOM only"});
- else{const a=await page.evaluate(()=>window.__y2Audit.summary());check("真实OfficeScene实际渲染且7个模型均就绪",a.calls>0&&a.roles.every(r=>r.loaded),{frame:a.frame,calls:a.calls,roleCount:a.roles.length});await snap("real-scene");}
+ else{const v=await page.evaluate(()=>({a:window.__y2Audit.summary(),trace:window.__y2Audit.pointerTrace,native:window.__encounterNative}));check("真实OfficeScene实际渲染且7个模型均就绪",v.a.calls>0&&v.a.roles.every(r=>r.loaded),{frame:v.a.frame,calls:v.a.calls,roleCount:v.a.roles.length});check("原生触摸/点击面板未被拾取成地面移动；实际点击目标为人物",picks.length===3&&picks.every(p=>p.pointerTrace.some(t=>t.what==="hit"&&t.id==="p:1"))&&v.trace.filter(t=>t.what==="ground").length===0&&v.native.some(e=>e.dialog&&e.trusted&&e.pointerType===(mobile?"touch":"mouse"))&&v.native.some(e=>e.tag==="CANVAS"&&e.trusted&&e.pointerType===(mobile?"touch":"mouse")),{native:v.native,trace:v.trace});await snap("real-scene");}
 }catch(e){errors.push(String(e));console.error("ERROR",String(e));process.exitCode=1;try{await snap("error");}catch{}}
-finally{let final;try{final=await state();}catch{}save("report",{pin,dom,mobile,rows,errors,requests,final});await ctx.close();await browser.close();await transport.close();}
+finally{let final;try{final=await state();}catch{}save("report",{pin,dom,mobile,rows,errors,requests,picks,final});await ctx.close();await browser.close();await transport.close();}
