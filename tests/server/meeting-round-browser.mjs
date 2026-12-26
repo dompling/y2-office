@@ -127,6 +127,11 @@ try{
   await conclusion.fill("新轮隔离结论");
   await native(page.getByRole("button",{name:"定结论，交给老板",exact:true}).first());
   await page.getByText("新轮隔离结论",{exact:true}).first().waitFor({timeout:15000});
+  // The text can match the just-submitted editor before React Query refetches.
+  // Wait for actual status-dependent control, not merely text visibility.
+  await page.getByRole("button",{name:"老板安静认领开发任务「"+title+"」"}).first().waitFor({timeout:15000});
+  const setIndex=requests.findLastIndex(r=>r.action==="setConclusion");
+  assert.ok(requests.slice(setIndex+1).some(r=>r.action==="getOffice"),"actual office query readback required");
   const end=await get(id);
   check("真实前端结论带轮次，实际数据库任务状态变为已出结论",requests.filter(r=>r.action==="setConclusion").at(-1)?.args.roundStartedAt===round&&end.status==="concluded"&&end.conclusion==="新轮隔离结论"&&end.conclusionAt!==null,{});
   check("提交B后本轮仅有B结论，A不再被标为当前",await page.getByText("上一轮结论（历史）",{exact:true}).count()===0&&end.opinions.some(o=>!o.currentRound&&o.body==="上一轮旧意见不计入本轮"),{});
