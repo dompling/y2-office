@@ -27,7 +27,12 @@ await ctx.addInitScript(dom=>{
   let audit;Object.defineProperty(window,"__y2Audit",{configurable:true,get:()=>audit,set(v){audit=v;v.setClockReplay([]);}});
   localStorage.setItem("y2-office-map-plugin","y2-office");
   const mk=(s)=>({x:s.x,y:0,z:s.z,yaw:s.yaw,action:"stand",status:"idle",walking:false,dest:s.dest});
-  localStorage.setItem("y2-office-positions-v3-y2-office",JSON.stringify({at:Date.now(),peopleById:{0:mk({x:.1,z:3.2,yaw:Math.PI,dest:"restored-0"}),1:mk({x:.85,z:1.5,yaw:0,dest:"restored-1"})},controlledId:0,controlledManual:true,viewMode:"boss",viewVersion:4,cam:{yaw:Math.PI,el:.34,dist:4.15,zoomDistance:4.15},god:{x:0,y:0,z:0,yaw:.85,el:.8,dist:20,focus:"0"}}));
+  // The obsolete legacy-camera sample at z=3.2 forced the actual safety
+  // gate back to God mode on 349a. Use the independently observed legal
+  // 5.2m saved personal view at z=.35; no runtime camera override.
+  localStorage.setItem("y2-office-camera-position-lock-v1","on");
+  const x=.1,z=.35,yaw=Math.PI,elevation=.45,distance=5.2,target=[x,.93,z],position=[x-Math.sin(yaw)*Math.cos(elevation)*distance,.93+Math.sin(elevation)*distance,z-Math.cos(yaw)*Math.cos(elevation)*distance];
+  localStorage.setItem("y2-office-positions-v3-y2-office",JSON.stringify({at:Date.now(),peopleById:{0:mk({x,z,yaw,dest:"restored-0"}),1:mk({x:.85,z:-1.35,yaw:0,dest:"restored-1"})},controlledId:0,controlledManual:true,viewMode:"boss",viewVersion:4,manualCamera:{target,position,yaw,elevation,distance,zoomDistance:distance},god:{x:0,y:0,z:0,yaw:.85,el:.8,dist:20,focus:"0"}}));
  }
  const state=window.__encounterState={mode:"waiting",events:[],slots:{},held:null};
  function result(key,slot,mode=state.mode){
@@ -62,6 +67,7 @@ async function open(){
  if(dom)await native(page.getByRole("button",{name:"夹具打开多啦A",exact:true}));
  else{
   const observation=await page.evaluate(()=>({summary:window.__y2Audit.summary(),pick:window.__y2Audit.specificPick("p:1")}));
+  assert.equal(JSON.parse(observation.summary.dataset.manualCameraPose).mode,"boss","actual camera must enter personal dialogue mode, not God fallback");
   assert.ok(observation.pick,"no actual native person pixel");
   const p=observation.pick;
   const a=observation.summary.roles.find(r=>r.id===0).position,b=observation.summary.roles.find(r=>r.id===1).position;
