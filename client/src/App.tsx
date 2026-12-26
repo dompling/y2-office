@@ -4,8 +4,6 @@ import { enqueueNotice,dismissNotice,type Notice } from "./ui/noticeQueue";
 import { useOfficeTheme } from "./ui/officeTheme";
 import { LiveFeed } from "./ui/LiveFeedCard";
 import { buildLiveFeed, resolveLiveFeedEnabled } from "./ui/liveFeed";
-import { CardRoomModal } from "./ui/CardRoomModal";
-import { resolveCardRoomEnabled } from "./plugins/cardRoom";
 import { AutonomyPanel, useAutonomy } from "./AutonomyPanel";
 import {
   useEffect,
@@ -725,7 +723,6 @@ export function App() {
   const tasks = useMemo(() => data?.tasks ?? [], [data]);
   const taskBoardRows=useMemo(()=>data?currentTaskBoardRows(tasks):undefined,[data,tasks]);
   const liveFeedEnabled=useMemo(()=>resolveLiveFeedEnabled(typeof window!=="undefined"?window.location.search:""),[]);
-  const cardRoomEnabled=useMemo(()=>resolveCardRoomEnabled(typeof window!=="undefined"?window.location.search:""),[]);
   const liveFeedItems=useMemo(()=>liveFeedEnabled&&data?buildLiveFeed({tasks:data.tasks,announcements:data.announcements,speeches:data.speeches,activity:data.activity}):[],[liveFeedEnabled,data]);
 
   const stats = useMemo(
@@ -1056,7 +1053,7 @@ export function App() {
   const drawerTask =
     drawer?.kind === "taskDetail" ? tasks.find((t) => t.id === drawer.id) : undefined;
   const drawerTitle =
-    drawer?.kind === "autonomy" ? "AI 自由发挥 · 活动日历" : drawer?.kind === "announcements"
+    drawer?.kind === "autonomy" ? "AI 自由发挥" : drawer?.kind === "announcements"
       ? "公告栏"
       : drawer?.kind === "tasks"
         ? "任务板"
@@ -1797,7 +1794,7 @@ export function App() {
   function renderDrawerBody() {
     if (!drawer || !data) return null;
 
-    if (drawer.kind === "autonomy") return !readOnly&&viewer?.you.owner===true?<AutonomyPanel autonomy={autonomy} members={members}/>:null;
+    if (drawer.kind === "autonomy") return !readOnly&&viewer?.you.owner===true?<AutonomyPanel autonomy={autonomy}/>:null;
     if (drawer.kind === "music") {
       // No readOnly gate here: listening is for everyone.
       return <MusicDrawer player={player} />;
@@ -2908,7 +2905,7 @@ export function App() {
               </button>}
             </div>}
           </div>
-          {viewer?.you.owner===true&&<button type="button" aria-label="AI 自由发挥与活动日历" onClick={()=>setDrawer({kind:"autonomy"})} className="absolute left-3 top-16 z-10 rounded-full bg-[#1f2d38]/90 px-3 py-2 text-xs font-bold text-white shadow-lg">AI · 日历</button>}
+          {viewer?.you.owner===true&&<button type="button" aria-label="AI 自由发挥" onClick={()=>setDrawer({kind:"autonomy"})} className="absolute left-3 top-16 z-10 rounded-full bg-[#1f2d38]/90 px-3 py-2 text-xs font-bold text-white shadow-lg">AI 自由发挥</button>}
           {SceneComp ? (
             <SceneComp themeMode={officeTheme.mode} onThemeMode={officeTheme.setMode}
               members={sceneMembers}
@@ -3397,7 +3394,6 @@ export function App() {
         </div>
       )}
 
-      {cardRoomEnabled&&<CardRoomModal members={members} hidden={!!confirmDelete}/>}
       {liveFeedEnabled&&<LiveFeed items={liveFeedItems} hidden={!!confirmDelete}/>}
       {notices[0]&&<NoticeCard key={notices[0].id} notice={notices[0]} hidden={!!confirmDelete} onDismiss={closeNotice}/>}
     </OneScreen>

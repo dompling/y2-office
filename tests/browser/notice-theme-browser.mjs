@@ -121,14 +121,14 @@ try{
  }
  assert.equal(new Set(ids).size,4);await closeDrawer();
  if(process.env.LAYOUT_ONLY==="1"){
-  await click(page.getByRole("button",{name:"AI 自由发挥与活动日历"}));await page.getByRole("button",{name:"关闭",exact:true}).waitFor();
+  await click(page.getByRole("button",{name:"AI 自由发挥"}));await page.getByRole("button",{name:"关闭",exact:true}).waitFor();
   await page.screenshot({path:path.join(report,device+"-dark-autonomy.png")});await closeDrawer();
   await page.emulateMedia({colorScheme:"light"});await page.waitForFunction(()=>document.documentElement.dataset.officeTheme==="light");
   for(const title of ["任务板","会议桌","公告栏","咖啡角","唱片机","休息区","传送门","团队"]){
     await click(page.getByRole("button",{name:title,exact:true}));await page.getByRole("button",{name:"关闭",exact:true}).waitFor();
     await page.screenshot({path:path.join(report,device+"-light-"+title+".png")});await closeDrawer();
   }
-  await click(page.getByRole("button",{name:"AI 自由发挥与活动日历"}));await page.getByRole("button",{name:"关闭",exact:true}).waitFor();await page.screenshot({path:path.join(report,device+"-light-autonomy.png")});await closeDrawer();
+  await click(page.getByRole("button",{name:"AI 自由发挥"}));await page.getByRole("button",{name:"关闭",exact:true}).waitFor();await page.screenshot({path:path.join(report,device+"-light-autonomy.png")});await closeDrawer();
   checks.push({device,short,medium,ids,theme:"actual system light/dark all startup drawer screens; true full-App fixture; 3D deferred"});
  }else{
  sceneHeld=false;releaseScene();
