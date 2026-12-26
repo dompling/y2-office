@@ -2,8 +2,6 @@ import { useEffect, useState } from "react";
 import { BOSS_AVATAR, avatarForMember, onAvatarError } from "../avatars";
 import {
   LIVE_FEED_EMPTY_TEXT,
-  initialLiveFeedCollapsed,
-  toggleLiveFeedCollapsed,
   type LiveFeedItem,
 } from "./liveFeed";
 
@@ -16,7 +14,7 @@ const MAX_VISIBLE_PC = 3;
 const ROTATE_INTERVAL_MS = 4600;
 
 export function LiveFeed({ items, hidden = false }: LiveFeedProps) {
-  const [collapsed, setCollapsed] = useState<boolean>(initialLiveFeedCollapsed);
+  const collapsed = false;
   const [tick, setTick] = useState(0);
 
   useEffect(() => {
@@ -42,19 +40,6 @@ export function LiveFeed({ items, hidden = false }: LiveFeedProps) {
       data-collapsed={collapsed ? "true" : "false"}
       aria-label="直播动态"
     >
-      <button
-        type="button"
-        className="live-feed-toggle"
-        aria-expanded={!collapsed}
-        aria-label={collapsed ? "展开动态" : "收起动态"}
-        onClick={() => setCollapsed(toggleLiveFeedCollapsed)}
-      >
-        <span className="live-feed-dot" aria-hidden="true" />
-        <span>{collapsed ? "动态" : "动态"}</span>
-        {collapsed && items.length > 0 && (
-          <span className="live-feed-count">{items.length}</span>
-        )}
-      </button>
 
       {!collapsed &&
         (items.length === 0 ? (
