@@ -1,6 +1,7 @@
 import {deferCoveredStartupDraw,showStartup,finishStartup,describeAsset,StartupPackageLedger} from "./startupStatus";
 import { beginLounger,advanceLounger,requestLoungerExit,sampleLounger,validateLoungerPlan,LOUNGER_CLIPS,type LoungerPlan,type LoungerState,type LoungerClip,type LoungerPhase } from "./engine/loungerMotion";
 import { supportedStationAction } from "./engine/stationPose";
+import { resolveSceneActivity, SCENE_ACTIVITY_CLIP } from "./engine/sceneActivity";
 import { exclusiveStation, stationsConflict } from "./engine/stationOccupancy";
 import type { AutonomyCommand, AutonomyMap, AutonomyReceipt, AutonomyScene } from "./AutonomyPanel";
 // Y2 事务所 scene engine — game-style, map-plugin driven.
@@ -2632,6 +2633,15 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             ? 6 + ((a.person.id * 2.37 + a.seq * 1.13) % 8)
             : 5 + ((a.person.id * 1.73 + a.seq * 0.73) % 6);
         a.heading = st.yaw;
+        // Scene activity: at a stand destination, do what that place is
+        // for (sip at cafe, photo at lookout, greet at entry...) instead
+        // of idling. Real seat/work actions keep their own clips.
+        if (a.action === "stand" && status !== "offline") {
+          const act = resolveSceneActivity(mapPlugin.sceneActivities, st.zone);
+          a.actionClip = SCENE_ACTIVITY_CLIP[act];
+          a.actionUntil = performance.now() + Math.min(a.hold, 6) * 1000;
+          if (act === "chat") a.chatUntil = performance.now() + Math.min(a.hold, 6) * 1000;
+        }
         a.stuckT = 0;
         a.arrivalRetries = 0;
         a.root.position.set(st.x,stationY(st),st.z);
