@@ -76,7 +76,23 @@ if(mobile){const r=await forward.boundingBox();const cdp=await page.context().ne
 else{await page.keyboard.down('w');await page.getByText("坐下",{exact:true}).waitFor({timeout:8000});await page.keyboard.up('w')}
 await press("坐下");await page.getByText('起身',{exact:true}).waitFor();await press("起身");await page.getByText('坐下',{exact:true}).waitFor();
 await press("返回编辑");await press("重做");await press("进屋体验");await page.getByText(/无法进屋/).waitFor();
-await press('退出');await press('继续建造');await press('退出');await press('清空并退出');await page.locator("dialog").waitFor({state:"detached"});console.log('PASS');await page.close();
+await press('退出');await press('继续建造');await press('退出');await press('清空并退出');await page.locator("dialog").waitFor({state:"detached"});console.log('partitions PASS');
+await press(label);
+for(const p of [[2,0],[14,0],[14,11],[2,11],[2,0]])await grid(...p);
+await grid(8,11);await press("复制到二层");
+await press("进屋体验");await page.getByText(/请先放置/).waitFor();
+await press("楼梯朝右 ↻");await grid(8,5.6);
+await press("放椅");await grid(11,4);
+await press("一层");await press("进屋体验");
+await page.locator('canvas[data-floor="1"]').waitFor();
+await page.keyboard.down('w');
+await page.getByRole("button",{name:"上楼",exact:true}).waitFor({timeout:12000});
+await page.keyboard.up('w');await press("上楼");
+await page.locator('canvas[data-floor="2"]').waitFor({timeout:30000});await press("下楼");
+await page.locator('canvas[data-floor="1"]').waitFor({timeout:30000});
+await press('返回编辑');await press('二层');await press('移除二层和楼梯');
+await press('撤销');await press("二层");await page.locator("svg rect[rx='70']").waitFor();
+console.log('storeys PASS');await page.close();
 }
 }finally{await browser.close()}
 })().catch(e=>{console.log(e.message.slice(0,500));process.exitCode=1})

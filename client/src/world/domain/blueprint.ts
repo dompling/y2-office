@@ -14,7 +14,9 @@ export interface Level {
   id:string; elevation:number; height:number; vertices:Record<string,Point>;
   walls:Wall[]; openings:Opening[]; floorFinish:string; items:Item[];
 }
+export interface Stair {at:Point;axis:"x"|"z"}
 export interface Blueprint {
+  stair?:Stair;
   schemaVersion:1; kind:"buildingBlueprint"; id:string; name:string; units:"mm";
   footprint:{width:number;depth:number};
   assets:{id:string;version:number;source:"fixture";size:Vec3}[];
@@ -71,7 +73,8 @@ export function parseBlueprint(value:unknown):Blueprint {
     if(e instanceof PlanError)throw e;
     throw new PlanError("root","需要可序列化的蓝图");
   }
-  fields(data,"root","schemaVersion kind id name units footprint assets levels spawn");
+  const hasStair=Object.hasOwn(data,"stair");
+  fields(data,"root","schemaVersion kind id name units footprint assets levels spawn"+(hasStair?" stair":""));
   need(data.schemaVersion===1,"schemaVersion","不支持此版本，请保留原件");
   need(data.kind==="buildingBlueprint"&&data.units==="mm","root","类型或单位无效");
   id(data.id,"id");
@@ -90,6 +93,15 @@ export function parseBlueprint(value:unknown):Blueprint {
     integer(a.version,a.id);vector(a.size,a.id,3,1);
   }
   const levels=index(data.levels,"levels",16);
+  if(hasStair){
+    const stair=data.stair!;
+    fields(stair,"stair","at axis");
+    point(stair.at,"stair.at");
+    need(stair.axis==="x"||stair.axis==="z","stair","方向无效");
+    need(stair.at.every(v=>v%100===0),"stair","请按 10 厘米吸附");
+    need(levels.size===2&&levels.get("L0")?.elevation===0&&levels.get("L0")?.height===3000&&
+      levels.get("L1")?.elevation===3000,"stair","楼梯需要连续的两层");
+  }
   fields(data.spawn,"spawn","level at");
   need(levels.has(data.spawn.level),"spawn.level","楼层不存在");
   point(data.spawn.at,"spawn.at");

@@ -1,7 +1,8 @@
 import {useEffect,useMemo,useRef,useState} from "react";
 import {uses,type Point} from "../domain/blueprint";
 import type {Command} from "../domain/draft";
-import {adjust,selectPart,assignUse,draw,outline,sample,segment,validateRoom,workshop,type Tool} from "./room";
+import {adjust,selectPart,assignUse,draw,outline,sample,segment,workshop,type Tool} from "./room";
+import {copyStorey,prepareBuilding} from "./storeys";
 import {mountWalk} from "./view";
 
 const tools={wall:"画墙",door:"装门",window:"开窗",chair:"放椅",adjust:"调整",use:"用途",erase:"拆除"};
@@ -29,7 +30,23 @@ export function Workshop({onExit}:{onExit:()=>void}){
   const [confirmExit,setConfirmExit]=useState(false);
   const [walking,setWalking]=useState(false);
   const keys=useRef(new Set<string>());
-  const l=snapshot.blueprint.levels[0]!;
+  const [index,setIndex]=useState(0),[stairMode,setStairMode]=useState(false);
+  const [axis,setAxis]=useState<"x"|"z">("x");
+  const plan=snapshot.blueprint,upper=plan.levels[1],stair=plan.stair;
+  const floor=upper?index:0,l=plan.levels[floor]!;
+  function switchLevel(n:number){
+    setIndex(n);setStart(undefined);setSelected("");setTool("wall");setStairMode(false);
+    setError("");drag.current=null;
+  }
+  function addFloor(){
+    try{edit(copyStorey(l));switchLevel(1);setStairMode(true);}catch(e){setError(message(e));}
+  }
+  function placeStair(at:Point){
+    try{
+      edit([{type:"stair",level:"L0",stair:{at,axis}}]);
+      setStairMode(false);
+    }catch(e){setError(message(e));}
+  }
   const wall=l.walls.find(w=>w.id===selected),cut=l.openings.find(o=>o.id===selected);
   const size=wall?segment(l,wall).length:cut?.width;
   function resize(length:number,height?:number){
@@ -53,18 +70,19 @@ export function Workshop({onExit}:{onExit:()=>void}){
     let dispose:(()=>void)|undefined;
     try{
       const candidate=session.prepare()!;
-      const {points}=validateRoom(l,candidate.preview);
-      dispose=mountWalk(canvas.current!,candidate.preview,points,keys.current,setAction);
+      const building=prepareBuilding(plan,candidate.preview);
+      dispose=mountWalk(canvas.current!,building,building.outlines![0]!,keys.current,setAction);
       if(!candidate.commit())throw Error("草稿已变更");
       return dispose;
     }catch(e){
       dispose?.();setError(message(e));setWalking(false);
     }
-  },[walking,session,l]);
+  },[walking,session,plan]);
   function edit(op:Command[]|"undo"|"redo"){
     const next=session.edit(snapshot,op);
     setSnapshot(next);setError("");setStart(undefined);
-    return next.blueprint.levels[0]!;
+    if(!next.blueprint.levels[1]&&index)switchLevel(0);
+    return next.blueprint.levels[floor]??next.blueprint.levels[0]!;
   }
   function tap(p:Point){
     try{
@@ -79,7 +97,7 @@ export function Workshop({onExit}:{onExit:()=>void}){
   }
   function exit(){
     if(walking){setWalking(false);return;}
-    if(!l.walls.length&&!l.items.length)onExit();
+    if(!upper&&!l.walls.length&&!l.items.length)onExit();
     else setConfirmExit(!confirmExit);
   }
   return <dialog ref={modal} aria-label="自由建造" className="y2-workshop"
@@ -113,14 +131,23 @@ export function Workshop({onExit}:{onExit:()=>void}){
         <button key={key} onPointerDown={e=>{e.currentTarget.setPointerCapture(e.pointerId);keys.current.add(key);}}
           onPointerUp={()=>keys.current.delete(key)} onPointerCancel={()=>keys.current.delete(key)}
           onLostPointerCapture={()=>keys.current.delete(key)}>{title}</button>)}
-        <button className="primary" disabled={action==="靠近椅子正面"} onClick={()=>keys.current.add("e")}>{action}</button>
-      </nav><small>拖动画面环顾 · 按住屏幕按钮或 WASD 移动 · E 坐下或起身</small>
+        <button className="primary" disabled={action==="靠近椅子正面"||action==="楼梯通行中"} onClick={()=>keys.current.add("e")}>{action}</button>
+      </nav><small>拖动画面环顾 · 按住屏幕按钮或 WASD 移动 · E 交互 · 靠近梯口上下楼</small>
     </>:<>
-      <nav>{(Object.keys(tools) as Tool[]).map(k=><button key={k} aria-pressed={tool===k}
-        onClick={()=>{setTool(k);setSelected("");setStart(undefined);setError("");}}>{tools[k]}</button>)}
+      <nav>
+        <button aria-pressed={floor===0} onClick={()=>switchLevel(0)}>一层</button>
+        {upper?<><button aria-pressed={floor===1} onClick={()=>switchLevel(1)}>二层</button>
+          <button aria-pressed={stairMode} onClick={()=>{setStairMode(!stairMode);setStart(undefined);setSelected("");setError("");}}>楼梯</button>
+          {stairMode&&<><button onClick={()=>setAxis(axis==="x"?"z":"x")}>{axis==="x"?"楼梯朝右":"楼梯朝上"} ↻</button>
+            {stair&&<button onClick={()=>edit([{type:"stair",level:"L0",stair:null}])}>拆除楼梯</button>}</>}
+          {floor===1&&<button onClick={()=>{edit([{type:"upper",level:"L0",floor:null}]);switchLevel(0);}}>移除二层和楼梯</button>}
+        </>:<button disabled={!room} onClick={addFloor}>复制到二层</button>}
+      </nav>
+      <nav>{(Object.keys(tools) as Tool[]).map(k=><button key={k} aria-pressed={!stairMode&&tool===k}
+        onClick={()=>{setStairMode(false);setTool(k);setSelected("");setStart(undefined);setError("");}}>{tools[k]}</button>)}
         {tool==="chair"&&<button onClick={()=>setYaw((yaw+90)%360)}>朝向 {["↓","→","↑","←"][yaw/90]} ↻</button>}
         <button onClick={()=>edit("undo")}>撤销</button><button onClick={()=>edit("redo")}>重做</button>
-        {!l.walls.length&&!l.items.length&&<button onClick={()=>{edit(sample());setTool("erase");}}>示例书房</button>}
+        {!upper&&!l.walls.length&&!l.items.length&&<button onClick={()=>{edit(sample());setTool("erase");}}>示例书房</button>}
       </nav>
       {tool==="use"&&<nav>{uses.map(u=><button key={u} aria-pressed={u===use} onClick={()=>setUse(u)}>{u}</button>)}</nav>}
       {tool==="adjust"&&size!==undefined&&<nav>
@@ -130,10 +157,10 @@ export function Workshop({onExit}:{onExit:()=>void}){
         {cut&&<><button onClick={()=>resize(size,cut.height-100)}>降低</button>
           <span>高 {cut.height/1000} m</span><button onClick={()=>resize(size,cut.height+100)}>加高</button></>}
       </nav>}
-      <div>{error?<span role="alert" style={{color:"#a73924"}}>{error}</span>:instructions[tool]}</div>
+      <div>{error?<span role="alert" style={{color:"#a73924"}}>{error}</span>:stairMode?"点击楼梯中心，两层均需预留 5 × 1.1 米，箭头指向上层":instructions[tool]}</div>
       <svg viewBox="-200 -200 8400 7400" aria-label="建造平面图" style={{cursor:"crosshair"}}
         onPointerDown={e=>{
-          if(tool!=="adjust"||!e.isPrimary)return;
+          if(stairMode||tool!=="adjust"||!e.isPrimary)return;
           const at=locate(e.currentTarget,e.clientX,e.clientY);
           try{
             const id=selectPart(l,at);
@@ -154,7 +181,8 @@ export function Workshop({onExit}:{onExit:()=>void}){
           const m=e.currentTarget.getScreenCTM();
           if(!m)return;
           const {x,y}=new DOMPoint(e.clientX,e.clientY).matrixTransform(m.inverse());
-          if(x>=0&&x<=8000&&y>=0&&y<=7000)tap([Math.round(x/500)*500,Math.round(y/500)*500]);
+          if(stairMode)return placeStair([Math.round(x/100)*100,Math.round(y/100)*100]);
+          if(x>=-200&&x<=8200&&y>=-200&&y<=7200)tap([Math.round(x/500)*500,Math.round(y/500)*500]);
         }}>
         <defs><pattern id="plot-grid" width="500" height="500" patternUnits="userSpaceOnUse">
           <path d="M500 0H0V500" stroke="#92ad9d" strokeWidth="14" fill="none"/></pattern></defs>
@@ -178,7 +206,13 @@ export function Workshop({onExit}:{onExit:()=>void}){
           <rect x="-250" y="-250" width="500" height="500" rx="70" fill="#197a73"/>
           <path d="M-200 -180H200" stroke="#e8fffa" strokeWidth="55"/><circle cy="800" r="90" fill="#197a73"/>
         </g>)}
-        <text x="4000" y="6000" textAnchor="middle" fontSize="280" fill="#155e53">▲ 起点</text>
+        {stair&&<g transform={`translate(${stair.at.join(" ")}) rotate(${stair.axis==="x"?0:-90})`}>
+          <rect x="-2500" y="-550" width="5000" height="1100" fill="#41796e" opacity=".25"/>
+          <rect x="-1800" y="-500" width="3600" height="1000" fill="#fff4d3"/>
+          {Array.from({length:19},(_,i)=><path key={i} d={`M${i*200-1800} -500v1000`} stroke="#956c42" strokeWidth="23"/>)}
+          <path d="M-2100 0H2100l-360 -290M2100 0l-360 290" stroke="#0d5b54" fill="none" strokeWidth="85"/>
+        </g>}
+        {floor===0&&<text x="4000" y="6000" textAnchor="middle" fontSize="280" fill="#155e53">▲ 起点</text>}
         {start&&<circle cx={start[0]} cy={start[1]} r="140" fill="#dc622f"/>}
       </svg>
       <small>{room?room.rooms.length+" 间 · "+room.area+" m²（墙中线）":"8 × 7 米"} · 每格 0.5 米 · 橙门蓝窗 · 草稿仅本次有效</small>

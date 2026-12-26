@@ -2,7 +2,7 @@ import * as T from "three";
 import {walker,type Preview} from "./room";
 import type {Point} from "../domain/blueprint";
 
-export function buildScene({parcel}:Preview,points:Point[]){
+export function buildScene({parcel,flight,outlines}:Preview,points:Point[]){
   const scene=new T.Scene();
   scene.background=new T.Color(0xbadbdc);
   const cube=new T.BoxGeometry();
@@ -16,17 +16,46 @@ export function buildScene({parcel}:Preview,points:Point[]){
     mesh.position.set(x,y,z);mesh.scale.set(w,h,d);parent.add(mesh);
   }
   box(scene,4,-.06,3.5,24,.1,24,0x83a386);
-  const floor=new T.ShapeGeometry(new T.Shape(points.map(([x,z])=>new T.Vector2(x/1000,-z/1000))));
-  const deck=new T.Mesh(floor,material(0xd6aa79));
-  deck.rotation.x=-Math.PI/2;scene.add(deck);
+  const slabs:T.BufferGeometry[]=[];
+  function slab(loop:Point[],height:number,roof=false){
+    const shape=new T.Shape(loop.map(([x,z])=>new T.Vector2(x/1000,-z/1000)));
+    if(!roof&&height>0&&flight){
+      const hole=new T.Path();
+      const corners=[flight.point(-1.8,-.5),flight.point(1.8,-.5),flight.point(1.8,.5),flight.point(-1.8,.5)];
+      corners.forEach(([x,z],i)=>i?hole.lineTo(x,-z):hole.moveTo(x,-z));
+      hole.closePath();shape.holes.push(hole);
+    }
+    const geo=new T.ExtrudeGeometry(shape,{depth:.1,bevelEnabled:false});
+    slabs.push(geo);
+    const mesh=new T.Mesh(geo,material(roof?0xd6ddcf:0xd6aa79));
+    mesh.rotation.x=-Math.PI/2;mesh.position.y=roof?height:height-.1;
+    mesh.name=roof?"roof":"deck";scene.add(mesh);
+  }
+  const loops=outlines??[points];
+  loops.forEach((loop,i)=>slab(loop,i*3));
+  slab(loops[loops.length-1]!,loops.length*3,true);
+  if(flight){
+    const east=flight.axis==="x";
+    for(let i=0;i<18;i++){
+      const [x,z]=flight.point(-1.7+i*.2),h=(i+1)/6;
+      box(scene,x,h/2,z,east ? .2:1,h,east?1:.2,i%2?0xb88655:0xc4976c);
+    }
+    for(const side of [-.49,.49]){
+      const [x,z]=flight.point(0,side);
+      box(scene,x,3.48,z,east?3.6:.04,.96,east ? .04:3.6,0x376661);
+      box(scene,x,1.5,z,east?3.6:.04,3,east ? .04:3.6,0xdbd8be);
+    }
+    const [x,z]=flight.point(-1.8);
+    box(scene,x,3.48,z,east ? .04:1,.96,east?1:.04,0x376661);
+  }
   for(const s of parcel.solids){
     if(s.kind!=="wall")continue;
     box(scene,(s.x0+s.x1)/2,(s.bottom+s.top)/2,(s.z0+s.z1)/2,
       s.x1-s.x0,s.top-s.bottom,s.z1-s.z0,s.x1-s.x0>.12?0xfff1d6:0xdce5d9);
   }
-  for(const {support:[x,,z],yaw} of parcel.slots){
+  for(const {support:[x,y,z],yaw} of parcel.slots){
     const chair=new T.Group();
-    chair.position.set(x,0,z);chair.rotation.y=yaw;scene.add(chair);
+    chair.position.set(x,y-.45,z);chair.rotation.y=yaw;scene.add(chair);
     box(chair,0,.4,0,.5,.1,.5,0x197a73);
     box(chair,0,.65,-.22,.5,.4,.06,0x26756e);
     for(const a of [-.2,.2])for(const b of [-.2,.2])box(chair,a,.175,b,.05,.35,.05,0x784431);
@@ -34,7 +63,7 @@ export function buildScene({parcel}:Preview,points:Point[]){
   scene.add(new T.HemisphereLight(0xffffff,0xf3d7bb,1.8));
   const sun=new T.DirectionalLight(0xfff3d9,1.5);
   sun.position.set(4,8,3);scene.add(sun);
-  return {scene,dispose(){cube.dispose();floor.dispose();materials.forEach(m=>m.dispose());}};
+  return {scene,dispose(){cube.dispose();slabs.forEach(g=>g.dispose());materials.forEach(m=>m.dispose());}};
 }
 
 export function mountWalk(canvas:HTMLCanvasElement,preview:Preview,points:Point[],
@@ -54,10 +83,12 @@ export function mountWalk(canvas:HTMLCanvasElement,preview:Preview,points:Point[
     const axis=(a:string,b:string)=>Number(keys.has(a))-Number(keys.has(b));
     player.move(axis("w","s")*1.9*dt,axis("a","d")*2*dt);
     if(keys.delete("e"))player.interact();
+    player.advance(dt);
     const p=player.pose();
+    canvas.dataset.floor=String(player.floor()+1);
     camera.position.set(p.x,p.y,p.z);
     camera.rotation.set(pitch,p.yaw,0,"YXZ");
-    const next=p.seated?"起身":p.canSit?"坐下":"靠近椅子正面";
+    const next=player.climbing()?"楼梯通行中":player.stairReady()?(player.floor()?"下楼":"上楼"):p.seated?"起身":p.canSit?"坐下":"靠近椅子正面";
     if(next!==label){label=next;status(label);}
     renderer.render(model.scene,camera);
     frame=requestAnimationFrame(render);

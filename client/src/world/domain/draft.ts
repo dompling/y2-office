@@ -1,6 +1,9 @@
 import {parseBlueprint,PlanError,type Blueprint,type Level,type Point,type Wall,type Item,type Opening} from "./blueprint";
 
 export type Command={level:string}&(
+  | {type:"upper";floor:Level|null}
+  | {type:"stair";stair:Blueprint["stair"]|null}
+  | {type:"restore";blueprint:Blueprint}
   | {type:"structure";structure:Pick<Level,"vertices"|"walls"|"openings">}
   | {type:"uses";entries:NonNullable<Level["uses"]>}
   | {type:"vertex";id:string;at:Point}
@@ -15,6 +18,25 @@ function apply(data:Blueprint,c:Command){
   const level=data.levels.find(l=>l.id===c.level);
   if(!level)throw new PlanError(c.level,"楼层不存在");
   switch(c.type){
+    case "restore":{
+      const plan=parseBlueprint(c.blueprint);
+      if(plan.id!==data.id)throw new PlanError("id","草稿地块不匹配");
+      delete data.stair;Object.assign(data,plan);break;
+    }
+    case "upper":
+      if(data.levels[0]?.id!=="L0"||c.level!=="L0")throw new PlanError("level","请选择一层");
+      if(c.floor){
+        if(data.levels.length!==1||c.floor.id!=="L1")throw new PlanError("level","二层已存在或编号无效");
+        data.levels.push(c.floor);
+      }else{
+        if(data.levels.length!==2||data.levels[1]?.id!=="L1")throw new PlanError("level","没有可移除的二层");
+        data.levels.pop();delete data.stair;
+      }
+      break;
+    case "stair":
+      if(c.stair)data.stair=c.stair;
+      else delete data.stair;
+      break;
     case "structure":
       level.vertices=c.structure.vertices;level.walls=c.structure.walls;level.openings=c.structure.openings;break;
     case "uses":level.uses=c.entries;break;

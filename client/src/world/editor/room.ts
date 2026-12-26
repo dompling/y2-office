@@ -5,9 +5,10 @@ import {createWorldSession} from "../runtime/session";
 import type {prepareParcel} from "../runtime/parcel";
 
 export {outline,segment};
-export type Preview=NonNullable<ReturnType<typeof prepareParcel>>;
+import type {Flight} from "./storeys";
+export type Preview=NonNullable<ReturnType<typeof prepareParcel>>&{flight?:Flight;outlines?:Point[][]};
 export type Tool="adjust"|"use"|"wall"|"door"|"window"|"chair"|"erase";
-const level="L0";
+
 export function workshop(){
   const session=createWorldSession("workshop",{enabled:true});
   const plot=emptyPlot("site","小院",8000,7000);
@@ -21,7 +22,7 @@ export function workshop(){
 
 const distance=(a:Point,b:Point)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
 export function draw(l:Level,tool:Exclude<Tool,"adjust"|"use">,p:Point,start?:Point,yaw=0):Command[]{
-  const id=tool+"-"+p.join("-");
+  const id=l.id+"-"+tool+"-"+p.join("-");
   if(tool==="wall"){
     if(!start||distance(p,start)===0)throw Error("请选择另一个端点");
     if(start[0]!==p[0]&&start[1]!==p[1])throw Error("请沿横向或纵向画墙");
@@ -33,10 +34,10 @@ export function draw(l:Level,tool:Exclude<Tool,"adjust"|"use">,p:Point,start?:Po
   }
   if(tool==="chair"){
     if(l.items.some(i=>distance(i.at,p)<500))throw Error("椅子位置重叠");
-    return [{type:"place",level,item:{id,asset:"demo-chair",version:1,at:p,yaw,
+    return [{type:"place",level:l.id,item:{id,asset:"demo-chair",version:1,at:p,yaw,
       slots:[{id:"sit",verb:"sit",local:[0,450,0],approach:[0,0,800]}]}}];
   }
-  const remove=(key:string):Command=>({type:"remove",level,id:key});
+  const remove=(key:string):Command=>({type:"remove",level:l.id,id:key});
   if(tool==="erase"){
     const item=l.items.find(i=>distance(i.at,p)<350);
     if(item)return [remove(item.id)];
@@ -73,13 +74,15 @@ export function sample():Command[]{
   return commands;
 }
 
-export function validateRoom(l:Level,{parcel,navigation}:Preview){
+export function validateRoom(l:Level,{parcel,navigation,flight}:Preview,floor=0){
+  const base=parcel.levels[floor]!.y;
+  const slots=parcel.slots.filter(s=>s.floor===floor);
   const room=outline(l);
-  if(!l.openings.some(o=>o.type==="door"))throw Error("房间缺少入口，请在墙上加门");
-  const [sx,,sz]=parcel.spawn.at;
-  const free=(x:number,z:number)=>navigation.free(0,x,z);
-  if(!free(sx,sz)||inside(room.points,sx,sz))throw Error("请在起点外侧留出庭院");
-  for(const s of parcel.slots){
+  if(!floor&&!l.openings.some(o=>o.type==="door"))throw Error("房间缺少入口，请在墙上加门");
+  const [sx,sz]=floor?flight!.high:[parcel.spawn.at[0],parcel.spawn.at[2]] as Point;
+  const free=(x:number,z:number)=>navigation.free(floor,x,z);
+  if(!free(sx,sz)||!floor&&inside(room.points,sx,sz))throw Error("请在起点外侧留出庭院");
+  for(const s of slots){
     const [x,,z]=s.support,[ax,,az]=s.approach;
     if(!inside(room.points,x,z)||!inside(room.points,ax,az)||!free(ax,az))
       throw Error("请给室内椅子前方留出起身空间");
@@ -91,7 +94,7 @@ export function validateRoom(l:Level,{parcel,navigation}:Preview){
     }
     for(let k=0;k<=20;k++){
       const px=x+(ax-x)*k/20,pz=z+(az-z)*k/20;
-      if(parcel.solids.some(b=>b.id!==s.item&&b.bottom<1.8&&px>b.x0-.2&&px<b.x1+.2&&pz>b.z0-.2&&pz<b.z1+.2))
+      if(flight?.blocks(px,pz)||parcel.solids.some(b=>b.floor===floor&&b.id!==s.item&&b.bottom<base+1.8&&px>b.x0-.2&&px<b.x1+.2&&pz>b.z0-.2&&pz<b.z1+.2))
         throw Error("椅子前方有障碍");
     }
   }
@@ -110,33 +113,54 @@ export function validateRoom(l:Level,{parcel,navigation}:Preview){
     const r=[...pending][0]!;
     throw Error("从起点无法进屋 · "+(r.use||"房间 "+(room.rooms.indexOf(r)+1))+" 不可达，请检查门口净空");
   }
-  for(const {approach:[x,,z]} of parcel.slots)
+  if(!floor&&flight&&!seen.has(flight.low.map(v=>Math.round(v*10)).join()))throw Error("楼梯入口不可达");
+  for(const {approach:[x,,z]} of slots)
     if(!seen.has([Math.round(x*10),Math.round(z*10)].join()))throw Error("椅子不可达");
   return room;
 }
 
-export function walker({parcel,navigation}:Preview){
+export function walker({parcel,navigation,flight}:Preview){
+  let floor=0,progress:number|null=null;
+  function stairReady(){
+    if(!flight||seat||progress!==null)return false;
+    const [a,b]=floor?flight.high:flight.low;
+    return Math.hypot(x-a,z-b)<.45&&[1,2,3,4].every(i=>navigation.free(floor,x+(a-x)*i/4,z+(b-z)*i/4));
+  }
   let [x,,z]=parcel.spawn.at,y=1.58,yaw=0;
   let seat:typeof parcel.slots[number]|undefined;
   function nearby(){
-    return parcel.slots.find(({approach:[a,,b]})=>Math.hypot(x-a,z-b)<.35&&
-      [1,2,3,4].every(i=>navigation.free(0,x+(a-x)*i/4,z+(b-z)*i/4)));
+    return parcel.slots.find(({approach:[a,,b],floor:f})=>f===floor&&Math.hypot(x-a,z-b)<.35&&
+      [1,2,3,4].every(i=>navigation.free(floor,x+(a-x)*i/4,z+(b-z)*i/4)));
   }
   return {
     pose:()=>({x,y,z,yaw,seated:!!seat,canSit:!!nearby()}),
+    floor:()=>floor,climbing:()=>progress!==null,stairReady,
+    advance(dt:number){
+      if(progress===null||!flight)return;
+      progress=Math.min(1,progress+Math.max(0,dt)/2.6);
+      const d=(floor?1-progress:progress)*4.4;
+      [x,z]=flight.point(d-2.2);
+      y=1.58+3*Math.max(0,Math.min(1,(d-.4)/3.6));
+      if(progress===1){floor=1-floor;progress=null;}
+    },
     move(forward:number,turn:number){
+      if(progress!==null)return;
       yaw+=turn;
       if(seat)return;
       const count=Math.ceil(Math.abs(forward)/.04);
       for(let i=0;i<count;i++){
         const nx=x-Math.sin(yaw)*forward/count,nz=z-Math.cos(yaw)*forward/count;
-        if(navigation.free(0,nx,z))x=nx;
-        if(navigation.free(0,x,nz))z=nz;
+        if(navigation.free(floor,nx,z))x=nx;
+        if(navigation.free(floor,x,nz))z=nz;
       }
     },
     interact(){
+      if(progress!==null)return;
+      if(flight&&stairReady()){
+        progress=0;yaw=(flight.axis==="x"?-Math.PI/2:0)+(floor?Math.PI:0);return;
+      }
       if(seat){
-        [x,,z]=seat.approach;y=1.58;seat=undefined;
+        [x,,z]=seat.approach;y=parcel.levels[floor]!.y+1.58;seat=undefined;
       }else{
         seat=nearby();
         if(seat){[x,y,z]=seat.support;y+=.75;yaw=seat.yaw+Math.PI;}
@@ -146,6 +170,7 @@ export function walker({parcel,navigation}:Preview){
 }
 
 function unique(l:Level,prefix:string){
+  prefix=l.id+"-"+prefix;
   const ids=new Set([...l.walls,...l.openings,...l.items].map(o=>o.id));
   let i=1;
   while(ids.has(prefix+i))i++;
@@ -154,7 +179,7 @@ function unique(l:Level,prefix:string){
 function structure(l:Level):Command[]{
   graph(l);
   const {vertices,walls,openings}=l;
-  return [{type:"structure",level,structure:{vertices,walls,openings}}];
+  return [{type:"structure",level:l.id,structure:{vertices,walls,openings}}];
 }
 export function assignUse(l:Level,p:Point,use:typeof uses[number]):Command[]{
   const has=(points:Point[],[x,z]:Point)=>inside(points,x/1000,z/1000);
@@ -162,7 +187,7 @@ export function assignUse(l:Level,p:Point,use:typeof uses[number]):Command[]{
   if(!room)throw Error("请点击房间内部");
   const entries=(l.uses??[]).filter(u=>!has(room.points,u.at));
   entries.push({at:room.anchor,use});
-  return [{type:"uses",level,entries}];
+  return [{type:"uses",level:l.id,entries}];
 }
 export function selectPart(l:Level,p:Point){
   for(const w of l.walls){
@@ -231,7 +256,7 @@ export function adjust(l:Level,id:string,change:{to?:Point;length?:number;height
       if(!target)throw Error("移动会改变已标注的房间边界，请分步调整");
       return {...u,at:target.anchor};
     });
-    commands.push({type:"uses",level,entries});
+    commands.push({type:"uses",level:l.id,entries});
   }
   return commands;
 }
