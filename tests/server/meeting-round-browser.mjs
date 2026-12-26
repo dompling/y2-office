@@ -93,8 +93,12 @@ try{
   if(await specific.count())await native(specific.first());
   else if(await page.getByRole("button",{name:"打开讨论中的任务「"+title+"」详情"}).count())await native(page.getByRole("button",{name:"打开讨论中的任务「"+title+"」详情"}).first());
   await page.getByText("派发或代理任务失败",{exact:false}).first().waitFor({timeout:20000});
+  const summary=page.locator("details > summary").filter({hasText:"本人回执 1/6"}).first();
+  await summary.waitFor({timeout:10000});
+  check("失败默认折叠且摘要保留真实人数",!(await summary.evaluate(el=>el.parentElement.open))&&!(await page.locator("body").innerText()).includes("代理自报：网络异常"),{});
+  await native(summary);
   const body=await page.locator("body").innerText();
-  check("部分派发失败、已验证报到、未接入角色、代理自报未核验均真实显示",body.includes("隔离网络失败")&&body.includes("多啦A：本人已回执")&&body.includes("代理自报派发接受（未核验实际收件）")&&body.includes("Gemini：不可用")&&body.includes("大宝：不可用")&&!body.includes("老板已喊人开会"),{});
+  check("部分派发失败、已验证报到、未接入角色、代理自报未核验均真实显示",body.includes("代理自报：网络异常")&&!body.includes("隔离网络失败")&&body.includes("多啦A：本人已回执")&&body.includes("代理自报派发接受（未核验实际收件）")&&body.includes("Gemini：不可用")&&body.includes("大宝：不可用")&&!body.includes("老板已喊人开会"),{});
   check("旧轮意见留历史、真实本轮无意见计数为零",body.includes("上一轮旧意见不计入本轮")&&body.includes("上一轮")&&body.includes("本轮 0 条"),{});
   await snap("partial-history");
   check("重开保留旧结论但必须标成上一轮历史，不能显示为本轮结论",body.includes("上一轮旧结论")&&body.includes("上一轮结论（历史）"),{});

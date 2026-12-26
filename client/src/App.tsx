@@ -1267,8 +1267,7 @@ export function App() {
         {/* 代理启动、自报派发与本人回执是不同状态；历史确认不升级。 */}
         {task.meetingTriggerStatus === "started" && task.meetingCallConfirmedAt && (
           <p className="mt-2 text-xs font-bold text-[var(--mint)]">
-            可联系成员均已本人回执（{formatTime(task.meetingCallConfirmedAt)} 确认
-            {task.meetingCallNote ? `：${task.meetingCallNote}` : ""}），意见回来记在这里。
+            可联系成员均已本人回执（{formatTime(task.meetingCallConfirmedAt)} 确认）。
             {info.expired && !readOnly && (
               <button
                 type="button"
@@ -1301,7 +1300,16 @@ export function App() {
             )}
           </div>
         )}
-        {task.meetingCallNote && !task.meetingCallConfirmedAt && (<p className="mt-2 whitespace-pre-wrap break-words text-xs text-[var(--dim)]">{task.meetingCallNote}</p>)}
+        {task.meetingCallNote && (
+          <details key={task.discussionStartedAt + "/" + task.meetingKickCount}
+            className="mt-2 rounded-xl bg-[var(--surface)] px-3 text-xs">
+            <summary className="cursor-pointer py-3 font-bold">
+              {task.meetingTargetCount > 0 && `本人回执 ${task.meetingTargetReplies}/${task.meetingTargetCount} · `}
+              派发详情
+            </summary>
+            <p className="whitespace-pre-wrap break-words pb-3 leading-relaxed">{task.meetingCallNote}</p>
+          </details>
+        )}
         {task.meetingTriggerStatus === "pending" && (
           <p className="mt-2 text-xs font-bold text-[var(--warning-ink)]">正在触发老板去喊人开会……</p>
         )}
