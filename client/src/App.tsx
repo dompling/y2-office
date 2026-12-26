@@ -718,7 +718,7 @@ export function App() {
   const tasks = useMemo(() => data?.tasks ?? [], [data]);
   const taskBoardRows=useMemo(()=>data?currentTaskBoardRows(tasks):undefined,[data,tasks]);
   const liveFeedEnabled=useMemo(()=>resolveLiveFeedEnabled(typeof window!=="undefined"?window.location.search:""),[]);
-  const liveFeedItems=useMemo(()=>liveFeedEnabled&&data?buildLiveFeed({tasks:data.tasks,announcements:data.announcements,speeches:data.speeches.filter(s=>s.source==="verified"&&s.currentRound),activity:data.activity}):[],[liveFeedEnabled,data]);
+  const liveFeedItems=useMemo(()=>liveFeedEnabled&&data?buildLiveFeed({tasks:data.tasks,announcements:data.announcements,speeches:data.speeches.filter(s=>(s.source==="verified"||s.source==="owner")&&s.currentRound),activity:data.activity}):[],[liveFeedEnabled,data]);
 
   const stats = useMemo(
     () => ({

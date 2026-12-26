@@ -143,5 +143,6 @@ MODE=world 实际7模型原生点击场景人物而非DOM测试键，验证显�
 ### AI-004 会议派发与当前轮本人回执（正式平台仍待验）
 - 回归缺口：旧测试只看启动/任意说明确认和 task 级意见数；未覆盖四人均派发失败、部分失败、旧意见压掉新轮重试、旧轮迟到、代理转述冒充本人。不得用 spawnTask ok 或代理自报 accepted 当作送达；当前轮只有可信 runtime 身份主动回执才标记本人回应。
 - 自动入口：有项目依赖时运行 bun tests/server/meeting-round.mjs（真实 Bun SQLite、Drizzle shipped schema 和 Actions；SDK 定义和外部代理只用隔离夹具，不发真实消息），以及 bun tests/server/encounter-identity.mjs。覆盖完整失败、逐目标补派、未接入、权限拒绝、冒名、同轮幂等、迟到轮/attempt/token、同时看门狗、慢代理回调、超时、重开、旧记录保留、提意见/报到/定结论/认领/交汇报。
+- 浏览器专项：用公开 Bun 编译产物目录 MEETING_PUBLIC_OUT、证据目录 MEETING_EVIDENCE、DEVICE=desktop/mobile 运行 bun tests/server/meeting-round-browser.mjs（需要 Playwright Chromium，实际 App + 隔离 SQLite Actions RPC，故意隔离 3D chunk；不算实体 WebGL 或正式 Space 验收）。
 - 复查：任务卡明确本人回执、代理自报未核验实际收件、失败原因和不可用角色，老板代录保留原文并标转述，历史意见不计本轮；刷新不丢失。本轮 roundStartedAt 来自 discussionStartedAt；旧客户端缺轮次或逐目标报告应显式刷新，不允许静默升级旧数据。
 - 正式人工验收：仅在授权实际 Muse 员工测试连接下确认真正发件与运行时本人收到并回复，核对当前构建、任务ID/轮次/尝试/成员、实际发件、回执身份、任务卡逐字内容、失败时无假成功气泡，不在正式 Space 写隔离测试任务。本地夹具通过不代表该项已验。

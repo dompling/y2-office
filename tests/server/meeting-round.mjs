@@ -134,6 +134,15 @@ try{
    const office=await api("getOffice",owner,{});assert.ok(office.speeches.some(s=>s.authorName==="Hana"&&s.source==="verified"&&s.currentRound&&s.body==="Hana 原话"&&s.taskId===t.id));
    assert.match(full.meetingCallNote,/大宝：不可用/);await noFake();
   });
+  await run("普通老板本人发言与代理转述区分；没有任务上下文不产生会议回执",async()=>{
+   await reset();const t=await create();
+   await api("recordSpeech",owner,{body:"老板原话"});
+   await api("recordSpeech",owner,{body:"代记原话",authorMemberId:2});
+   const data=await api("getOffice",owner,{});
+   assert.ok(data.speeches.some(s=>s.source==="owner"&&s.currentRound&&s.body==="老板原话"&&s.taskId===null));
+   assert.ok(data.speeches.some(s=>s.source==="transcribed"&&s.authorName==="老板安静"&&s.body.includes("转述自 Hana")));
+   assert.deepEqual((await get(t.id)).meetingVerifiedMemberIds,[]);
+  });
   await run("无权限、伪造目标、未知连接、没有轮次均拒绝；老板转述不记本人",async()=>{
    await reset();const t=await create();
    await assert.rejects(()=>opinion(t,peer(viewerIds.a,"read"),"无权限"),/已验证身份/);

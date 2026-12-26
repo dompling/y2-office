@@ -254,8 +254,8 @@ async function kickMeeting(ctx: Ctx, task: TaskRow, options: KickOptions = {}): 
   if(skipped) return {status:"started",error:""};
   const routeError="没有已配置且在线的可识别员工连接；未派发消息。";
   const claimed=await db.update(schema.tasks).set({meetingTriggerStatus:noRoute?"failed":"pending",meetingTriggerError:noRoute?routeError:"",meetingTriggerAt:new Date(),meetingToken:token,
-    meetingKickCount:kickCount,meetingCallNote:JSON.stringify(state),meetingCallConfirmedAt:allRoutedVerified(task,verified)?task.meetingCallConfirmedAt:null})
-    .where(and(roundWhere(task),eq(schema.tasks.status,"discussing"),eq(schema.tasks.meetingKickCount,task.meetingKickCount),eq(schema.tasks.meetingCallNote,task.meetingCallNote))).returning();
+    meetingKickCount:kickCount,meetingCallNote:JSON.stringify(state),meetingCallConfirmedAt:targets.some(t=>t.routable)&&targets.filter(t=>t.routable).every(t=>verified.has(t.memberId))?task.meetingCallConfirmedAt:null})
+    .where(and(roundWhere(task),eq(schema.tasks.status,"discussing"),eq(schema.tasks.meetingKickCount,task.meetingKickCount),eq(schema.tasks.meetingCallNote,task.meetingCallNote),task.meetingCallConfirmedAt?eq(schema.tasks.meetingCallConfirmedAt,task.meetingCallConfirmedAt):isNull(schema.tasks.meetingCallConfirmedAt))).returning();
   if (!claimed.length) return {status:"failed",error:"会议轮次或派发状态已变化，请刷新。"};
   if (noRoute) { await log(ctx, "「"+task.title+"」"+routeError); return {status:"failed",error:routeError}; }
 
