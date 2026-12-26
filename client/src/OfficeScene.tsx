@@ -5497,12 +5497,14 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             onClick={() =>
               react ? openPersonDetail(personId) : props.onSpeechClick?.(personId, speech)
             }
-            className="group-data-[scene-touch-active=true]/scene:pointer-events-none! absolute left-0 top-0 z-[6] max-w-[148px] rounded-xl rounded-bl-[4px] border bg-[var(--bubble-bg)] px-2 py-1 text-left text-[11px] font-medium leading-[1.35] text-[var(--text)] shadow-sm backdrop-blur-[3px] will-change-transform"
+            className="group-data-[scene-touch-active=true]/scene:pointer-events-none! absolute left-0 top-0 z-[6] max-w-[148px] rounded-xl rounded-bl-[4px] border bg-[var(--bubble-bg)] px-2 py-1 text-left text-[11px] font-medium leading-[1.35] text-[var(--text)] shadow-lg backdrop-blur-md backdrop-saturate-150 will-change-transform"
             style={{
               opacity: 0,
               display: "none",
-              borderColor: react ? `${person.color}80` : "rgba(41,72,58,0.18)",
-              borderWidth: 1,
+              // Frosted-glass mask; border/glow in the person's jacket colour.
+              borderColor: `${person.color}b3`,
+              borderWidth: 1.5,
+              boxShadow: `0 4px 18px ${person.color}40, inset 0 1px 0 rgba(255,255,255,.35)`,
             }}
           >
             <span className="bubble-pop line-clamp-2 block">{speech.text}</span>

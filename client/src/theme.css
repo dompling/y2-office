@@ -40,7 +40,7 @@
   --warning-solid:#914b08;
   --primary-solid:#225d9e;
   --link:#245f9f;
-  --bubble-bg:rgba(255,251,236,.92);
+  --bubble-bg:rgba(255,251,236,.55);
   --office-scroll-thumb:#938a79;
   --office-scroll-thumb-hover:#6b6252;
   --radius: 16px;
@@ -72,7 +72,7 @@
   --warning-solid:#96520b;
   --primary-solid:#205b9d;
   --link:#a6d1ff;
-  --bubble-bg:rgba(35,39,37,.96);
+  --bubble-bg:rgba(35,39,37,.52);
   --office-scroll-thumb:#8f9789;
   --office-scroll-thumb-hover:#bbc3b5;
 }
@@ -98,7 +98,7 @@
   --warning-solid:#96520b;
   --primary-solid:#205b9d;
   --link:#a6d1ff;
-  --bubble-bg:rgba(35,39,37,.96);
+  --bubble-bg:rgba(35,39,37,.52);
   --office-scroll-thumb:#8f9789;
   --office-scroll-thumb-hover:#bbc3b5;
   }
