@@ -183,7 +183,8 @@ export class MapSurroundings {
         fragmentShader: WATER_FRAG,
         transparent: false,
         depthWrite: true,
-        fog: true,
+        // ShaderMaterial without fog uniforms crashes renderer (fogColor).
+        fog: false,
       });
       const seaMesh = new THREE.Mesh(waterGeo, waterMat);
       seaMesh.name = "surroundings-island-sea";

@@ -67,3 +67,16 @@ test("Qingyu island surroundings stay strictly <= 5 DC, 0 texture VRAM, and disp
   s.dispose();
   assert.equal(scene.children.length, 0);
 });
+
+test("shader materials never enable fog without fog uniforms (fogColor crash)", () => {
+  for (const mapId of ["y2-office", "qingyu-island"]) {
+    const s = new MapSurroundings({ mapId, bounds: { x0: -8, x1: 8, z0: -8, z1: 8 }, oceanY: -0.51, theme: "light" });
+    s.group.traverse((o) => {
+      const m = (o as THREE.Mesh).material as THREE.Material | undefined;
+      if (m && (m as THREE.ShaderMaterial).isShaderMaterial) {
+        assert.equal((m as THREE.ShaderMaterial).fog, false, `${mapId} shader fog must be false`);
+      }
+    });
+    s.dispose();
+  }
+});
