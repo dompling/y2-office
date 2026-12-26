@@ -90,8 +90,19 @@ if(process.env.Y2_LIFE_ONLY==="1"){
   await press("暂停");await press("2F");await press("保存生活");
   await page.getByText(/需求和时间已存本机/).waitFor();
   await press("返回建造");await press("居民生活");
-  await page.locator("details summary").click();await page.getByText(/恢复生活进度/).waitFor();
-  console.log("seven residents + takeover + resume PASS");await page.close();continue;
+  await page.locator("details summary").filter({hasText:"生活记录"}).click();await page.getByText(/恢复生活进度/).waitFor();
+  await page.getByText(/安静 的游戏档案/).click();
+  await page.getByLabel("职业",{exact:true}).selectOption("工程师");
+  await page.getByLabel("偏好",{exact:true}).selectOption("咖啡");
+  await page.getByLabel("游戏记忆").fill("看过星空");await press("记录记忆");
+  await press("更正");await page.getByLabel("游戏记忆").fill("屋顶上看星空");await press("保存更正");
+  await press("返回建造");await press("本机蓝图");await press("保存新版本");await page.getByText("已保存版本 1").waitFor();
+  await page.reload();await page.addScriptTag({content:app});await press("主人");await press(label);
+  await press("本机蓝图");await press("恢复版本 1");await press("居民生活");
+  await page.getByText(/安静 的游戏档案 · 工程师/).click();
+  await page.getByText("屋顶上看星空",{exact:true}).waitFor();await press("删除记忆");
+  assert.equal(await page.getByText("屋顶上看星空",{exact:true}).count(),0);
+  console.log("seven residents + takeover + resume + profiles PASS");await page.close();continue;
 }
 if(process.env.Y2_STUDIO_ONLY==="1"){
   await press("森间模板");await page.getByText(/3 间 · 180/).waitFor();

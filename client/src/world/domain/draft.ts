@@ -4,7 +4,7 @@ export type Command={level:string}&(
   | {type:"asset";asset:Blueprint["assets"][number]}
   | {type:"upper";floor:Level|null}
   | {type:"stair";stair:Blueprint["stair"]|null}
-  | {type:"restore";blueprint:Blueprint}
+  | {type:"restore";blueprint:Blueprint;localKey?:string}
   | {type:"structure";structure:Pick<Level,"vertices"|"walls"|"openings">}
   | {type:"uses";entries:NonNullable<Level["uses"]>}
   | {type:"vertex";id:string;at:Point}
@@ -71,6 +71,14 @@ function apply(data:Blueprint,c:Command){
 // Local edit revision only. Never substitute this counter for a server CAS.
 export function createDraft(initial:unknown){
   let current=parseBlueprint(initial),revision=0;
+  // Browser-local life state follows undo/redo without entering portable JSON.
+  const localKeys=new WeakMap<Blueprint,string>();
+  const newKey=()=>globalThis.crypto.randomUUID();
+  function localKey(){
+    if(!localKeys.has(current))localKeys.set(current,newKey());
+    return localKeys.get(current)!;
+  }
+  localKey();
   const undo:Blueprint[]=[],redo:Blueprint[]=[];
   const read=()=>({revision,blueprint:structuredClone(current)});
   function check(expected:number){
@@ -83,13 +91,18 @@ export function createDraft(initial:unknown){
     return read();
   }
   return {
-    read,
+    read,localKey,
     commit(expected:number,commands:readonly Command[]){
       check(expected);
       if(!Array.isArray(commands)||!commands.length||commands.length>256)throw new PlanError("commands","操作数量无效");
       const candidate=structuredClone(current);
       for(const cmd of structuredClone(commands))apply(candidate,cmd);
       const next=parseBlueprint(candidate);
+      const restore=[...commands].reverse().find(c=>c.type==="restore");
+      if(restore?.type==="restore"){
+        if(restore.localKey&&/^[a-zA-Z0-9-]{1,64}$/.test(restore.localKey))localKeys.set(next,restore.localKey);
+        if(!localKeys.has(next))localKeys.set(next,newKey());
+      }else localKeys.set(next,localKey());
       undo.push(current);if(undo.length>40)undo.shift();
       redo.length=0;current=next;revision++;
       return read();

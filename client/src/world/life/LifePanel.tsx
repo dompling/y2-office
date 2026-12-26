@@ -1,10 +1,11 @@
+import {ResidentCard} from "./ResidentCard";
 import {useEffect,useRef,useState} from "react";
 import type {Preview} from "../editor/room";
 import {life,needs,type LifeSave} from "./simulation";
 
-export function LifePanel({preview,close}:{preview:Preview;close:()=>void}){
+export function LifePanel({preview,close,localKey}:{localKey:string;preview:Preview;close:()=>void}){
   const {parcel}=preview;
-  const key="y2.life.1:"+location.pathname+":"+parcel.bounds.x1+"x"+parcel.bounds.z1;
+  const key="y2.life.1:"+location.pathname+":"+localKey;
   const [sim]=useState(()=>{
     let saved:LifeSave|undefined;
     try{saved=JSON.parse(localStorage.getItem(key)??"null")??undefined;}catch{/* start fresh */}
@@ -63,7 +64,8 @@ export function LifePanel({preview,close}:{preview:Preview;close:()=>void}){
     <div aria-live="off">{p.name} · {p.status} · {p.reason} · {p.floor+1}F</div>
     <nav>{needs.map(k=><button key={k} onClick={()=>sim.direct(p.id,k)}>{k} {Math.round(p.levels[k])}</button>)}
       <button onClick={()=>sim.direct(p.id,p.hold?"自主":"接管")}>{p.hold?"恢复自主":"接管"}</button></nav>
-    <small>本地模拟 · 点击需求安排活动。接管会停止自主行动。生活进度按地块尺寸保存在此浏览器，与真实员工和任务无关。{saveMessage}</small>
+    <small>本地模拟 · 点击需求安排活动。接管会停止自主行动。生活进度随本机世界独立保存，与真实员工和任务无关。{saveMessage}</small>
+    <ResidentCard key={focus} sim={sim} id={focus} save={()=>{save();render(n=>n+1);}}/>
     <details><summary>生活记录 · {sim.log.length}</summary>{sim.log.map((s,i)=><div key={i}>{s}</div>)}</details>
   </>;
 }

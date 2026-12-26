@@ -31,7 +31,7 @@ export function createWorldSession(worldId:string, options:{enabled:boolean}){
       sequence++;
       return read();
     },
-    read,
+    read,localKey:()=>current().localKey(),
     edit(base:{worldId:string;plotId:string;revision:number},operation:readonly Command[]|"undo"|"redo"){
       if(base.worldId!==worldId||base.plotId!==selected)throw new PlanError("plotId","编辑目标已改变");
       const draft=current();

@@ -3,8 +3,8 @@ import {useEffect,useState} from "react";
 import type {Blueprint} from "../domain/blueprint";
 import {historyOnDevice,restorePlot,type Revision} from "./archive";
 
-export function ArchivePanel({plan,restore,close,api}:{api?:WorldApi;
-  plan:Blueprint;restore:(data:Blueprint)=>void;close:()=>void;
+export function ArchivePanel({plan,restore,close,api,localKey}:{localKey:string;api?:WorldApi;
+  plan:Blueprint;restore:(data:Blueprint,localKey?:string)=>void;close:()=>void;
 }){
   const [rows,setRows]=useState<Revision[]>([]),[name,setName]=useState(plan.name);
   const [busy,setBusy]=useState(true),[ready,setReady]=useState(false);
@@ -22,7 +22,7 @@ export function ArchivePanel({plan,restore,close,api}:{api?:WorldApi;
   async function run(save:boolean){
     setBusy(true);setResult("");setError("");
     try{
-      const data=await historyOnDevice(save?{expected:rows[0]?.version??0,name,plan}:undefined);
+      const data=await historyOnDevice(save?{localKey,expected:rows[0]?.version??0,name,plan}:undefined);
       setRows(data);setReady(true);setBusy(false);
       if(save)setResult("已保存版本 "+data[0]!.version);
     }catch(e){fail(e);}
@@ -46,7 +46,7 @@ export function ArchivePanel({plan,restore,close,api}:{api?:WorldApi;
       <strong style={{marginRight:"auto"}}>#{row.version} · {typeof row.name==="string"?row.name:"未知"}</strong>
       <small>{new Date(Number(row.created)).toLocaleString()}</small>
       <button disabled={busy} onClick={()=>{
-        try{restore(restorePlot(row.blueprint));}catch{setResult("");setError("蓝图损坏或不兼容，当前草稿已保留");}
+        try{restore(restorePlot(row.blueprint),row.localKey??"legacy-"+row.version);}catch{setResult("");setError("蓝图损坏或不兼容，当前草稿已保留");}
       }}>恢复版本 {row.version}</button>
     </nav>)}
   </section>;

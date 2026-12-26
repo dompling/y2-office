@@ -2,7 +2,7 @@ import {privateDraft} from "../../../../server/src/world/validate";
 import type {Blueprint} from "../domain/blueprint";
 
 // Local-only append log, separate from Muse state and any server revision.
-export type Revision={version:number;created:number;name:string;blueprint:unknown};
+export type Revision={localKey?:string;version:number;created:number;name:string;blueprint:unknown};
 export function restorePlot(raw:unknown){
   return privateDraft(raw);
 }
@@ -13,7 +13,7 @@ export function nextRevision(head:number,expected:number,name:string,raw:Bluepri
   if(!label||label.length>40)throw Error("请输入 1 到 40 个字的蓝图名");
   return {version:head+1,created:Date.now(),name:label,blueprint:restorePlot(raw)};
 }
-type Save={expected:number;name:string;plan:Blueprint};
+type Save={localKey:string;expected:number;name:string;plan:Blueprint};
 export function historyOnDevice(save?:Save):Promise<Revision[]>{
   return new Promise((resolve,reject)=>{
     let blocked=false;
@@ -39,6 +39,7 @@ export function historyOnDevice(save?:Save):Promise<Revision[]>{
           if(!save)return;
           try{
             const row=nextRevision(rows[0]?.version??0,save.expected,save.name,save.plan);
+            row.localKey=save.localKey;
             store.add(row);rows=[row,...rows.slice(0,29)];
           }catch(e){reason=e;tx.abort();}
         };
