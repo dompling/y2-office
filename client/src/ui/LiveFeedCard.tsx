@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { BOSS_AVATAR, avatarForMember, onAvatarError } from "../avatars";
 import {
   LIVE_FEED_EMPTY_TEXT,
   initialLiveFeedCollapsed,
@@ -64,6 +65,7 @@ export function LiveFeed({ items, hidden = false }: LiveFeedProps) {
           <ul className="live-feed-list">
             {visible.map((item) => {
               const name = item.member || (item.pinned ? "置顶" : item.sourceLabel);
+              const avatar = /老板|安静/.test(name) ? BOSS_AVATAR : avatarForMember(name);
               const initial = Array.from(name.trim())[0]?.toUpperCase() ?? "Y";
               return (
                 <li
@@ -75,7 +77,7 @@ export function LiveFeed({ items, hidden = false }: LiveFeedProps) {
                     className={"live-feed-avatar live-feed-avatar-" + item.source}
                     aria-hidden="true"
                   >
-                    {initial}
+                    {avatar ? <img src={avatar.url} alt="" onError={onAvatarError} style={{objectPosition:avatar.objPos}} /> : initial}
                   </span>
                   <span className="live-feed-body">
                     <span className="live-feed-member">{name}</span>

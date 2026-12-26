@@ -2882,7 +2882,7 @@ export function App() {
           <div
             data-testid="office-build-version"
             data-version-status={versionStatus}
-            className="absolute left-2 z-20"
+            className="absolute left-2 z-20 hidden"
             style={{top:"calc(max(var(--top-padding, 0px), var(--twsa-safe-area-inset-top, 0px)) + 4px)"}}
             title={"客户端 "+OFFICE_BUILD_TAG+" · "+OFFICE_BUILD_ID+(data.buildId?" · 服务端 "+data.buildTag+" · "+data.buildId:"")}
             onKeyDown={e=>{if(e.key==="Escape"&&versionOpen){e.stopPropagation();setVersionOpen(false);}}}
