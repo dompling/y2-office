@@ -117,3 +117,24 @@
 - E真实双端（1366×768、390×844 CSS DPR2）专项：木栈道40、码头74、咖啡板36、旧存档/NPC8项全通过。NPC每端约181秒正常时钟，PC30/手机51个实际木板NPC支撑样本无根高度误差超门槛；四idle各移动PC27.87–46.60m、手机35.62–53.29m，主控0m。旧域外真实水面z9.6点击落合法码头z8.8759/8.8947；不把水面设可走。
 - 相应历史：锁定高椅与正常1/30秒时钟完整下椅PC/手机各7项；实际四椅0/1 PC15项、2/3手机含刷新正例及第五把/吊床负例18项。办公室真实占位/空椅两端各独立通过，咖啡两端各9项；真实20级楼梯（含相向互穿）PC/手机各4项和连续反向各9项；完整隔离编译App视角转换/切人/手动/锁定/地图往返两端各13项，CPU p95 0.70/1.00 ms。未调整LOD/画质；软件WebGL并不能用于实体机FPS结论。
 - 复现实验用独立证据包里的 `audit/` fixture；按真实源码SHA设 `PRODUCT_SHA`、`ASSERT_SUPPORT=1 node geometry-and-source-proof.mjs <checkout>`、将实际生成的几何JSON放入audit目录再运行 `AUDIT_OUT=candidate-out node build.mjs <checkout>`、`DEVICE=desktop|mobile DECK_KIND=boardwalk|pier|cafe node island-deck-browser.mjs`、`DEVICE=desktop|mobile NPC_MS=180000 node island-restore-npc-browser.mjs`。仅cafe重复物理测试可设DECK_WALK_ONLY=1（双端真实360已经由木栈道和码头验证）。用既有公开SDK隔离环境与真实浏览器、确切SHA和记录机制。敏感生产宿主/AI权限/账号数据不属于夹具。
+
+### AI-001 本人面对面对话：新增可执行回执合同（正式平台仍待验）
+
+本轮独立候选使用既有 settings 单成员槽位、服务器随机 receiptId、客户请求ID
+和消息摘要绑定、2分钟有效期及CAS，实际 ctx.viewer peer/local-onBehalfOf
+的 use/edit 身份必须与唯一目标Muse连接一致。派发接受≠真实送达，普通 inference、
+预设、老板代写、旧 speech、客户端自报身份都不能成为本人回执；未接入的 Gemini、
+大宝、安静明确不可用，当前四个既有 Muse 身份映射仅是尝试路由，不是声明实际连接已验证。
+无 schema/配置变更。未通过正式权限和真Space验证之前，不将本轮对话写入现有成员
+发言/广播/活动日历；旧记录不升格为实名回执。
+
+自动化：bun tests/server/encounter-identity.mjs 实际Bun SQLite/Drizzle和产品
+Actions，隔离SDK路由及真实推理/派发权限，先测断链、无owner/伪身份/错角色/错请求、
+旧缓存、重复/过期、取消、撤权/离线/改名/删除/重复映射、并行CAS和原话一致；
+真实客户端 helper 与实际数据库回执联调，旧服务器响应也必须拒绝。
+浏览器：ENCOUNTER_AUDIT=1 用现有 actor-passthrough build，encounter-browser.mjs
+在 PC/mobile 用真实对话面板、实际client等待逻辑，MODE=dom 明确不创建WebGL、只验UI；
+MODE=world 实际7模型原生点击场景人物而非DOM测试键，验证显式发消息、关闭和切人
+后晚回执不串、不冒泡。所有夹具原话明确标记“非真实员工消息”，零实际外部请求。
+另跑相关历史 crossing-browser.mjs CASE=dialogue、AI-002/003等现有可执行测试。
+真实Muse/SaaS授权、正式动作路由与实际员工本人端收件/回执仍为独立M验收门槛。

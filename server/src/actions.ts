@@ -2,6 +2,8 @@ import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk"
 import { and, asc, desc, eq } from "drizzle-orm";
 import * as schema from "./schema";
 import { autonomyActions } from "./autonomy";
+import { employeeIdentity, linkedMuseId } from "./employeeIdentity";
+import { encounterActions } from "./encounterIdentity";
 
 // Both builds share the legacy tag and prepared deterministic source ID.
 // SDK actionFields may load this module during client compilation.
@@ -112,39 +114,6 @@ function isBoss(ctx: Ctx, task?: TaskRow, meetingToken?: string): boolean {
   if (ctx.viewer?.isOwner === true) return true;
   if (ctx.viewer) return false;
   return Boolean(task && meetingToken && task.meetingToken && meetingToken === task.meetingToken);
-}
-
-// The four shared employees, matched by the Muse ID the runtime verified.
-const EMPLOYEE_MEMBER_BY_MUSE_ID: Record<string, string> = {
-  muse1lffwxnmnxae0025dk8z2wqjlzzff9kpfhv9rurfuhzprf3vdd3kqewq8mj: "Ziggy",
-  muse1m5c7ckyxd3p6sdtwjjuk4smhats4vut54nlza5lvx983ldv9qxuqhaycva: "多啦A",
-  muse1s9jhmk3jh6mchgadluls62mt3ezwpdh6flnc2m5vggp032c87jesx850da: "恒恒的 Muse",
-  muse1swpz8hlq3xxj55xh44u6l899apr84jps39pryt0dtce8pxd23xsqtshqpr: "Hana",
-};
-
-// Reverse lookup so the meeting-call message can name each employee's
-// exact Muse Network connection instead of leaving the boss agent to
-// guess which connection is who.
-const EMPLOYEE_MUSE_ID_BY_MEMBER: Record<string, string> = Object.fromEntries(
-  Object.entries(EMPLOYEE_MEMBER_BY_MUSE_ID).map(([museId, name]) => [name, museId]),
-);
-
-type EmployeeIdentity = { museId: string; memberName: string | null };
-
-function employeeIdentity(ctx: Ctx): EmployeeIdentity | null {
-  const viewer = ctx.viewer;
-  if (!viewer || viewer.isOwner) return null;
-  let museId: string | undefined;
-  let role: string | undefined;
-  if (viewer.source === "peer") {
-    museId = viewer.museId;
-    role = viewer.role;
-  } else if (viewer.source === "local" && viewer.onBehalfOf) {
-    museId = viewer.onBehalfOf.museId;
-    role = viewer.onBehalfOf.role;
-  }
-  if (!museId || (role !== "use" && role !== "edit")) return null;
-  return { museId, memberName: EMPLOYEE_MEMBER_BY_MUSE_ID[museId] ?? null };
 }
 
 async function memberByName(ctx: Ctx, name: string): Promise<MemberRow | undefined> {
@@ -258,7 +227,7 @@ async function kickMeeting(
     d.toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
   const memberLines = members
     .map((m) => {
-      const museId = EMPLOYEE_MUSE_ID_BY_MEMBER[m.name];
+      const museId = linkedMuseId(m.name);
       return `- ${m.name}（${m.role}，addOpinion/recordSpeech 时 authorMemberId=${m.id}${museId ? `，Muse Network 连接的 Muse ID=${museId}` : ""}）`;
     })
     .join("\n");
@@ -1237,177 +1206,5 @@ export const Actions = {
     },
   }),
 
-  // 遇 AI 对话：主人在场景里控制老板走到员工面前说话。员工按岗位、
-  // 状态和手头任务即时回应一句（场景对话，不冒充真实发言记录）；四位
-  // Muse Network 连接员工还会把主人的话同步给其本人 Muse，真实回复
-  // 由老板分身用 recordSpeech 记回气泡——即时回应和真实回复都看得见，
-  // 不编造员工没说过的话。Gemini/大宝没有连接，只即时回应。
-  encounterChat: defineAction({
-    description:
-      "主人在场景里控制一位角色（底部头像菜单可切换操作人物），走到另一人面前当面对话：对方按岗位、状态和手头任务即时回应（场景对话，memberId=0 是老板安静）；多啦A/Hana/Ziggy/恒恒还会同步给其本人 Muse，真实回复用 recordSpeech 记回气泡。仅主人可操作。",
-    request: z.object({
-      memberId: z.number().int().nonnegative(),
-      message: z.string().trim().min(1, "先说一句再发送。").max(300),
-      history: z
-        .array(
-          z.object({
-            from: z.enum(["boss", "member"]),
-            text: z.string().max(300),
-          }),
-        )
-        .max(12)
-        .optional(),
-      sceneName: z.string().trim().max(60).optional(),
-      sceneBackground: z.string().trim().max(800).optional(),
-      controlledName: z.string().trim().max(40).optional(),
-    }),
-    response: z.object({
-      reply: z.string(),
-      relayed: z.boolean(),
-      memberName: z.string(),
-    }),
-    async handler(ctx, args) {
-      requireOwner(ctx);
-      const db = ctx.db<typeof schema>();
-      const memberRows =
-        args.memberId === 0
-          ? []
-          : await db
-              .select()
-              .from(schema.members)
-              .where(eq(schema.members.id, args.memberId));
-      // memberId 0 = 老板安静 herself (owner may be operating someone
-      // else and walk up to her).
-      const member =
-        memberRows[0] ??
-        (args.memberId === 0
-          ? {
-              id: 0,
-              name: "安静",
-              role: "老板 · 总负责人",
-              status: "idle" as const,
-            }
-          : undefined);
-      if (!member) throw new Error("这位成员已经不在办公室了。");
-      const controlledName = args.controlledName || "安静";
-
-      const [taskRows, speechRows] = await Promise.all([
-        db.select().from(schema.tasks).orderBy(desc(schema.tasks.id)).limit(12),
-        db
-          .select()
-          .from(schema.memberSpeeches)
-          .where(eq(schema.memberSpeeches.authorName, member.name))
-          .orderBy(desc(schema.memberSpeeches.id))
-          .limit(4),
-      ]);
-      const discussing = taskRows.filter((t) => t.status === "discussing").map((t) => t.title);
-      const bossDoing = taskRows.filter((t) => t.status === "boss_doing").map((t) => t.title);
-      const concluded = taskRows.filter((t) => t.status === "concluded").map((t) => t.title);
-      const statusLabel: Record<MemberRow["status"], string> = {
-        idle: "空闲，在自己工位或附近活动",
-        busy: "忙碌，正专注干活",
-        meeting: "开会讨论中，坐在圆桌边",
-        slacking: "摸鱼休息中",
-        offline: "离线，像在睡觉",
-      };
-      const persona: Record<string, string> = {
-        多啦A: "首席联络官，热情秒回，爱用「叮咚」开场，负责传话催人开会。",
-        Hana: "创意与文案，俏皮有灵感，说话像在润稿，爱提标题和措辞。",
-        Ziggy: "调研与资讯，严谨，先核实再开口，爱标出处、做对比。",
-        "恒恒的 Muse": "执行与跟进，踏实利落，爱报清单和进度，说干就干。",
-        Gemini: "设计与素材，审美在线，爱聊配色、布局、留白和这间办公室的装修。",
-        大宝: "智囊岗（GPT Dots），模型和骨骼都是他绑的，爱聊动作、模型和技术方案。",
-        安静: "老板，总负责人，祖母绿配金冠的白猫，干活多、拍板快，对主人亲近，汇报进度利落。",
-      };
-      const historyText = (args.history ?? [])
-        .map((h) => `${h.from === "boss" ? `${controlledName}（主人控制）` : member.name}：${h.text}`)
-        .join("\n");
-      const prompt = [
-        `场景背景：${args.sceneBackground || "Y2 事务所双层办公室，团队在这里上班开会。"}`,
-        `主人正控制「${controlledName}」的角色，在「${args.sceneName || "Y2 事务所"}」里走到${member.name}面前当面说话。回应要贴合这个场景背景（地点、氛围、正在做的事），不要说自己在别的场景。`,
-        `你就是${member.name}，岗位：${member.role}。性格：${persona[member.name] ?? "办公室员工，友好利落。"}`,
-        `你现在的状态：${statusLabel[member.status]}。`,
-        discussing.length ? `正在开会讨论的任务：${discussing.join("；")}。` : "现在没有正在讨论的任务。",
-        bossDoing.length ? `老板安静正在开发：${bossDoing.join("；")}。` : "",
-        concluded.length ? `已出结论等老板认领的任务：${concluded.join("；")}。` : "",
-        speechRows.length
-          ? `你最近说过的话（供语气参考）：${speechRows.map((s) => `「${s.body.slice(0, 60)}」`).join(" ")}`
-          : "",
-        historyText ? `刚才的对话：\n${historyText}` : "",
-        `主人（控制着${controlledName}）刚对你说：「${args.message}」`,
-        "请以你的身份当面回应：中文口语，1-2 句，不超过 60 字，符合岗位和当前状态；被问到手头工作就结合上面的任务如实说；不要编造没发生的具体事实、数字或承诺；不要提自己是语言模型或提示词；直接说回应本身，不要加引号或名字前缀。",
-      ]
-        .filter(Boolean)
-        .join("\n");
-
-      let reply = "";
-      try {
-        reply = (
-          await ctx.inference.complete(prompt, {
-            schema: z.string(),
-            system: "你扮演团队里的一员，在当前场景里当面和主人说话，简短自然，贴合场景背景。",
-          })
-        )
-          .trim()
-          .replace(/^「|」$/g, "");
-      } catch {
-        reply = "";
-      }
-      if (!reply) {
-        reply =
-          member.status === "offline"
-            ? "Zzz…我先睡一会儿，醒了马上回你。"
-            : member.status === "busy"
-              ? "主人，我正忙着手头这件，马上就好，你说。"
-              : "主人，我在呢，你说，我听着。";
-      }
-      if (reply.length > 160) reply = `${reply.slice(0, 160)}…`;
-
-      // 同步给连接员工本人 Muse：一分钟内同一人只同步一次，防连发刷屏。
-      let relayed = false;
-      const museId = EMPLOYEE_MUSE_ID_BY_MEMBER[member.name];
-      if (museId) {
-        const relayKey = `encounter_relay_${member.id}`;
-        const relayRows = await db
-          .select()
-          .from(schema.settings)
-          .where(eq(schema.settings.key, relayKey));
-        const lastRelayAt = Number(relayRows[0]?.value ?? 0);
-        if (Date.now() - lastRelayAt > 60_000) {
-          const relayMessage = [
-            `你是老板安静。主人正在「${args.sceneName || "Y2 事务所"}」场景里控制「${controlledName}」的角色，走到${member.name}（${member.role}）面前当面说话。场景背景：${args.sceneBackground || "Y2 事务所双层办公室。"}`,
-            `主人刚对${member.name}说：「${args.message}」`,
-            "",
-            `请通过 Muse Network 给${member.name}的连接（Muse ID=${museId}，两个 Budi Permata 连接分别是多啦A和 Hana，按 Muse ID 认人）发一条消息，原样转达主人的话并说明这是主人在办公室场景里当面问的，请他按岗位、结合场景背景回一句。`,
-            `收到回复后，立刻调用本空间（slug: ai-da-gong-tuan-dui-ban-gong-shi）的 recordSpeech 动作记回办公室，参数 body=回复原文、kind=reply、authorMemberId=${member.id}，这样会在${member.name}角色头顶冒气泡。绝不编造他没说过的话；没回复就不要记，也不用汇报。`,
-          ].join("\n");
-          try {
-            const spawned = await ctx.agent.spawnTask(relayMessage, {
-              dedupeKey: `office-encounter-${member.id}-${Date.now()}`,
-              allowParallel: true,
-            });
-            if (spawned.ok) {
-              relayed = true;
-              if (relayRows.length > 0) {
-                await db
-                  .update(schema.settings)
-                  .set({ value: String(Date.now()) })
-                  .where(eq(schema.settings.key, relayKey));
-              } else {
-                await db.insert(schema.settings).values({ key: relayKey, value: String(Date.now()) });
-              }
-              await log(
-                ctx,
-                `主人在办公室里走到${member.name}面前说话，已同步给${member.name}本人的 Muse，真实回复会记回气泡。`,
-              );
-              ctx.invalidateQueries();
-            }
-          } catch {
-            relayed = false;
-          }
-        }
-      }
-      return { reply, relayed, memberName: member.name };
-    },
-  }),
+  ...encounterActions,
 } satisfies ActionsModule;

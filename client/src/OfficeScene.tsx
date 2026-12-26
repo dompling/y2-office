@@ -5,6 +5,7 @@ import { resolveSceneActivity, SCENE_ACTIVITY_CLIP } from "./engine/sceneActivit
 import { sceneActivitiesForMap } from "./maps/sceneActivities.config";
 import { exclusiveStation, stationsConflict } from "./engine/stationOccupancy";
 import type { AutonomyCommand, AutonomyMap, AutonomyReceipt, AutonomyScene } from "./AutonomyPanel";
+import type { VerifiedEncounterReply } from "./encounterClient";
 // Y2 事务所 scene engine — game-style, map-plugin driven.
 //
 // The building itself is a replaceable map plugin (see ./maps/): this
@@ -184,8 +185,8 @@ interface Props {
     memberId: number,
     message: string,
     history: EncounterHistoryItem[],
-    scene: { name: string; background: string; controlledName: string },
-  ) => Promise<{ reply: string; relayed: boolean; memberName: string }>;
+    scene: { name: string; background: string; controlledName: string; signal:AbortSignal },
+  ) => Promise<VerifiedEncounterReply>;
 }
 
 export type OfficeSceneProps = Props;
@@ -534,6 +535,9 @@ function OfficeSceneRuntime(props: RuntimeProps) {
   const [dialogue, setDialogue] = useState<DialogueState | null>(null);
   const dialogueRef = useRef<DialogueState | null>(null);
   dialogueRef.current = dialogue;
+  const dialogueRequestRef=useRef<AbortController|null>(null);
+  const abortDialogueRequest=()=>{const active=dialogueRequestRef.current;dialogueRequestRef.current=null;active?.abort();};
+  useEffect(()=>()=>dialogueRequestRef.current?.abort(),[]);
   const [dialogueText, setDialogueText] = useState("");
 
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -644,6 +648,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
 
   const openDialogue = (memberId: number) => {
     if(sceneApiRef.current?.deferLoungerDialogue(memberId))return;
+    if(dialogueRef.current?.memberId!==memberId)abortDialogueRequest();
     setDialogue((prev) =>
       prev?.memberId === memberId
         ? prev
@@ -653,6 +658,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
     sceneApiRef.current?.openDialogue(memberId);
   };
   const closeDialogue = () => {
+    abortDialogueRequest();
     setDialogue(null);
     setDialogueText("");
     sceneApiRef.current?.closeDialogue();
@@ -661,7 +667,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
   const sendDialogue = async (raw: string) => {
     const text = raw.trim();
     const current = dialogueRef.current;
-    if (!text || !current || current.sending) return;
+    if (!text || !current || current.sending || dialogueRequestRef.current || propsRef.current.canControlBoss===false) return;
+    const request=new AbortController();dialogueRequestRef.current=request;
     const memberId = current.memberId;
     const history = current.messages.slice(-12);
     setDialogue({
@@ -679,7 +686,10 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         background: map.background,
         controlledName:
           peopleRef.current.find((p) => p.id === controlledIdRef.current)?.name ?? "安静",
+        signal:request.signal,
       });
+      if(request.signal.aborted||dialogueRequestRef.current!==request||dialogueRef.current?.memberId!==memberId||propsRef.current.canControlBoss===false)return;
+      if(result.identityVerified!==true||typeof result.reply!=="string"||!result.reply.trim())throw new Error("回复未通过本人身份核验，已拒绝显示。");
       setDialogue((prev) =>
         prev && prev.memberId === memberId
           ? {
@@ -692,6 +702,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       );
       showLocalBubble(memberId, result.reply, 6500);
     } catch (err) {
+      if(request.signal.aborted||dialogueRequestRef.current!==request||propsRef.current.canControlBoss===false)return;
       setDialogue((prev) =>
         prev && prev.memberId === memberId
           ? {
@@ -701,7 +712,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             }
           : prev,
       );
-    }
+    }finally{if(dialogueRequestRef.current===request)dialogueRequestRef.current=null;}
   };
 
   const switchMode = (mode: ViewMode) => {
@@ -765,10 +776,11 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       return;
     }
     if (!canControlBoss) return;
-    if (dialogueRef.current?.memberId === controlledId) closeDialogue();
+    if (dialogueRef.current) closeDialogue();
     sceneApiRef.current?.switchPerson(controlledId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [controlledId]);
+  useEffect(()=>{if(!canControlBoss&&dialogueRef.current)closeDialogue();},[canControlBoss]);
 
   useEffect(() => {
     const live: {
@@ -5641,7 +5653,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
                 </p>
                 <p className="text-[11px] text-[var(--dim)]">
                   {STATUS_LABEL[dialogueMember.status]}
-                  {dialogue.relayedNote ? " · 已同步给本人 AI，真实回复会冒气泡" : ""}
+                  {dialogue.relayedNote ? " · 已收到本人身份核验回复" : ""}
                 </p>
               </div>
               <button
@@ -5677,7 +5689,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
               ))}
               {dialogue.sending && (
                 <p role="status" className="text-xs text-[var(--dim)]">
-                  {dialogueMember.name}正在想怎么回…
+                  正在等待{dialogueMember.name}本人的身份回执，派发不代表送达…
                 </p>
               )}
               {dialogue.error && (

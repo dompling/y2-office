@@ -21,7 +21,7 @@ const units=fs.readdirSync(path.join(out,"unit")).filter(n=>n.endsWith(".test.mj
 run("unit",process.execPath,["--test",...units],product);
 run("strict-types",process.execPath,[path.join(moduleDir,"typescript/bin/tsc"),"--noEmit","--strict","--noUncheckedIndexedAccess","--noUnusedLocals","--noUnusedParameters","--skipLibCheck","--target","ES2022","--module","preserve","--moduleResolution","bundler","--lib","ES2022,DOM","client/src/globals.d.ts",...["plugins","maps","engine"].flatMap(dir=>fs.readdirSync(path.join(product,"client/src",dir)).filter(n=>n.endsWith(".ts")).map(n=>path.join("client/src",dir,n))),"client/src/avatars.ts"]);
 function once(s,from,to){const first=s.indexOf(from);if(first<0||s.indexOf(from,first+from.length)!==-1)throw Error("test hook must match once: "+from);return s.replace(from,to)}
-const fixture=path.join(product,"tests/fixtures/office-scene-preview.tsx");
+const fixture=path.join(product,process.env.ENCOUNTER_AUDIT==="1"?"tests/fixtures/encounter-dialogue-preview.tsx":"tests/fixtures/office-scene-preview.tsx");
 await build({absWorkingDir:product,entryPoints:["y2-audit-entry"],outdir:site,entryNames:"app",format:"esm",bundle:true,jsx:"automatic",platform:"browser",target:"es2022",nodePaths:[moduleDir],loader:assets,assetNames:"assets/[name]-[hash]",define:{"process.env.NODE_ENV":JSON.stringify("production")},plugins:[{
 name:"isolated-entry-observation",
 setup(b){
@@ -32,6 +32,11 @@ setup(b){
   b.onLoad({filter:/OfficeScene\.tsx$/},args=>{
     let s=fs.readFileSync(args.path,"utf8");
     // Observation only: build-time in-memory transform, not a product edit.
+    if(process.env.ENCOUNTER_AUDIT==="1"){
+    s=once(s,"return buildOfficeScene();","if(window.__Y2_ENCOUNTER_DOM_ONLY){setSceneReady(true);setPlayable(true);setLoadStatus({stage:\"ready\",loaded:7,total:7,attempt:1});return;}return buildOfficeScene();");
+    s=once(s,"const id = `local-${personId}-${Date.now()}`;","if(window.__Y2_ENCOUNTER_AUDIT)window.__encounterBubbles.push({personId,text});const id = `local-${personId}-${Date.now()}`;");
+    s=once(s,"      {!sceneReady && !webglError && (","      {window.__Y2_ENCOUNTER_DOM_ONLY&&<div style={{position:\"absolute\",zIndex:100,top:32,left:4,background:\"white\"}}><button aria-label=\"夹具打开多啦A\" onClick={()=>openDialogue(1)}>多啦A</button><button aria-label=\"夹具打开Gemini\" onClick={()=>openDialogue(5)}>Gemini</button></div>}\n      {!sceneReady && !webglError && (");
+    }
     s=once(s,' with { type: "macro" }',"");
     // HD comparison freezes only the simulation at a real rendered pose.
     // The renderer, draw submission, material updates, quality, and leases are

@@ -19,6 +19,7 @@ import { OneScreen, SafeAreaTopScrim, useSpaceViewer } from "@hatch/space-sdk/cl
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
+import { awaitVerifiedEncounter, type EncounterInput } from "./encounterClient";
 // The 3D scene (three.js + the Mint models) loads on its own after the
 // office data, so the task board and drawers are usable immediately
 // instead of waiting on the heaviest part of the page. Type-only here;
@@ -583,20 +584,14 @@ export function App() {
     onSettled: invalidate,
   });
 
-  // 遇 AI 对话： the owner walks the boss up to a member in the scene
-  // and talks; the member answers in character at once, and connected
-  // members also get the message synced to their own Muse (the real
-  // reply comes back as a speech bubble). Errors surface in the
-  // scene's dialogue panel, so no notice here.
+  // Only the exact runtime-authenticated receipt can supply an employee reply.
+  // Dispatch is pending; older cached servers or disconnected roles fail closed.
   const encounterChat = useMutation({
-    mutationFn: (args: {
-      memberId: number;
-      message: string;
-      history: { from: "boss" | "member"; text: string }[];
-      sceneName?: string;
-      sceneBackground?: string;
-      controlledName?: string;
-    }) => api.encounterChat(args),
+    mutationFn: ({signal,...args}:EncounterInput&{signal:AbortSignal}) => awaitVerifiedEncounter(args,{
+      start:input=>api.encounterChat(input),
+      receipt:key=>api.getEncounterReceipt(key),
+      cancel:key=>api.cancelEncounterReceipt(key),
+    },signal),
     onSettled: invalidate,
   });
 
@@ -2932,6 +2927,7 @@ export function App() {
                   sceneName: scene.name,
                   sceneBackground: scene.background,
                   controlledName: scene.controlledName,
+                  signal: scene.signal,
                 })
               }
               onSpeechClick={(memberId, speech) => {
