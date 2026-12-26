@@ -146,3 +146,8 @@ MODE=world 实际7模型原生点击场景人物而非DOM测试键，验证显�
 - 浏览器专项：用公开 Bun 编译产物目录 MEETING_PUBLIC_OUT、证据目录 MEETING_EVIDENCE、DEVICE=desktop/mobile 运行 bun tests/server/meeting-round-browser.mjs（需要 Playwright Chromium，实际 App + 隔离 SQLite Actions RPC，故意隔离 3D chunk；不算实体 WebGL 或正式 Space 验收）。
 - 复查：任务卡明确本人回执、代理自报未核验实际收件、失败原因和不可用角色，老板代录保留原文并标转述，历史意见不计本轮；旧结论标题必须明确标成上一轮历史，不可误报本轮已有结论；刷新不丢失。本轮 roundStartedAt 来自 discussionStartedAt；旧客户端缺轮次或逐目标报告应显式刷新，不允许静默升级旧数据。
 - 正式人工验收：仅在授权实际 Muse 员工测试连接下确认真正发件与运行时本人收到并回复，核对当前构建、任务ID/轮次/尝试/成员、实际发件、回执身份、任务卡逐字内容、失败时无假成功气泡，不在正式 Space 写隔离测试任务。本地夹具通过不代表该项已验。
+
+### TEX-001 KTX2 素材离线准备（不代表运行时）
+- 运行 bun test tests/texture-pipeline-audit.test.mjs 和 node scripts/texture-pipeline-audit.mjs audit client/src/assets。真实交付GLB与独立图片报告MIME/尺寸/hash/channel/source index/budget/原-压缩差异，不自动补图或修改资产。
+- staged manifest preflight 默认 activationReady=false；伪造hash、不合规DFD色域/normal/ORM通道、截断/重叠范围、错MIME/source index、可选扩展没有PNG/JPEG fallback、未知字段/路径越界/跨语义复用均拒绝。合成KTX2头部仅测试结构，不冒称转码。
+- 激活KTX2须单独真实GPU/Muse双端验证、实际模板/贴图/decoder权限、失败fallback和资源/性能；不允许改CSP绕过、不降低既有合并门槛。详见 docs/texture-pipeline.md。
