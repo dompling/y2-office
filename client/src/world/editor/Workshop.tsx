@@ -3,6 +3,7 @@ import {uses,type Point} from "../domain/blueprint";
 import type {Command} from "../domain/draft";
 import {adjust,selectPart,assignUse,draw,outline,sample,segment,workshop,type Tool} from "./room";
 import {copyStorey,prepareBuilding} from "./storeys";
+import {ArchivePanel} from "./ArchivePanel";
 import {mountWalk} from "./view";
 
 const tools={wall:"画墙",door:"装门",window:"开窗",chair:"放椅",adjust:"调整",use:"用途",erase:"拆除"};
@@ -27,6 +28,7 @@ export function Workshop({onExit}:{onExit:()=>void}){
   const [start,setStart]=useState<Point>();
   const [yaw,setYaw]=useState(0),[error,setError]=useState("");
   const [action,setAction]=useState("靠近椅子正面");
+  const [archive,setArchive]=useState(false);
   const [confirmExit,setConfirmExit]=useState(false);
   const [walking,setWalking]=useState(false);
   const keys=useRef(new Set<string>());
@@ -96,6 +98,7 @@ export function Workshop({onExit}:{onExit:()=>void}){
     }catch(e){setError(message(e));}
   }
   function exit(){
+    if(archive){setArchive(false);return;}
     if(walking){setWalking(false);return;}
     if(!upper&&!l.walls.length&&!l.items.length)onExit();
     else setConfirmExit(!confirmExit);
@@ -120,7 +123,9 @@ export function Workshop({onExit}:{onExit:()=>void}){
       .y2-workshop svg,.y2-workshop canvas{min-height:150px;flex:1;width:100%;height:0;
         border-radius:12px;touch-action:none;background:#e6ede3}
     `}</style>
-    {confirmExit?<header><strong>退出会清空本次草稿</strong>
+    {archive?<ArchivePanel plan={plan} close={()=>setArchive(false)}
+      restore={blueprint=>{edit([{type:"restore",level:"L0",blueprint}]);switchLevel(0);setArchive(false);}}/>:
+      confirmExit?<header><strong>退出会丢弃未保存的更改，保留本机版本</strong>
       <button onClick={()=>setConfirmExit(false)}>继续建造</button>
       <button onClick={onExit}>清空并退出</button></header>:<>
     <header><strong style={{marginRight:"auto"}}>小院 · {walking?"漫游":"自由建造"}</strong>
@@ -135,6 +140,7 @@ export function Workshop({onExit}:{onExit:()=>void}){
       </nav><small>拖动画面环顾 · 按住屏幕按钮或 WASD 移动 · E 交互 · 靠近梯口上下楼</small>
     </>:<>
       <nav>
+        <button onClick={()=>setArchive(true)}>本机蓝图</button>
         <button aria-pressed={floor===0} onClick={()=>switchLevel(0)}>一层</button>
         {upper?<><button aria-pressed={floor===1} onClick={()=>switchLevel(1)}>二层</button>
           <button aria-pressed={stairMode} onClick={()=>{setStairMode(!stairMode);setStart(undefined);setSelected("");setError("");}}>楼梯</button>
@@ -215,7 +221,7 @@ export function Workshop({onExit}:{onExit:()=>void}){
         {floor===0&&<text x="4000" y="6000" textAnchor="middle" fontSize="280" fill="#155e53">▲ 起点</text>}
         {start&&<circle cx={start[0]} cy={start[1]} r="140" fill="#dc622f"/>}
       </svg>
-      <small>{room?room.rooms.length+" 间 · "+room.area+" m²（墙中线）":"8 × 7 米"} · 每格 0.5 米 · 橙门蓝窗 · 草稿仅本次有效</small>
+      <small>{room?room.rooms.length+" 间 · "+room.area+" m²（墙中线）":"8 × 7 米"} · 每格 0.5 米 · 橙门蓝窗 · 请手动保存到本机</small>
     </>}
     </>}
   </dialog>;

@@ -26,7 +26,10 @@ for(const mobile of [false,true]){
 const page=await browser.newPage({viewport:mobile?{width:390,height:844}:{width:1366,height:850},isMobile:mobile,hasTouch:mobile});
 page.setDefaultTimeout(6000);
 page.on('pageerror',e=>{console.log("ERROR",e.message);process.exitCode=1});
-await page.setContent('<meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div>');
+await page.route("https://workshop.invalid/**",route=>route.fulfill({
+  contentType:"text/html",body:'<meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div>'
+}));
+await page.goto("https://workshop.invalid/local");
 await page.addScriptTag({content:app});
 const press=async name=>{const b=page.getByRole("button",{name,exact:true});await (mobile?b.tap():b.click())};
 async function grid(x,y){
@@ -92,7 +95,19 @@ await page.locator('canvas[data-floor="2"]').waitFor({timeout:30000});await pres
 await page.locator('canvas[data-floor="1"]').waitFor({timeout:30000});
 await press('返回编辑');await press('二层');await press('移除二层和楼梯');
 await press('撤销');await press("二层");await page.locator("svg rect[rx='70']").waitFor();
-console.log('storeys PASS');await page.close();
+console.log('storeys PASS');
+await press("本机蓝图");await page.getByLabel("蓝图名").fill("两层小屋");
+await press("保存新版本");await page.getByText("已保存版本 1").waitFor();
+await press("返回画布");await press("移除二层和楼梯");await press("本机蓝图");
+await press("保存新版本");await page.getByText("已保存版本 2").waitFor();
+await page.reload();await page.addScriptTag({content:app});await press("主人");await press(label);
+await press("本机蓝图");await press("恢复版本 1");await press("二层");
+await page.locator("svg rect[rx='70']").waitFor();
+await press("撤销");assert.equal(await page.getByRole("button",{name:"二层",exact:true}).count(),0);
+await press("重做");await press("二层");
+await press("本机蓝图");await press("保存新版本");await page.getByText("已保存版本 3").waitFor();
+await press("恢复版本 2");assert.equal(await page.getByRole("button",{name:"二层",exact:true}).count(),0);
+console.log("archive reload + history PASS");await page.close();
 }
 }finally{await browser.close()}
 })().catch(e=>{console.log(e.message.slice(0,500));process.exitCode=1})
