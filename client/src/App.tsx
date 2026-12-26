@@ -785,7 +785,7 @@ export function App() {
         items.push({
           key: `op-${opinion.id}`,
           authorName: opinion.authorName,
-          kindLabel: opinion.source === "legacy" ? "历史意见（未核验）" : opinion.source === "transcribed" ? "转述意见" : "讨论意见",
+          kindLabel: opinion.source === "legacy" ? "历史意见（未核验）" : !opinion.currentRound ? "上一轮意见" : opinion.source === "transcribed" ? "转述意见" : "讨论意见",
           historical: !opinion.currentRound || opinion.source === "legacy",
           body: opinion.body,
           at: new Date(opinion.createdAt).getTime(),
@@ -809,7 +809,7 @@ export function App() {
       items.push({
         key: `speech-${speech.id}`,
         authorName: speech.authorName,
-        kindLabel: speech.source === "legacy" ? "历史发言（未核验）" : speech.source === "transcribed" ? "转述发言" : kindLabel[speech.kind],
+        kindLabel: speech.source === "legacy" ? "历史发言（未核验）" : !speech.currentRound ? "上一轮发言" : speech.source === "transcribed" ? "转述发言" : kindLabel[speech.kind],
         historical: !speech.currentRound || speech.source === "legacy",
         ...(speech.taskId != null ? { taskId: speech.taskId } : {}),
         body: speech.body,
@@ -1458,7 +1458,7 @@ export function App() {
       <div className="mt-3 rounded-2xl bg-[var(--primary-solid)]/12 px-3.5 py-3 ring-1 ring-[#3b82f6]/40">
         <div className="flex items-start gap-2.5">
           <span className="shrink-0 rounded-full bg-[var(--primary-solid)] px-2 py-0.5 text-xs font-black text-white">
-            结论方案
+            {task.status === "discussing" && !task.conclusionAt ? "上一轮结论（历史）" : "结论方案"}
           </span>
           <span className="min-w-0 flex-1 whitespace-pre-wrap text-sm leading-relaxed">{task.conclusion}</span>
         </div>

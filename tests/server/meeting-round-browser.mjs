@@ -63,7 +63,7 @@ try{
   return file.startsWith(site+sep)&&existsSync(file)?new Response(Bun.file(file)):new Response("not found",{status:404});
  }});
  const url="http://127.0.0.1:"+server.port+"/";
- browser=await chromium.launch({headless:true,args:["--no-sandbox","--disable-dev-shm-usage","--disable-gpu","--disable-webgl"]});
+ browser=await chromium.launch({headless:true,...(process.env.MEETING_CHROMIUM?{executablePath:process.env.MEETING_CHROMIUM}:{}),args:["--no-sandbox","--disable-dev-shm-usage","--disable-gpu","--disable-webgl"]});
  const mobile=process.env.DEVICE==="mobile",label=mobile?"mobile":"desktop";
  const context=await browser.newContext({viewport:mobile?{width:390,height:844}:{width:1366,height:768},deviceScaleFactor:mobile?2:1,isMobile:mobile,hasTouch:mobile});
  const page=await context.newPage(),jsErrors=[],external=[],checks=[];
@@ -97,6 +97,7 @@ try{
   check("部分派发失败、已验证报到、未接入角色、代理自报未核验均真实显示",body.includes("隔离网络失败")&&body.includes("多啦A：本人已回执")&&body.includes("代理自报派发接受（未核验实际收件）")&&body.includes("Gemini：不可用")&&body.includes("大宝：不可用")&&!body.includes("老板已喊人开会"),{});
   check("旧轮意见留历史、真实本轮无意见计数为零",body.includes("上一轮旧意见不计入本轮")&&body.includes("上一轮")&&body.includes("本轮 0 条"),{});
   await snap("partial-history");
+  check("重开保留旧结论但必须标成上一轮历史，不能显示为本轮结论",body.includes("上一轮旧结论")&&body.includes("上一轮结论（历史）"),{});
   await native(page.getByRole("button",{name:"对任务「"+title+"」提意见"}).first());
   const text=page.getByRole("textbox",{name:"对任务「"+title+"」的讨论意见"});
   await text.waitFor();
