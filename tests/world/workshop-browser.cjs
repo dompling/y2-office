@@ -81,6 +81,16 @@ if(process.env.Y2_SYNC_ONLY==="1"){
   await page.getByLabel("导入蓝图文件").setInputFiles(file);await page.getByText(/24 m²/).waitFor();
   console.log("conflict + append + restore + JSON PASS");await page.close();continue;
 }
+if(process.env.Y2_PROPOSE_ONLY==="1"){
+  await press("示例书房");await press("摆放提案");await press("预览提案");
+  await page.getByText(/新增 2 件琴叶盆栽/).waitFor();await press("取消");
+  assert.equal(await page.getByText("琴叶盆栽",{exact:true}).count(),0);
+  await press("摆放提案");await press("预览提案");await press("确认整组摆放");
+  assert.equal(await page.getByText("琴叶盆栽",{exact:true}).count(),2);
+  await press("撤销");assert.equal(await page.getByText("琴叶盆栽",{exact:true}).count(),0);
+  await press("重做");await press("进屋体验");await page.locator("canvas[data-floor='1']").waitFor();
+  console.log("propose + cancel + confirm + history PASS");await page.close();continue;
+}
 if(process.env.Y2_LIFE_ONLY==="1"){
   await press("森间模板");await press("居民生活");
   await page.locator("svg circle").first().waitFor();

@@ -1,3 +1,4 @@
+import {ProposalPanel} from "./ProposalPanel";
 import {LifePanel} from "../life/LifePanel";
 import {grovePlan} from "./studio";
 import type {WorldApi} from "./Sync";
@@ -43,6 +44,7 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
       setError("");setLiving(building);
     }catch(e){setError(message(e));}
   }
+  const [proposing,setProposing]=useState(false);
   const [library,setLibrary]=useState(false);
   const [piece,setPiece]=useState<Asset>();
   const [moving,setMoving]=useState("");
@@ -123,6 +125,7 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
   }
   function exit(){
     if(living){setLiving(undefined);return;}
+    if(proposing){setProposing(false);return;}
     if(library){setLibrary(false);return;}
     if(archive){setArchive(false);return;}
     if(walking){setWalking(false);return;}
@@ -149,7 +152,10 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
       .y2-workshop svg,.y2-workshop canvas{min-height:150px;flex:1;width:100%;height:0;
         border-radius:12px;touch-action:none;background:#e6ede3}
     `}</style>
-    {living?<LifePanel localKey={session.localKey()} preview={living} close={()=>setLiving(undefined)}/>:library?<Library assets={plan.assets} close={()=>setLibrary(false)} choose={a=>{
+    {proposing?<ProposalPanel base={snapshot} close={()=>setProposing(false)} apply={proposal=>{
+      const next=session.edit(proposal,proposal.commands);
+      setSnapshot(next);switchLevel(proposal.floor);setProposing(false);
+    }}/>:living?<LifePanel localKey={session.localKey()} preview={living} close={()=>setLiving(undefined)}/>:library?<Library assets={plan.assets} close={()=>setLibrary(false)} choose={a=>{
       setPiece(a);setMoving("");setLibrary(false);setStart(undefined);setSelected("");setError("");setStairMode(false);
     }}/>:archive?<ArchivePanel localKey={session.localKey()} api={api} plan={plan} close={()=>setArchive(false)}
       restore={(blueprint,localKey)=>{edit([{type:"restore",level:"L0",blueprint,localKey}]);switchLevel(0);setArchive(false);}}/>:
@@ -169,6 +175,7 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
       </nav><small>点椅子自动入座 · 拖动画面环顾 · 按住屏幕按钮或 WASD 移动 · E 交互 · 靠近梯口上下楼</small>
     </>:<>
       <nav>
+        <button disabled={!room} onClick={()=>setProposing(true)}>摆放提案</button>
         <button onClick={()=>setLibrary(true)}>免费家具</button>
         <button onClick={()=>setArchive(true)}>本机蓝图</button>
         <button aria-pressed={floor===0} onClick={()=>switchLevel(0)}>一层</button>
