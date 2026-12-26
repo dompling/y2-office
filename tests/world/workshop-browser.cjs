@@ -1,0 +1,273 @@
+const {chromium}=require('playwright-core'), assert=require('node:assert/strict');
+const {buildSync}=require('esbuild');
+// Run in a scratch checkout with React, Three.js, esbuild and playwright-core.
+// The test shell supplies only host state. Button, gate and dialog are production code.
+const app=buildSync({stdin:{resolveDir:process.cwd(),loader:"tsx",contents:`
+import {createRoot} from "react-dom/client";
+import {useState} from "react";
+import {GuestView} from "./client/src/world/editor/Sharing";
+import {WorkshopButton,WorkshopEntry,canBuildHere} from "./client/src/world/editor/entry";
+function Host(){
+  const [open,setOpen]=useState(false);
+  const [owner,setOwner]=useState(false);
+  const [switching,setSwitching]=useState(false);
+  window.switchMap=setSwitching;
+  const allowed=canBuildHere({owner,active:true,switching,playable:true,paused:false,dialogue:false,webglError:false});
+  const api=window.localWorldRead?{readPrivateBlueprint:window.localWorldRead,appendPrivateBlueprint:window.localWorldWrite,inspectWorldAccess:window.inspectAccess,setWorldAccess:window.changeAccess,visitWorld:window.visit}:undefined;
+  return <><button onClick={()=>setOwner(true)}>主人</button>
+    {api&&!open&&<GuestView api={api}/>}
+    <WorkshopButton allowed={allowed} onOpen={()=>setOpen(true)}/>
+    <WorkshopEntry api={api} allowed={allowed} open={open} setOpen={setOpen}/></>;
+}
+createRoot(document.getElementById("root")).render(<Host/>);
+`},jsx:'automatic',jsxImportSource:'react',bundle:true,write:false}).outputFiles[0].text;
+(async()=>{
+const browser=await chromium.launch({channel:"chrome",headless:true});
+try{
+console.log(browser.version());
+for(const mobile of [false,true]){
+const page=await browser.newPage({viewport:mobile?{width:390,height:844}:{width:1366,height:850},isMobile:mobile,hasTouch:mobile});
+page.setDefaultTimeout(6000);
+page.on('pageerror',e=>{console.log("ERROR",e.message);process.exitCode=1});
+await page.route("https://workshop.invalid/**",route=>route.fulfill({
+  contentType:"text/html",body:'<meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div>'
+}));
+await page.goto("https://workshop.invalid/local");
+if(process.env.Y2_SYNC_ONLY==="1"){
+  const hooks=require("node:module").registerHooks({resolve(spec,ctx,next){
+    const resolved=next(ctx.parentURL?.includes("/server/src/world/")&&spec.startsWith(".")&&!spec.endsWith(".ts")?spec+".ts":spec,ctx);
+    return resolved.url.includes("/server/src/world/")?{...resolved,format:"module-typescript"}:resolved;
+  }});
+  const {saveWorld,readWorld}=await import("../../server/src/world/revisions.ts");
+  const {visit,changeAccess}=await import("../../server/src/world/sharing.ts");
+  hooks.deregister();
+  const rows=new Map();
+  const db={get:async k=>rows.get(k),latest:async()=>[...rows.values()].at(-1),
+    insert:async(k,v)=>{if(rows.has(k))return false;rows.set(k,v);return true;}};
+  await page.exposeFunction("localWorldRead",r=>readWorld(db,r.version));
+  let grant={epoch:0,version:0};
+  const access={current:async()=>grant,append:async g=>{grant=g;return true;},read:async v=>(await readWorld(db,v)).content};
+  await page.exposeFunction("inspectAccess",access.current);
+  await page.exposeFunction("changeAccess",r=>changeAccess(access,{isOwner:true},r.base,r.version));
+  await page.exposeFunction("visit",async()=>({drawing:await visit(access)}));
+  let race=true;
+  await page.exposeFunction("localWorldWrite",async r=>{
+    if(race){race=false;await saveWorld(db,{...r,requestId:"0:writer-2"});}
+    return saveWorld(db,r);
+  });
+}
+await page.addScriptTag({content:app});
+const press=async name=>{const b=page.getByRole("button",{name,exact:true});await (mobile?b.tap():b.click())};
+async function grid(x,y){
+const p=await page.locator('svg').evaluate((svg,[x,y])=>{const p=new DOMPoint(x*500,y*500).matrixTransform(svg.getScreenCTM());return [p.x,p.y]},[x,y]);
+if(mobile) await page.touchscreen.tap(...p);else await page.mouse.click(...p);
+}
+await page.getByText("主人").waitFor();
+const label='自由建造 · 试验';
+assert.equal(await page.getByText(label).count(),0);
+await press("主人");await press(label);
+await page.locator("svg").waitFor();
+await page.evaluate(()=>window.switchMap(true));
+await page.locator("dialog").waitFor({state:"detached"});
+assert.equal(await page.getByText(label).count(),0);
+await page.evaluate(()=>window.switchMap(false));
+await press(label);
+await page.locator("svg").waitFor();
+console.log(mobile?'mobile':'pc',await page.locator('dialog').evaluate(d=>[d.clientWidth,d.scrollWidth,d.clientHeight,d.scrollHeight]));
+if(process.env.Y2_SYNC_ONLY==="1"){
+  await press("示例书房");await press("本机蓝图");await press("刷新云端基线");await press("保存到云端");
+  await page.getByText(/云端已更新到 v1/).waitFor();await press("刷新云端基线");await press("保存到云端");
+  await page.getByText(/云端已保存 v2/).waitFor();
+  await page.getByLabel("云端修订").fill("1");await press("将旧版另存为最新");
+  await page.getByText(/云端已保存 v3/).waitFor();
+  const [download]=await Promise.all([page.waitForEvent("download"),press("导出 JSON")]);
+  const file=await download.path();
+  assert.equal(JSON.parse(require("node:fs").readFileSync(file,"utf8")).levels[0].walls.length,4);
+  await press("载入到画布");await page.getByText(/24 m²/).waitFor();
+  await press("本机蓝图");await page.getByLabel("导入蓝图文件").setInputFiles({name:"bad.json",mimeType:"application/json",buffer:Buffer.from("{}")});
+  await page.getByText(/当前草稿保留/).waitFor();
+  await page.getByLabel("导入蓝图文件").setInputFiles(file);await page.getByText(/24 m²/).waitFor();
+  await press("本机蓝图");await press("刷新云端基线");
+  await page.getByText(/私有分享 ·/).click();await press("查询权限");await press("确认分享 v3 给多啦A");
+  await page.getByText("已授权 v3").waitFor();
+  await page.evaluate(()=>window.switchMap(true));await press("查看受邀平面图");
+  await page.getByLabel("1F 只读平面图").waitFor();await press("关闭平面图");
+  await page.evaluate(()=>window.switchMap(false));await press(label);
+  await press("本机蓝图");await press("刷新云端基线");
+  await page.getByText(/私有分享 ·/).click();await press("查询权限");await press("撤销访问");
+  await page.getByText("未授权").waitFor();
+  await page.evaluate(()=>window.switchMap(true));await press("查看受邀平面图");
+  await page.getByText(/暂无可用的共享/).waitFor();
+  console.log("conflict + append + restore + JSON + visit + revoke PASS");await page.close();continue;
+}
+if(process.env.Y2_WORLDS_ONLY==="1"){
+  await press("示例书房");await press("本机蓝图");
+  await page.getByLabel("蓝图名").fill("松林");await press("保存新版本");
+  await page.getByText("已保存版本 1").waitFor();
+  await page.getByText("切换本机世界").click();await press("新建空地");
+  await press("本机蓝图");await page.getByLabel("蓝图名").fill("海边");await press("保存新版本");
+  await page.getByText("已保存版本 2").waitFor();
+  await page.getByText("切换本机世界").click();await press("打开 松林 #1");
+  await page.getByText(/24 m²/).waitFor();
+  await press("本机蓝图");await page.getByText("切换本机世界").click();await press("复制建筑到新世界");
+  await press("本机蓝图");await page.getByLabel("蓝图名").fill("林间");await press("保存新版本");
+  await page.getByText("已保存版本 3").waitFor();await page.getByText("切换本机世界").click();
+  assert.equal(await page.getByRole("button",{name:/打开 .* #/}).count(),3);
+  console.log("create + switch + copy PASS");await page.close();continue;
+}
+if(process.env.Y2_PROPOSE_ONLY==="1"){
+  await press("示例书房");await press("摆放提案");await press("预览提案");
+  await page.getByText(/新增 2 件琴叶盆栽/).waitFor();await press("取消");
+  assert.equal(await page.getByText("琴叶盆栽",{exact:true}).count(),0);
+  await press("摆放提案");await press("预览提案");await press("确认整组摆放");
+  assert.equal(await page.getByText("琴叶盆栽",{exact:true}).count(),2);
+  await press("撤销");assert.equal(await page.getByText("琴叶盆栽",{exact:true}).count(),0);
+  await press("重做");await press("进屋体验");await page.locator("canvas[data-floor='1']").waitFor();
+  console.log("propose + cancel + confirm + history PASS");await page.close();continue;
+}
+if(process.env.Y2_COMMUNITY_ONLY==="1"){
+  await press("森间模板");await press("居民生活");await press("暂停");
+  await page.getByText(/社区 · 40/).click();await press("购买餐食");await press("购买餐食");
+  await page.getByText(/社区 · 32/).waitFor();await press("出门值班");await press("12×");
+  await page.getByText(/社区 · 62/).waitFor({timeout:28000});
+  await page.getByText(/安静 · 本地/).waitFor({timeout:10000});
+  await press("出门值班");await page.getByText(/今天已值班/).waitFor();
+  console.log("commute, wages, meal, dedup PASS");await page.close();continue;
+}
+if(process.env.Y2_ENV_ONLY==="1"){
+  await press("森间模板");await press("居民生活");await press("暂停");
+  await press("关闭环境效果");await press("接管");await press("陪小橘玩球");await press("陪小橘玩球");
+  await page.getByText(/亲密 5 · 小橘在休息/).waitFor();
+  await press("返回建造");await press("居民生活");await press("开启环境效果");
+  await page.getByText(/亲密 5/).waitFor();
+  console.log("weather, play cooldown, reopen PASS");await page.close();continue;
+}
+if(process.env.Y2_LIFE_ONLY==="1"){
+  await press("森间模板");await press("居民生活");
+  await page.locator("svg circle").first().waitFor();
+  await press("接管");await page.locator('div[aria-live="off"]').filter({hasText:/安静 · 接管/}).waitFor();
+  await press("恢复自主");await press("12×");
+  await page.getByText(/生活记录 · [1-9]/).waitFor({timeout:20000});
+  await press("暂停");await press("2F");await press("保存生活");
+  await page.getByText(/需求和时间已存本机/).waitFor();
+  await press("返回建造");await press("居民生活");
+  await page.locator("details summary").filter({hasText:"生活记录"}).click();await page.getByText(/恢复生活进度/).waitFor();
+  await page.getByText(/安静 的游戏档案/).click();
+  await page.getByLabel("职业",{exact:true}).selectOption("工程师");
+  await page.getByLabel("偏好",{exact:true}).selectOption("咖啡");
+  await page.getByLabel("游戏记忆").fill("看过星空");await press("记录记忆");
+  await press("更正");await page.getByLabel("游戏记忆").fill("屋顶上看星空");await press("保存更正");
+  await press("返回建造");await press("本机蓝图");await press("保存新版本");await page.getByText("已保存版本 1").waitFor();
+  await page.reload();await page.addScriptTag({content:app});await press("主人");await press(label);
+  await press("本机蓝图");await press("恢复版本 1");await press("居民生活");
+  await page.getByText(/安静 的游戏档案 · 工程师/).click();
+  await page.getByText("屋顶上看星空",{exact:true}).waitFor();await press("删除记忆");
+  assert.equal(await page.getByText("屋顶上看星空",{exact:true}).count(),0);
+  console.log("seven residents + takeover + resume + profiles PASS");await page.close();continue;
+}
+if(process.env.Y2_STUDIO_ONLY==="1"){
+  await press("森间模板");await page.getByText(/3 间 · 180/).waitFor();
+  assert.equal(await page.getByText("办公椅",{exact:true}).count(),6);
+  await press("二层");assert.equal(await page.getByText("办公椅",{exact:true}).count(),8);
+  await press("本机蓝图");await press("保存新版本");await page.getByText("已保存版本 1").waitFor();
+  await press("返回画布");await press("撤销");await page.getByText("森间模板",{exact:true}).waitFor();
+  await press("本机蓝图");await press("恢复版本 1");
+  await press("进屋体验");await page.locator("canvas[data-floor='1']").waitFor();
+  await press("返回编辑");await press("退出");await press("清空并退出");
+  console.log("editable studio + save + enter PASS");await page.close();continue;
+}
+if(process.env.Y2_SEATS_ONLY==="1"){
+  await press("示例书房");await grid(8,5);
+  await press("免费家具");await press("双人沙发");await press("选好去摆放");await grid(8,5);
+  await page.getByText("双人沙发",{exact:true}).waitFor();
+  await press("进屋体验");
+  const canvas=page.locator("canvas[data-floor='1']");
+  await canvas.waitFor();
+  const r=await canvas.boundingBox();
+  // Target the left cushion at (-0.4, 0.432, -3.425) relative to the camera X/Z.
+  const dz=3.425,dy=1.58-.432,depth=dz*Math.cos(.14)+dy*Math.sin(.14);
+  const scale=r.height/(2*Math.tan(Math.PI/5)*depth);
+  const x=r.x+r.width/2-.4*scale,y=r.y+r.height/2+(dy*Math.cos(.14)-dz*Math.sin(.14))*scale;
+  if(mobile)await page.touchscreen.tap(x,y);else await page.mouse.click(x,y);
+  await page.getByRole("button",{name:"起身",exact:true}).waitFor({timeout:25000});
+  await press("起身");await press("返回编辑");
+  console.log("mesh pick + route + sit PASS");await page.close();continue;
+}
+for(const p of [[2,2],[14,2],[14,10],[2,10],[2,2]])await grid(...p);
+await page.getByText(/24 m²/).waitFor();
+await grid(8,10);await press('开窗');await grid(8,2);await press('放椅');await grid(8,5);
+await press('画墙');await grid(11,2);await grid(11,10);
+await page.getByText(/2 间 · 24/).waitFor();
+await press('用途');await press('卧室');await grid(12,6);
+await press('进屋体验');await page.getByText(/卧室 不可达/).waitFor();
+await press('装门');await grid(11,7);
+await press('调整');await grid(11,7);await press('加长');await page.getByText(/宽 1.1 m/).waitFor();
+await press('降低');await page.getByText(/高 2.1 m/).waitFor();
+{
+const [from,to]=await page.locator("svg").evaluate(svg=>[11,12].map(n=>{const p=new DOMPoint(n*500,2000).matrixTransform(svg.getScreenCTM());return [p.x,p.y]}));
+if(mobile){
+  const cdp=await page.context().newCDPSession(page);
+  for(const [type,p] of [['touchStart',from],['touchMove',to],['touchEnd',null]])
+    await cdp.send("Input.dispatchTouchEvent",{type,touchPoints:p?[{x:p[0],y:p[1]}]:[]});
+}else{
+await page.mouse.move(...from);await page.mouse.down();await page.mouse.move(...to,{steps:4});await page.mouse.up();
+}
+await page.getByText(/卧室 · 4㎡/).waitFor();
+}
+console.log("rooms, use, blocked, resize OK");
+await press('拆除');await grid(8,10);await press("进屋体验");
+await page.getByText(/无法进屋/).waitFor(); console.log("closed, door error OK");
+await press("撤销");await press("进屋体验");await page.locator("canvas").waitFor();
+assert.ok(await page.locator('canvas').evaluate(c=>c.width>0&&c.height>0&&!!c.getContext('webgl2')));
+const forward=page.getByText("前进",{exact:true});
+if(mobile){const r=await forward.boundingBox();const cdp=await page.context().newCDPSession(page);await cdp.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[{x:r.x+10,y:r.y+10}]});await page.getByText("坐下",{exact:true}).waitFor({timeout:8000});await cdp.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});}
+else{await page.keyboard.down('w');await page.getByText("坐下",{exact:true}).waitFor({timeout:8000});await page.keyboard.up('w')}
+await press("坐下");await page.getByText('起身',{exact:true}).waitFor();await press("起身");await page.getByText('坐下',{exact:true}).waitFor();
+await press("返回编辑");await press("重做");await press("进屋体验");await page.getByText(/无法进屋/).waitFor();
+await press('退出');await press('继续建造');await press('退出');await press('清空并退出');await page.locator("dialog").waitFor({state:"detached"});console.log('partitions PASS');
+await press(label);
+for(const p of [[2,0],[14,0],[14,11],[2,11],[2,0]])await grid(...p);
+await grid(8,11);await press("复制到二层");
+await press("进屋体验");await page.getByText(/请先放置/).waitFor();
+await press("楼梯朝右 ↻");await grid(8,5.6);
+await press("放椅");await grid(11,4);
+await press("一层");await press("进屋体验");
+await page.locator('canvas[data-floor="1"]').waitFor();
+await page.keyboard.down('w');
+await page.getByRole("button",{name:"上楼",exact:true}).waitFor({timeout:12000});
+await page.keyboard.up('w');await press("上楼");
+await page.locator('canvas[data-floor="2"]').waitFor({timeout:30000});await press("下楼");
+await page.locator('canvas[data-floor="1"]').waitFor({timeout:30000});
+await press('返回编辑');await press('二层');await press('移除二层和楼梯');
+await press('撤销');await press("二层");await page.locator("svg rect[rx='70']").waitFor();
+console.log('storeys PASS');
+await press("本机蓝图");await page.getByLabel("蓝图名").fill("两层小屋");
+await press("保存新版本");await page.getByText("已保存版本 1").waitFor();
+await press("返回画布");await press("移除二层和楼梯");await press("本机蓝图");
+await press("保存新版本");await page.getByText("已保存版本 2").waitFor();
+await page.reload();await page.addScriptTag({content:app});await press("主人");await press(label);
+await press("本机蓝图");await press("恢复版本 1");await press("二层");
+await page.locator("svg rect[rx='70']").waitFor();
+await press("撤销");assert.equal(await page.getByRole("button",{name:"二层",exact:true}).count(),0);
+await press("重做");await press("二层");
+await press("本机蓝图");await press("保存新版本");await page.getByText("已保存版本 3").waitFor();
+await press("恢复版本 2");assert.equal(await page.getByRole("button",{name:"二层",exact:true}).count(),0);
+console.log("archive reload + history PASS");
+await press("免费家具");await page.getByLabel("搜索家具").fill("盆栽");await press("琴叶盆栽");
+await press("选好去摆放");await grid(4,4);
+await page.getByText("琴叶盆栽",{exact:true}).waitFor();
+await press("免费家具");await press("自制书柜");await page.getByLabel("格数").fill("4");
+await press("选好去摆放");await grid(11,3);
+await press("免费家具");
+await page.getByLabel("导入 GLB").setInputFiles({name:"stand.glb",mimeType:"model/gltf-binary",buffer:require("./stand.cjs")()});
+await page.getByText(/本机模型 · 400/).waitFor();
+await press("选好去摆放");await grid(11,7);
+await press("本机蓝图");await press("保存新版本");await page.getByText("已保存版本 4").waitFor();
+await page.reload();await page.addScriptTag({content:app});await press("主人");await press(label);
+await press("本机蓝图");await press("恢复版本 4");
+for(const name of ["琴叶盆栽","4 格书柜","本机模型"])await page.getByText(name,{exact:true}).waitFor();
+await press("进屋体验");await page.locator("canvas[data-floor='1']").waitFor();
+console.log("kit + shelf + GLB PASS");await page.close();
+}
+}finally{await browser.close()}
+})().catch(e=>{console.log(e.message.slice(0,500));process.exitCode=1})

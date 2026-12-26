@@ -1,0 +1,81 @@
+{
+  "author": "Kenney",
+  "license": "CC0-1.0",
+  "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "source": "https://kenney.nl/assets/furniture-kit",
+  "mirror": "https://github.com/Hidencod/tge-assets/tree/910146fb1a9e598f9eafd3bf0fa6ef8294d5f693/packs/furniture-kit",
+  "items": {
+    "benchcushion": {
+      "file": "benchcushion.glb",
+      "bytes": 12500,
+      "sha256": "5186ad938f8b9eff255361fd1fdc48a81f08c318161cde27c93753ab95a2d354",
+      "gitBlob": "56380ad9d2f78b45ddacf1163d00fe2c48c11a5e"
+    },
+    "bookcaseclosedwide": {
+      "file": "bookcaseclosedwide.glb",
+      "bytes": 23140,
+      "sha256": "55b9903e9646dc407ed5237a1c41c1f0a14f9edc22e3392bdb9a4804d846af6a",
+      "gitBlob": "e508f7738fc99a383242c6d0a013351026f6c25e"
+    },
+    "bookcaseopenlow": {
+      "file": "bookcaseopenlow.glb",
+      "bytes": 11520,
+      "sha256": "6d4d625faf977a2dbf155f1313cd32c6310e463114a1cd4c08cb9f80a5fb1d75",
+      "gitBlob": "3daa396e11c843a5da87ab6547a279731e6eba58"
+    },
+    "coatrackstanding": {
+      "file": "coatrackstanding.glb",
+      "bytes": 13288,
+      "sha256": "d8231c22dab63ceb9fc8678f6c8ceafc62afa8726b51a73b4ce349043d3cdc91",
+      "gitBlob": "1ea916e1dbe4964c77ecaad7d7893e5231546bc3"
+    },
+    "lamproundfloor": {
+      "file": "lamproundfloor.glb",
+      "bytes": 6600,
+      "sha256": "50fe1b5b588edf15bfa9cc880f71a02a4fda6036350b24733d0ef4de5cc5e908",
+      "gitBlob": "69f7c9df4fb9e2fb327c59f3b20e8669faf7df0d"
+    },
+    "lampsquarefloor": {
+      "file": "lampsquarefloor.glb",
+      "bytes": 5624,
+      "sha256": "6466993748d8e184de9ec5b6b0af613867c50c0ce320d1898b1db9e4c27c2561",
+      "gitBlob": "844f5b03d2948cd54cd24cf7c4df5d7048cc99a9"
+    },
+    "loungechair": {
+      "file": "loungechair.glb",
+      "bytes": 9648,
+      "sha256": "ddfe6bc4b3451bca61666d7b614552d6ed2a03d82fc76244b72ae3155874dc6c",
+      "gitBlob": "fb3537daa44d3fa6ae3d13344dff5e726c82df2f"
+    },
+    "loungesofa": {
+      "file": "loungesofa.glb",
+      "bytes": 9644,
+      "sha256": "1886b811c0d3ad0d8525a4fd43adf4112c497c8e0ed906f06877ca3517f4c7dd",
+      "gitBlob": "7761b15cc9d53b9cd5e28d5a5dc5eaea72a648a7"
+    },
+    "pottedplant": {
+      "file": "pottedplant.glb",
+      "bytes": 7576,
+      "sha256": "5b760eda2766f75fda36b2c5df652a1662f82981ef64cd8fa7fe7bcd386b3a15",
+      "gitBlob": "774d659a2d2be3f9af3fea78e13b2f250fdbb262"
+    },
+    "sidetabledrawers": {
+      "file": "sidetabledrawers.glb",
+      "bytes": 19072,
+      "sha256": "911145653c11b103b2c2e84f3d019205d1886186015c3b52aceddc3801ae8fdf",
+      "gitBlob": "a801b290f9cd51a0dec7d5e0777ad839a727969d"
+    },
+    "tablecoffee": {
+      "file": "tablecoffee.glb",
+      "bytes": 8256,
+      "sha256": "e38bea760fbd514efbb75528d09b4752c91af44677bbb97e6d4386c263525179",
+      "gitBlob": "945caf455a089fcdd2dbe909db6f78326b9b4cc3"
+    },
+    "trashcan": {
+      "file": "trashcan.glb",
+      "bytes": 6452,
+      "sha256": "e0ccc1fe50cbd05386477fdff527171d1cf7c0de2ba7ff3233f8d9561feb2561",
+      "gitBlob": "7c7d381cd693c9ffcc37a520750f5eb6de56f462"
+    }
+  }
+}
