@@ -107,7 +107,7 @@ try{
   await run("自报全部接受不算真实收件；未接入角色明确不可用且不派发",async()=>{
    await reset();const t=await create();await report(t,["accepted","accepted","accepted","accepted"],"代理自报全接受");
    const r=await get(t.id);assert.equal(r.meetingCallConfirmedAt,null);assert.deepEqual(r.meetingVerifiedMemberIds,[]);
-   assert.match(r.meetingCallNote,/已派发（未核验实际收件）/);assert.match(calls[0].message,/tool_search\.load_tool_namespace/);assert.match(calls[0].message,/chat_id=57bd1cd4-9d79-46f8-8d9e-260149a9b71a/);assert.equal(calls[0].options.expectsAction,"confirmMeetingCall");assert.match(r.meetingCallNote,/Gemini：不可用/);assert.match(r.meetingCallNote,/大宝：不可用/);
+   assert.match(r.meetingCallNote,/代理自报派发接受（未核验实际收件）/);assert.match(calls[0].message,/tool_search\.load_tool_namespace/);assert.match(calls[0].message,/chat_id=57bd1cd4-9d79-46f8-8d9e-260149a9b71a/);assert.equal(calls[0].options.expectsAction,"confirmMeetingCall");assert.match(r.meetingCallNote,/Gemini：不可用/);assert.match(r.meetingCallNote,/大宝：不可用/);
    assert.equal(calls[0].message.match(/^成员 \d+ /gm).length,4);await noFake();
    await age(t);assert.deepEqual((await api("meetingWatchdog",owner,{})).rekicked,[]);assert.equal(spawnCount(),1);
   });
@@ -187,8 +187,8 @@ try{
    await assert.rejects(()=>api("confirmMeetingCall",undefined,{id:t.id,roundStartedAt:stamp(fresh),attempt:1,note:"旧令牌",meetingToken:t.meetingToken,deliveries:[1,2,3,4].map(memberId=>({memberId,status:"accepted",reason:"fixture"}))}),/归老板/);
   });
   await run("真实运行时权限拒绝或代理启动抛错明示失败，无假成功；只有离线成员不外发",async()=>{
-   await reset();mode="deny";const t=await create();assert.equal(t.meetingTriggerStatus,"failed");assert.match(t.meetingTriggerError,/permission denied/);assert.equal(t.meetingCallConfirmedAt,null);
-   await reset();mode="throw";const u=await create();assert.equal(u.meetingTriggerStatus,"failed");assert.match(u.meetingTriggerError,/disconnected/);await noFake();
+   await reset();mode="deny";const t=await create();assert.equal(t.meetingTriggerStatus,"failed");assert.match(t.meetingTriggerError,/触发老板代理失败/);assert.equal(t.meetingCallConfirmedAt,null);
+   await reset();mode="throw";const u=await create();assert.equal(u.meetingTriggerStatus,"failed");assert.match(u.meetingTriggerError,/触发老板代理失败/);await noFake();
    await reset();await db.update(schema.members).set({status:"offline"});const v=await create();assert.equal(spawnCount(),0);assert.equal(v.meetingTriggerStatus,"failed");assert.match(v.meetingTriggerError,/没有已配置/);
   });
   await run("并发看门狗仅原子认领一次本轮尝试",async()=>{

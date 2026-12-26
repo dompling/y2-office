@@ -1,3 +1,4 @@
+import { dispatchDiagnostic } from "./dispatchPolicy";
 import { z } from "@hatch/space-sdk";
 import type { tasks, taskOpinions, memberSpeeches, settings } from "./schema";
 
@@ -38,18 +39,18 @@ export function readDispatch(task: TaskRow): Dispatch | null {
 }
 export function dispatchSummary(task: TaskRow, verified: ReadonlySet<number>) {
   const state = readDispatch(task);
-  if (!state) return task.meetingCallNote ? "历史派发说明（未核验）：" + task.meetingCallNote : "";
+  if (!state) return task.meetingCallNote ? "历史派发说明（未核验）" : "";
   if (!state.targets.length) return "本轮暂无成员。";
   const byId = new Map(state.reports.map(r => [r.memberId, r]));
   const lines = state.targets.map(t => {
     if (verified.has(t.memberId)) return t.name + "：本人已回执";
     const reported = byId.get(t.memberId);
     if (!t.routable) return t.name + "：不可用（" + t.reason + "）";
-    if (reported?.status === "accepted") return t.name + "：已派发（未核验实际收件）";
-    if (reported) return t.name + "：派发" + (reported.status === "failed" ? "失败" : "不可用");
+    if (reported?.status === "accepted") return t.name + "：代理自报派发接受（未核验实际收件）";
+    if (reported) return t.name + "：派发" + (reported.status === "failed" ? "失败" : "不可用") + "（代理自报：" + dispatchDiagnostic(reported.reason) + "）";
     return t.name + "：等待派发报告/本人回执";
   });
-  return lines.join("；");
+  return lines.join("\n");
 }
 export const proofPrefix = "meeting_opinion_v1_";
 export const replyPrefix = "meeting_reply_v1_";
