@@ -22,5 +22,5 @@ export const SCENE_ACTIVITIES: Record<string, Record<string, SceneActivityKind>>
 };
 
 export function sceneActivitiesForMap(mapId: string): Record<string, SceneActivityKind> | undefined {
-  return SCENE_ACTIVITIES[mapId];
+  return SCENE_ACTIVITIES[mapId==="y2-office-v2"?"y2-office":mapId];
 }

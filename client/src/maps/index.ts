@@ -1,3 +1,4 @@
+import { studioMap } from "./studio";
 // Map plugin registry. Add a new map by writing a plugin file in this
 // folder (see types.ts for the template) and listing it here — the
 // in-scene 地图 switcher picks it up automatically.
@@ -18,7 +19,7 @@ export type {
   StationAction,
 } from "./types";
 
-const candidates:OfficeMapPlugin[]=[y2OfficeMap,qingyuIslandMap,lumenStationMap];
+const candidates:OfficeMapPlugin[]=[y2OfficeMap,qingyuIslandMap,lumenStationMap,studioMap];
 export const mapDiagnostics=candidates.flatMap(m=>{const reason=mapCompatibility(m);return reason?[{id:m.id,reason}]:[]});
 export const MAP_PLUGINS: OfficeMapPlugin[] = candidates.filter(m=>!mapCompatibility(m));
 if(!MAP_PLUGINS.length)throw new Error("No compatible map plugins");

@@ -64,6 +64,8 @@ import { MapPackIndex } from "./plugins/mapPack";
 import {cameraTransitionKind,cameraBlendSeconds,blendCameraPose,cameraFadeStep,cameraTransitionDt,restoredPersonalDistance,type CameraTransitionKind} from "./engine/cameraTransition";
 import {initialCameraMode, relativeMotion, THIRD_PERSON, thirdPersonMovementYaw, godElevation, godFitDistance, isTap, viewFov, manualViewFov, CAMERA_ZOOM, zoomLimit, wheelZoom, classifyGesture, cameraPosition, cameraDirection, cameraElevation, indoorCameraLimit, cameraZoomLimits, panManualCamera, orbitManualCamera, zoomManualCamera, scaleZoom, restoreManualCamera, savedManualCamera, type ManualCameraPose, type SavedManualCamera, type CameraPoint } from "./engine/cameraInput";
 import {OfficeDisplays} from "./engine/officeDisplays";
+import { studioDecor } from "./engine/studioDecor";
+import { studioId } from "./maps/studioLayout";
 import {TaskBoardDisplay} from "./engine/taskBoardDisplay";
 import type {TaskBoardRow} from "./engine/taskBoardData";
 import { applyMapArtDirection,applyMapFurniture,mapHudPalette } from "./engine/mapArtDirection";
@@ -2542,6 +2544,12 @@ function OfficeSceneRuntime(props: RuntimeProps) {
               const seal=new THREE.Mesh(new THREE.BoxGeometry(def.width,def.height,def.depth),material);
               seal.name="interior-seal:"+def.id;seal.position.set(def.x,def.y,def.z);seal.receiveShadow=true;
               building.add(seal);cameraBlockers.push(seal);godHidden.push(seal);
+            }
+            if(mapPlugin.id===studioId){
+              for(const decor of studioDecor(mapPlugin.floorHeight)){
+                building.add(decor);
+                floorSpecific.push(decor);
+              }
             }
             canvas.dataset.mapBaseMeshes=String(baseMeshCount);
             canvas.dataset.interiorSeals=String(mapPlugin.cameraOcclusion?.seals?.length??0);
@@ -5610,7 +5618,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         {settingsOpen&&mapMenuOpen&&<section id={hudId+"-maps"} role="region" aria-label="地图插件" className="pointer-events-auto max-h-[min(34dvh,300px)] office-scroll-shell w-64 max-w-full rounded-2xl bg-[var(--surface)] shadow-2xl ring-1 ring-black/10">
           <div className="office-scroll-body" tabIndex={0}>
           <p className="text-xs font-black text-[color:var(--scene-hud-ink)]">{map.name} · 当前地图</p>
-          <div className="mt-2 flex flex-wrap gap-2 justify-center">{MAP_PLUGINS.map(plugin=><SceneHudButton key={plugin.id} icon={plugin.id==="y2-office"?"office":plugin.id==="qingyu-island"?"island":plugin.id==="lumen-station"?"rocket":"map"} label={`切换到地图${plugin.name}`} active={plugin.id===mapId} aria-pressed={plugin.id===mapId} onClick={()=>{closeSettings();switchMap(plugin.id);}}/>)}</div>
+          <div className="mt-2 flex flex-wrap gap-2 justify-center">{MAP_PLUGINS.map(plugin=><SceneHudButton key={plugin.id} icon={plugin.id===studioId?"map":plugin.id==="y2-office"?"office":plugin.id==="qingyu-island"?"island":plugin.id==="lumen-station"?"rocket":"map"} label={`切换到地图${plugin.name}`} active={plugin.id===mapId} aria-pressed={plugin.id===mapId} onClick={()=>{closeSettings();switchMap(plugin.id);}}/>)}</div>
           <p className="mt-2 text-[11px] leading-relaxed text-[var(--dim)]">{MAP_PLUGINS.map(plugin=>plugin.name).join(" / ")}</p>
           </div>
         </section>}

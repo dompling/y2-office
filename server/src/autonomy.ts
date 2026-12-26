@@ -4,13 +4,15 @@ import * as schema from "./schema";
 
 const maps = {
   "y2-office": "Y2 事务所双层办公室：共享工位、咖啡吧、沙发休息区、圆桌评审区，楼梯连接两层",
+  "y2-office-v2": "Y2 森间事务所：前厅树岛、共享工位、松间咖啡、会客厅和二楼评审区",
   "qingyu-island": "晴屿度假岛：海滩、茶屋、日光休息区、码头",
   "lumen-station": "星环观测站：科学展厅、飞行控制、科研舱、星光休息区",
 } as const;
-const mapId = z.enum(["y2-office", "qingyu-island", "lumen-station"]);
+const mapId = z.enum(["y2-office", "qingyu-island", "lumen-station", "y2-office-v2"]);
 const intention = z.enum(["walk", "work", "rest", "coffee", "chat"]);
 const mapZones:Record<z.infer<typeof mapId>,readonly string[]>={
   "y2-office":["auto","lobby","work","coffee","lounge","stair","meeting","gallery","board","portal"],
+  "y2-office-v2":["auto","lobby","work","coffee","lounge","stair","meeting","gallery","board","portal"],
   "qingyu-island":["auto","entry","cafe","beach","hammock","pier","surf","grove","light","crab"],
   "lumen-station":["auto","entry","control","core","gate","lab","lounge","rocket"],
 };
