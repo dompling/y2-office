@@ -1,3 +1,4 @@
+import {validShelf,type Asset} from "./assets";
 // Portable v1 data only. Millimetres in local X/Z; Three.js owns no document state.
 export type Point = [number, number];
 export type Vec3 = [number, number, number];
@@ -19,7 +20,7 @@ export interface Blueprint {
   stair?:Stair;
   schemaVersion:1; kind:"buildingBlueprint"; id:string; name:string; units:"mm";
   footprint:{width:number;depth:number};
-  assets:{id:string;version:number;source:"fixture";size:Vec3}[];
+  assets:Asset[];
   levels:Level[]; spawn:{level:string;at:Point};
 }
 
@@ -88,9 +89,12 @@ export function parseBlueprint(value:unknown):Blueprint {
   }
   const assets=index(data.assets,"assets",256);
   for(const a of assets.values()){
-    fields(a,a.id,"id version source size");
-    need(a.source==="fixture",a.id,"仅允许灰盒测试资产");
+    fields(a,a.id,"id version source size"+(a.source==="shelf"?" rows board":a.source==="local"?" mesh":""));
     integer(a.version,a.id);vector(a.size,a.id,3,1);
+    need(a.source==="fixture"||a.source==="kenney"||a.source==="shelf"||a.source==="local",a.id,"未知素材来源");
+    if(a.source==="shelf")need(validShelf(a),a.id,"书架尺寸或层板净空不足");
+    if(a.source==="local")need(typeof a.mesh==="string"&&a.mesh.length>0&&a.mesh.length<=160000&&
+      a.mesh.length%16===0&&/^[A-Za-z0-9+/]+$/.test(a.mesh),a.id,"本机模型格式无效");
   }
   const levels=index(data.levels,"levels",16);
   if(hasStair){

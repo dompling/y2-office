@@ -17,6 +17,7 @@ export function compileParcel(snapshot:{revision:number;blueprint:unknown}) {
   const levels=plan.levels.slice().sort((a,b)=>a.elevation-b.elevation);
   const solids:Solid[]=[];
   const slots:{floor:number;item:string;id:string;verb:string;support:Vec3;approach:Vec3;yaw:number}[]=[];
+  const furniture:{floor:number;id:string;at:Vec3;yaw:number;asset:typeof plan.assets[number]}[]=[];
   const assets=new Map(plan.assets.map(a=>[a.id,a]));
   levels.forEach((level,floor)=>{
     const y=level.elevation;
@@ -45,6 +46,8 @@ export function compileParcel(snapshot:{revision:number;blueprint:unknown}) {
       segment(cursor,length,0,level.height);
     }
     for(const item of level.items){
+      furniture.push({id:item.id,asset:assets.get(item.asset)!,floor,
+        at:localToWorld(item.at,item.yaw,y,[0,0,0]),yaw:item.yaw*Math.PI/180});
       const [x,z]=item.at,[w,h,d]=assets.get(item.asset)!.size;
       const rx=(item.yaw%180?d:w)/2,rz=(item.yaw%180?w:d)/2;
       solids.push({id:item.id,floor,kind:"item",x0:(x-rx)/1000,x1:(x+rx)/1000,
@@ -56,7 +59,7 @@ export function compileParcel(snapshot:{revision:number;blueprint:unknown}) {
     }
   });
   const floor=levels.findIndex(l=>l.id===plan.spawn.level);
-  return {revision:snapshot.revision,solids,slots,
+  return {revision:snapshot.revision,solids,slots,furniture,
     levels:levels.map(l=>({id:l.id,y:l.elevation/1000})),
     bounds:{x0:0,z0:0,x1:plan.footprint.width/1000,z1:plan.footprint.depth/1000},
     spawn:{floor,at:localToWorld(plan.spawn.at,0,levels[floor]!.elevation,[0,0,0])}};

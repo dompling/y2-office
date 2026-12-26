@@ -1,3 +1,6 @@
+import type {Asset} from "../domain/assets";
+import {Library} from "../furniture/Library";
+import {assetName,dimensions,furnish,pickItem} from "../furniture/catalog";
 import {useEffect,useMemo,useRef,useState} from "react";
 import {uses,type Point} from "../domain/blueprint";
 import type {Command} from "../domain/draft";
@@ -28,6 +31,10 @@ export function Workshop({onExit}:{onExit:()=>void}){
   const [start,setStart]=useState<Point>();
   const [yaw,setYaw]=useState(0),[error,setError]=useState("");
   const [action,setAction]=useState("靠近椅子正面");
+  const [library,setLibrary]=useState(false);
+  const [piece,setPiece]=useState<Asset>();
+  const [moving,setMoving]=useState("");
+  function clearPiece(){setPiece(undefined);setMoving("");}
   const [archive,setArchive]=useState(false);
   const [confirmExit,setConfirmExit]=useState(false);
   const [walking,setWalking]=useState(false);
@@ -37,7 +44,7 @@ export function Workshop({onExit}:{onExit:()=>void}){
   const plan=snapshot.blueprint,upper=plan.levels[1],stair=plan.stair;
   const floor=upper?index:0,l=plan.levels[floor]!;
   function switchLevel(n:number){
-    setIndex(n);setStart(undefined);setSelected("");setTool("wall");setStairMode(false);
+    clearPiece();setIndex(n);setStart(undefined);setSelected("");setTool("wall");setStairMode(false);
     setError("");drag.current=null;
   }
   function addFloor(){
@@ -88,6 +95,10 @@ export function Workshop({onExit}:{onExit:()=>void}){
   }
   function tap(p:Point){
     try{
+      if(piece){
+        edit(furnish(plan,l,piece,p,yaw,moving));
+        clearPiece();setTool("adjust");return;
+      }
       if(tool==="adjust")return;
       if(tool==="use"){edit(assignUse(l,p,use));return;}
       if(tool==="wall"&&!start){setStart(p);setError("");return;}
@@ -98,6 +109,7 @@ export function Workshop({onExit}:{onExit:()=>void}){
     }catch(e){setError(message(e));}
   }
   function exit(){
+    if(library){setLibrary(false);return;}
     if(archive){setArchive(false);return;}
     if(walking){setWalking(false);return;}
     if(!upper&&!l.walls.length&&!l.items.length)onExit();
@@ -123,7 +135,9 @@ export function Workshop({onExit}:{onExit:()=>void}){
       .y2-workshop svg,.y2-workshop canvas{min-height:150px;flex:1;width:100%;height:0;
         border-radius:12px;touch-action:none;background:#e6ede3}
     `}</style>
-    {archive?<ArchivePanel plan={plan} close={()=>setArchive(false)}
+    {library?<Library assets={plan.assets} close={()=>setLibrary(false)} choose={a=>{
+      setPiece(a);setMoving("");setLibrary(false);setStart(undefined);setSelected("");setError("");setStairMode(false);
+    }}/>:archive?<ArchivePanel plan={plan} close={()=>setArchive(false)}
       restore={blueprint=>{edit([{type:"restore",level:"L0",blueprint}]);switchLevel(0);setArchive(false);}}/>:
       confirmExit?<header><strong>退出会丢弃未保存的更改，保留本机版本</strong>
       <button onClick={()=>setConfirmExit(false)}>继续建造</button>
@@ -140,19 +154,20 @@ export function Workshop({onExit}:{onExit:()=>void}){
       </nav><small>拖动画面环顾 · 按住屏幕按钮或 WASD 移动 · E 交互 · 靠近梯口上下楼</small>
     </>:<>
       <nav>
+        <button onClick={()=>setLibrary(true)}>免费家具</button>
         <button onClick={()=>setArchive(true)}>本机蓝图</button>
         <button aria-pressed={floor===0} onClick={()=>switchLevel(0)}>一层</button>
         {upper?<><button aria-pressed={floor===1} onClick={()=>switchLevel(1)}>二层</button>
-          <button aria-pressed={stairMode} onClick={()=>{setStairMode(!stairMode);setStart(undefined);setSelected("");setError("");}}>楼梯</button>
+          <button aria-pressed={stairMode} onClick={()=>{clearPiece();setStairMode(!stairMode);setStart(undefined);setSelected("");setError("");}}>楼梯</button>
           {stairMode&&<><button onClick={()=>setAxis(axis==="x"?"z":"x")}>{axis==="x"?"楼梯朝右":"楼梯朝上"} ↻</button>
             {stair&&<button onClick={()=>edit([{type:"stair",level:"L0",stair:null}])}>拆除楼梯</button>}</>}
           {floor===1&&<button onClick={()=>{edit([{type:"upper",level:"L0",floor:null}]);switchLevel(0);}}>移除二层和楼梯</button>}
         </>:<button disabled={!room} onClick={addFloor}>复制到二层</button>}
       </nav>
       <nav>{(Object.keys(tools) as Tool[]).map(k=><button key={k} aria-pressed={!stairMode&&tool===k}
-        onClick={()=>{setStairMode(false);setTool(k);setSelected("");setStart(undefined);setError("");}}>{tools[k]}</button>)}
-        {tool==="chair"&&<button onClick={()=>setYaw((yaw+90)%360)}>朝向 {["↓","→","↑","←"][yaw/90]} ↻</button>}
-        <button onClick={()=>edit("undo")}>撤销</button><button onClick={()=>edit("redo")}>重做</button>
+        onClick={()=>{clearPiece();setStairMode(false);setTool(k);setSelected("");setStart(undefined);setError("");}}>{tools[k]}</button>)}
+        {(piece||tool==="chair")&&<button onClick={()=>setYaw((yaw+90)%360)}>朝向 {["↓","→","↑","←"][yaw/90]} ↻</button>}
+        <button onClick={()=>{clearPiece();edit("undo");}}>撤销</button><button onClick={()=>{clearPiece();edit("redo");}}>重做</button>
         {!upper&&!l.walls.length&&!l.items.length&&<button onClick={()=>{edit(sample());setTool("erase");}}>示例书房</button>}
       </nav>
       {tool==="use"&&<nav>{uses.map(u=><button key={u} aria-pressed={u===use} onClick={()=>setUse(u)}>{u}</button>)}</nav>}
@@ -163,12 +178,16 @@ export function Workshop({onExit}:{onExit:()=>void}){
         {cut&&<><button onClick={()=>resize(size,cut.height-100)}>降低</button>
           <span>高 {cut.height/1000} m</span><button onClick={()=>resize(size,cut.height+100)}>加高</button></>}
       </nav>}
-      <div>{error?<span role="alert" style={{color:"#a73924"}}>{error}</span>:stairMode?"点击楼梯中心，两层均需预留 5 × 1.1 米，箭头指向上层":instructions[tool]}</div>
+      <div>{error?<span role="alert" style={{color:"#a73924"}}>{error}</span>:piece?(moving?"移动":"摆放")+assetName(piece)+" · 点选位置，调整工具可选中重放":stairMode?"点击楼梯中心，两层均需预留 5 × 1.1 米，箭头指向上层":instructions[tool]}</div>
       <svg viewBox="-200 -200 8400 7400" aria-label="建造平面图" style={{cursor:"crosshair"}}
         onPointerDown={e=>{
-          if(stairMode||tool!=="adjust"||!e.isPrimary)return;
+          if(piece||stairMode||tool!=="adjust"||!e.isPrimary)return;
           const at=locate(e.currentTarget,e.clientX,e.clientY);
           try{
+            const item=pickItem(plan,l,at);
+            if(item&&item.asset!=="demo-chair"){
+              setSelected("");setMoving(item.id);setYaw(item.yaw);setError("");return;
+            }
             const id=selectPart(l,at);
             e.currentTarget.setPointerCapture(e.pointerId);
             drag.current={id,at};setError("");
@@ -187,6 +206,15 @@ export function Workshop({onExit}:{onExit:()=>void}){
           const m=e.currentTarget.getScreenCTM();
           if(!m)return;
           const {x,y}=new DOMPoint(e.clientX,e.clientY).matrixTransform(m.inverse());
+          if(moving&&!piece){
+            const item=l.items.find(i=>i.id===moving);
+            if(item)setPiece(plan.assets.find(a=>a.id===item.asset));
+            return;
+          }
+          if(!piece&&!stairMode&&tool==="erase"){
+            const item=pickItem(plan,l,[x,y]);
+            if(item){edit([{type:"remove",id:item.id,level:l.id}]);return;}
+          }
           if(stairMode)return placeStair([Math.round(x/100)*100,Math.round(y/100)*100]);
           if(x>=-200&&x<=8200&&y>=-200&&y<=7200)tap([Math.round(x/500)*500,Math.round(y/500)*500]);
         }}>
@@ -208,7 +236,15 @@ export function Workshop({onExit}:{onExit:()=>void}){
         })}
         {room?.rooms.map((r,i)=><text key={i} x={r.anchor[0]-80} y={r.anchor[1]+120} fontSize="205" fill="#183e39">
           {r.use||"房间 "+(i+1)} · {r.area}㎡</text>)}
-        {l.items.map(i=><g key={i.id} transform={`translate(${i.at.join(" ")}) rotate(${-i.yaw})`}>
+        {l.items.filter(i=>i.asset!=="demo-chair").map(i=>{
+          const asset=plan.assets.find(a=>a.id===i.asset)!;
+          const [w,d]=dimensions(asset,i.yaw);
+          return <g key={i.id} transform={`translate(${i.at.join(" ")})`}>
+            <rect x={-w/2} y={-d/2} width={w} height={d} rx="40" fill={moving===i.id?"#ad5c7c":"#926442"}/>
+            <text textAnchor="middle" y="60" fontSize="170" fill="#fff">{assetName(asset)}</text>
+          </g>;
+        })}
+        {l.items.filter(i=>i.asset==="demo-chair").map(i=><g key={i.id} transform={`translate(${i.at.join(" ")}) rotate(${-i.yaw})`}>
           <rect x="-250" y="-250" width="500" height="500" rx="70" fill="#197a73"/>
           <path d="M-200 -180H200" stroke="#e8fffa" strokeWidth="55"/><circle cy="800" r="90" fill="#197a73"/>
         </g>)}

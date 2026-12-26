@@ -1,3 +1,4 @@
+import {fits} from "../furniture/catalog";
 import {graph,inside,outline,segment} from "./topology";
 import {emptyPlot,type Level,type Point,type uses} from "../domain/blueprint";
 import type {Command} from "../domain/draft";
@@ -75,9 +76,17 @@ export function sample():Command[]{
 }
 
 export function validateRoom(l:Level,{parcel,navigation,flight}:Preview,floor=0){
-  const base=parcel.levels[floor]!.y;
-  const slots=parcel.slots.filter(s=>s.floor===floor);
   const room=outline(l);
+  const base=parcel.levels[floor]!.y;
+  const assets=parcel.furniture.map(f=>f.asset);
+  for(const item of l.items){
+    const asset=assets.find(a=>a.id===item.asset)!;
+    if(asset.source!=="fixture"){
+      if(!inside(room.points,item.at[0]/1000,item.at[1]/1000))throw Error("请把家具摆到室内");
+      fits(l,assets,item);
+    }
+  }
+  const slots=parcel.slots.filter(s=>s.floor===floor);
   if(!floor&&!l.openings.some(o=>o.type==="door"))throw Error("房间缺少入口，请在墙上加门");
   const [sx,sz]=floor?flight!.high:[parcel.spawn.at[0],parcel.spawn.at[2]] as Point;
   const free=(x:number,z:number)=>navigation.free(floor,x,z);

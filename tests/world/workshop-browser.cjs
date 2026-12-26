@@ -107,7 +107,22 @@ await press("撤销");assert.equal(await page.getByRole("button",{name:"二层",
 await press("重做");await press("二层");
 await press("本机蓝图");await press("保存新版本");await page.getByText("已保存版本 3").waitFor();
 await press("恢复版本 2");assert.equal(await page.getByRole("button",{name:"二层",exact:true}).count(),0);
-console.log("archive reload + history PASS");await page.close();
+console.log("archive reload + history PASS");
+await press("免费家具");await page.getByLabel("搜索家具").fill("盆栽");await press("琴叶盆栽");
+await press("选好去摆放");await grid(4,4);
+await page.getByText("琴叶盆栽",{exact:true}).waitFor();
+await press("免费家具");await press("自制书柜");await page.getByLabel("格数").fill("4");
+await press("选好去摆放");await grid(11,3);
+await press("免费家具");
+await page.getByLabel("导入 GLB").setInputFiles({name:"stand.glb",mimeType:"model/gltf-binary",buffer:require("./stand.cjs")()});
+await page.getByText(/本机模型 · 400/).waitFor();
+await press("选好去摆放");await grid(11,7);
+await press("本机蓝图");await press("保存新版本");await page.getByText("已保存版本 4").waitFor();
+await page.reload();await page.addScriptTag({content:app});await press("主人");await press(label);
+await press("本机蓝图");await press("恢复版本 4");
+for(const name of ["琴叶盆栽","4 格书柜","本机模型"])await page.getByText(name,{exact:true}).waitFor();
+await press("进屋体验");await page.locator("canvas[data-floor='1']").waitFor();
+console.log("kit + shelf + GLB PASS");await page.close();
 }
 }finally{await browser.close()}
 })().catch(e=>{console.log(e.message.slice(0,500));process.exitCode=1})

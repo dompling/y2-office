@@ -1,3 +1,4 @@
+import {catalog} from "../furniture/catalog";
 import {parseBlueprint,type Blueprint} from "../domain/blueprint";
 
 // Local-only append log, separate from Muse state and any server revision.
@@ -10,7 +11,10 @@ export function restorePlot(raw:unknown){
      plan.levels.some((l,i)=>l.id!=="L"+i||l.elevation!==3000*i||l.height!==3000||
        Object.values(l.vertices).some(p=>p.some(n=>n%500!==0))||
        l.walls.some(w=>w.thickness!==120))||
-     plan.assets.length!==1||plan.assets[0]!.id!=="demo-chair"||
+     !plan.assets.length||plan.assets.some((a,i)=>a.version!==1||
+       (i===0?a.source!=="fixture":a.source==="fixture")||
+       (a.source==="kenney"&&!catalog.some(c=>c.asset.id===a.id&&c.asset.size.join()===a.size.join())))||
+     plan.assets[0]!.id!=="demo-chair"||
      plan.assets[0]!.version!==1||plan.assets[0]!.size.join()!=="500,850,500")
     throw Error("此蓝图不适用于当前小院");
   return plan;

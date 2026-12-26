@@ -1,3 +1,4 @@
+import {createPiece} from "../furniture/model";
 import * as T from "three";
 import {walker,type Preview} from "./room";
 import type {Point} from "../domain/blueprint";
@@ -53,6 +54,13 @@ export function buildScene({parcel,flight,outlines}:Preview,points:Point[]){
     box(scene,(s.x0+s.x1)/2,(s.bottom+s.top)/2,(s.z0+s.z1)/2,
       s.x1-s.x0,s.top-s.bottom,s.z1-s.z0,s.x1-s.x0>.12?0xfff1d6:0xdce5d9);
   }
+  const models=new Map<string,ReturnType<typeof createPiece>>();
+  for(const {asset,at,yaw} of parcel.furniture){
+    if(asset.source==="fixture")continue;
+    if(!models.has(asset.id))models.set(asset.id,createPiece(asset));
+    const obj=models.get(asset.id)!.group.clone();
+    obj.position.set(...at);obj.rotation.y=yaw;scene.add(obj);
+  }
   for(const {support:[x,y,z],yaw} of parcel.slots){
     const chair=new T.Group();
     chair.position.set(x,y-.45,z);chair.rotation.y=yaw;scene.add(chair);
@@ -63,7 +71,7 @@ export function buildScene({parcel,flight,outlines}:Preview,points:Point[]){
   scene.add(new T.HemisphereLight(0xffffff,0xf3d7bb,1.8));
   const sun=new T.DirectionalLight(0xfff3d9,1.5);
   sun.position.set(4,8,3);scene.add(sun);
-  return {scene,dispose(){cube.dispose();slabs.forEach(g=>g.dispose());materials.forEach(m=>m.dispose());}};
+  return {scene,dispose(){models.forEach(m=>m.dispose());cube.dispose();slabs.forEach(g=>g.dispose());materials.forEach(m=>m.dispose());}};
 }
 
 export function mountWalk(canvas:HTMLCanvasElement,preview:Preview,points:Point[],
