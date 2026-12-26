@@ -1,0 +1,82 @@
+const {chromium}=require('playwright-core'), assert=require('node:assert/strict');
+const {buildSync}=require('esbuild');
+// Run in a scratch checkout with React, Three.js, esbuild and playwright-core.
+// The test shell supplies only host state. Button, gate and dialog are production code.
+const app=buildSync({stdin:{resolveDir:process.cwd(),loader:"tsx",contents:`
+import {createRoot} from "react-dom/client";
+import {useState} from "react";
+import {WorkshopButton,WorkshopEntry,canBuildHere} from "./client/src/world/editor/entry";
+function Host(){
+  const [open,setOpen]=useState(false);
+  const [owner,setOwner]=useState(false);
+  const [switching,setSwitching]=useState(false);
+  window.switchMap=setSwitching;
+  const allowed=canBuildHere({owner,active:true,switching,playable:true,paused:false,dialogue:false,webglError:false});
+  return <><button onClick={()=>setOwner(true)}>主人</button>
+    <WorkshopButton allowed={allowed} onOpen={()=>setOpen(true)}/>
+    <WorkshopEntry allowed={allowed} open={open} setOpen={setOpen}/></>;
+}
+createRoot(document.getElementById("root")).render(<Host/>);
+`},jsx:'automatic',jsxImportSource:'react',bundle:true,write:false}).outputFiles[0].text;
+(async()=>{
+const browser=await chromium.launch({channel:"chrome",headless:true});
+try{
+console.log(browser.version());
+for(const mobile of [false,true]){
+const page=await browser.newPage({viewport:mobile?{width:390,height:844}:{width:1366,height:850},isMobile:mobile,hasTouch:mobile});
+page.setDefaultTimeout(6000);
+page.on('pageerror',e=>{console.log("ERROR",e.message);process.exitCode=1});
+await page.setContent('<meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div>');
+await page.addScriptTag({content:app});
+const press=async name=>{const b=page.getByRole("button",{name,exact:true});await (mobile?b.tap():b.click())};
+async function grid(x,y){
+const p=await page.locator('svg').evaluate((svg,[x,y])=>{const p=new DOMPoint(x*500,y*500).matrixTransform(svg.getScreenCTM());return [p.x,p.y]},[x,y]);
+if(mobile) await page.touchscreen.tap(...p);else await page.mouse.click(...p);
+}
+await page.getByText("主人").waitFor();
+const label='自由建造 · 试验';
+assert.equal(await page.getByText(label).count(),0);
+await press("主人");await press(label);
+await page.locator("svg").waitFor();
+await page.evaluate(()=>window.switchMap(true));
+await page.locator("dialog").waitFor({state:"detached"});
+assert.equal(await page.getByText(label).count(),0);
+await page.evaluate(()=>window.switchMap(false));
+await press(label);
+await page.locator("svg").waitFor();
+console.log(mobile?'mobile':'pc',await page.locator('dialog').evaluate(d=>[d.clientWidth,d.scrollWidth,d.clientHeight,d.scrollHeight]));
+for(const p of [[2,2],[14,2],[14,10],[2,10],[2,2]])await grid(...p);
+await page.getByText(/24 m²/).waitFor();
+await grid(8,10);await press('开窗');await grid(8,2);await press('放椅');await grid(8,5);
+await press('画墙');await grid(11,2);await grid(11,10);
+await page.getByText(/2 间 · 24/).waitFor();
+await press('用途');await press('卧室');await grid(12,6);
+await press('进屋体验');await page.getByText(/卧室 不可达/).waitFor();
+await press('装门');await grid(11,7);
+await press('调整');await grid(11,7);await press('加长');await page.getByText(/宽 1.1 m/).waitFor();
+await press('降低');await page.getByText(/高 2.1 m/).waitFor();
+{
+const [from,to]=await page.locator("svg").evaluate(svg=>[11,12].map(n=>{const p=new DOMPoint(n*500,2000).matrixTransform(svg.getScreenCTM());return [p.x,p.y]}));
+if(mobile){
+  const cdp=await page.context().newCDPSession(page);
+  for(const [type,p] of [['touchStart',from],['touchMove',to],['touchEnd',null]])
+    await cdp.send("Input.dispatchTouchEvent",{type,touchPoints:p?[{x:p[0],y:p[1]}]:[]});
+}else{
+await page.mouse.move(...from);await page.mouse.down();await page.mouse.move(...to,{steps:4});await page.mouse.up();
+}
+await page.getByText(/卧室 · 4㎡/).waitFor();
+}
+console.log("rooms, use, blocked, resize OK");
+await press('拆除');await grid(8,10);await press("进屋体验");
+await page.getByText(/无法进屋/).waitFor(); console.log("closed, door error OK");
+await press("撤销");await press("进屋体验");await page.locator("canvas").waitFor();
+assert.ok(await page.locator('canvas').evaluate(c=>c.width>0&&c.height>0&&!!c.getContext('webgl2')));
+const forward=page.getByText("前进",{exact:true});
+if(mobile){const r=await forward.boundingBox();const cdp=await page.context().newCDPSession(page);await cdp.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[{x:r.x+10,y:r.y+10}]});await page.getByText("坐下",{exact:true}).waitFor({timeout:8000});await cdp.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});}
+else{await page.keyboard.down('w');await page.getByText("坐下",{exact:true}).waitFor({timeout:8000});await page.keyboard.up('w')}
+await press("坐下");await page.getByText('起身',{exact:true}).waitFor();await press("起身");await page.getByText('坐下',{exact:true}).waitFor();
+await press("返回编辑");await press("重做");await press("进屋体验");await page.getByText(/无法进屋/).waitFor();
+await press('退出');await press('继续建造');await press('退出');await press('清空并退出');await page.locator("dialog").waitFor({state:"detached"});console.log('PASS');await page.close();
+}
+}finally{await browser.close()}
+})().catch(e=>{console.log(e.message.slice(0,500));process.exitCode=1})

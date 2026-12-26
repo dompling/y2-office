@@ -1,10 +1,12 @@
-import {emptyPlot,type Level,type Point,type Wall} from "../domain/blueprint";
+import {graph,inside,outline,segment} from "./topology";
+import {emptyPlot,type Level,type Point,type uses} from "../domain/blueprint";
 import type {Command} from "../domain/draft";
 import {createWorldSession} from "../runtime/session";
 import type {prepareParcel} from "../runtime/parcel";
 
+export {outline,segment};
 export type Preview=NonNullable<ReturnType<typeof prepareParcel>>;
-export type Tool="wall"|"door"|"window"|"chair"|"erase";
+export type Tool="adjust"|"use"|"wall"|"door"|"window"|"chair"|"erase";
 const level="L0";
 export function workshop(){
   const session=createWorldSession("workshop",{enabled:true});
@@ -17,22 +19,17 @@ export function workshop(){
   return session;
 }
 
-export function segment(l:Level,w:Wall){
-  const a=l.vertices[w.from]!,b=l.vertices[w.to]!;
-  const dx=Math.sign(b[0]-a[0]),dz=Math.sign(b[1]-a[1]);
-  const length=Math.hypot(b[0]-a[0],b[1]-a[1]);
-  const at=(offset:number):Point=>[a[0]+dx*offset,a[1]+dz*offset];
-  return {a,b,length,at,project:([x,z]:Point)=>(x-a[0])*dx+(z-a[1])*dz};
-}
 const distance=(a:Point,b:Point)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
-export function draw(l:Level,tool:Tool,p:Point,start?:Point,yaw=0):Command[]{
+export function draw(l:Level,tool:Exclude<Tool,"adjust"|"use">,p:Point,start?:Point,yaw=0):Command[]{
   const id=tool+"-"+p.join("-");
   if(tool==="wall"){
     if(!start||distance(p,start)===0)throw Error("请选择另一个端点");
     if(start[0]!==p[0]&&start[1]!==p[1])throw Error("请沿横向或纵向画墙");
     const from="v"+start.join("-"),to="v"+p.join("-");
-    return [{type:"vertex",level,id:from,at:start},{type:"vertex",level,id:to,at:p},
-      {type:"wall",level,wall:{id:from+"_"+to,from,to,thickness:120}}];
+    const next=structuredClone(l);
+    next.vertices[from]=start;next.vertices[to]=p;
+    next.walls.push({id:unique(l,"wall"),from,to,thickness:120});
+    return structure(next);
   }
   if(tool==="chair"){
     if(l.items.some(i=>distance(i.at,p)<500))throw Error("椅子位置重叠");
@@ -56,13 +53,15 @@ export function draw(l:Level,tool:Tool,p:Point,start?:Point,yaw=0):Command[]{
     return opening?[remove(opening.id)]:[...cuts.map(o=>remove(o.id)),remove(w.id)];
   }
   const door=tool==="door";
-  return [{type:"opening",level,opening:{id,wall:w.id,type:tool,offset,
-    width:door?1000:1800,height:door?2200:1300,sill:door?0:900}}];
+  const next=structuredClone(l);
+  next.openings.push({id:unique(l,tool),wall:w.id,type:tool,offset,
+    width:door?1000:1800,height:door?2200:1300,sill:door?0:900});
+  return structure(next);
 }
 
 export function sample():Command[]{
   const session=workshop(),commands:Command[]=[];
-  function add(tool:Tool,p:Point,start?:Point){
+  function add(tool:Exclude<Tool,"adjust"|"use">,p:Point,start?:Point){
     const base=session.read(),batch=draw(base.blueprint.levels[0]!,tool,p,start);
     session.edit(base,batch);
     commands.push(...batch);
@@ -72,47 +71,6 @@ export function sample():Command[]{
   add("door",[4000,5000]);add("window",[4000,1000]);add("chair",[4000,2500]);
   session.close();
   return commands;
-}
-
-// Single simple orthogonal cycle. Reject branches, overlaps and crossings
-// before computing the area or creating a floor.
-export function outline(l:Level){
-  const edges=new Map<string,string[]>();
-  for(const w of l.walls){
-    for(const [a,b] of [[w.from,w.to],[w.to,w.from]] as const)
-      edges.set(a,[...(edges.get(a)??[]),b]);
-  }
-  if(!l.walls.length||[...edges.values()].some(v=>v.length!==2))throw Error("请将墙体首尾闭合");
-  const first=l.walls[0]!.from,points:Point[]=[];
-  let previous="",key=first;
-  do{
-    points.push(l.vertices[key]!);
-    const next=edges.get(key)!.find(v=>v!==previous)!;
-    previous=key;key=next;
-  }while(key!==first);
-  if(points.length!==l.walls.length)throw Error("当前仅支持一间房");
-  let twice=0;
-  for(const [i,a] of points.entries()){
-    const b=points[(i+1)%points.length]!;
-    twice+=a[0]*b[1]-a[1]*b[0];
-    for(let j=i+1;j<points.length;j++){
-      const c=points[j]!,d=points[(j+1)%points.length]!;
-      const overlap=(k:0|1)=>Math.min(Math.max(a[k],b[k]),Math.max(c[k],d[k]))-
-        Math.max(Math.min(a[k],b[k]),Math.min(c[k],d[k]));
-      const x=overlap(0),z=overlap(1);
-      if(x>=0&&z>=0&&(x+z>0||!(j===i+1||i===0&&j===points.length-1)))throw Error("墙段交叉或重叠");
-    }
-  }
-  return {points,area:Math.abs(twice)/2e6};
-}
-
-function inside(points:Point[],x:number,z:number){
-  let odd=false;
-  points.forEach(([ax,az],i)=>{
-    const [,bz]=points[(i+1)%points.length]!;
-    if((az>z*1000)!==(bz>z*1000)&&ax>x*1000)odd=!odd;
-  });
-  return odd;
 }
 
 export function validateRoom(l:Level,{parcel,navigation}:Preview){
@@ -140,15 +98,18 @@ export function validateRoom(l:Level,{parcel,navigation}:Preview){
   // 10 cm lattice, including exact approach points for the 50 cm editor grid.
   const queue:Point[]=[[Math.round(sx*10),Math.round(sz*10)]];
   const seen=new Set([queue[0]!.join()]);
-  let entered=false;
+  const pending=new Set(room.rooms);
   for(const [x,z] of queue){
-    if(!entered&&inside(room.points,x/10,z/10))entered=true;
+    for(const r of pending)if(inside(r.points,x/10,z/10))pending.delete(r);
     for(const [dx,dz] of [[1,0],[-1,0],[0,1],[0,-1]] as const){
       const p:Point=[x+dx,z+dz];
       if(!seen.has(p.join())&&free(p[0]/10,p[1]/10)){seen.add(p.join());queue.push(p);}
     }
   }
-  if(!entered)throw Error("从起点无法进屋，请检查门口净空");
+  if(pending.size){
+    const r=[...pending][0]!;
+    throw Error("从起点无法进屋 · "+(r.use||"房间 "+(room.rooms.indexOf(r)+1))+" 不可达，请检查门口净空");
+  }
   for(const {approach:[x,,z]} of parcel.slots)
     if(!seen.has([Math.round(x*10),Math.round(z*10)].join()))throw Error("椅子不可达");
   return room;
@@ -182,4 +143,95 @@ export function walker({parcel,navigation}:Preview){
       }
     }
   };
+}
+
+function unique(l:Level,prefix:string){
+  const ids=new Set([...l.walls,...l.openings,...l.items].map(o=>o.id));
+  let i=1;
+  while(ids.has(prefix+i))i++;
+  return prefix+i;
+}
+function structure(l:Level):Command[]{
+  graph(l);
+  const {vertices,walls,openings}=l;
+  return [{type:"structure",level,structure:{vertices,walls,openings}}];
+}
+export function assignUse(l:Level,p:Point,use:typeof uses[number]):Command[]{
+  const has=(points:Point[],[x,z]:Point)=>inside(points,x/1000,z/1000);
+  const room=outline(l).rooms.find(r=>has(r.points,p));
+  if(!room)throw Error("请点击房间内部");
+  const entries=(l.uses??[]).filter(u=>!has(room.points,u.at));
+  entries.push({at:room.anchor,use});
+  return [{type:"uses",level,entries}];
+}
+export function selectPart(l:Level,p:Point){
+  for(const w of l.walls){
+    const s=segment(l,w),d=s.project(p);
+    if(d<0||d>s.length||distance(p,s.at(d))>240)continue;
+    const cut=l.openings.find(o=>o.wall===w.id&&Math.abs(o.offset-d)<=o.width/2);
+    return cut?.id??w.id;
+  }
+  throw Error("请点选墙或门窗");
+}
+export function adjust(l:Level,id:string,change:{to?:Point;length?:number;height?:number}):Command[]{
+  const next=structuredClone(l);
+  const cut=next.openings.find(o=>o.id===id);
+  const w=next.walls.find(w=>w.id===(cut?.wall??id));
+  if(!w)throw Error("请选择墙或门窗");
+  const s=segment(l,w);
+  if(cut){
+    if(change.to)cut.offset=s.project(change.to);
+    if(change.length!==undefined)cut.width=change.length;
+    if(change.height!==undefined)cut.height=change.height;
+    if(cut.type==="door"&&(cut.width<600||cut.height<1900))throw Error("门至少宽 0.6 米、高 1.9 米");
+    return structure(next);
+  }
+  const axis=s.a[0]===s.b[0]?0:1;
+  if(change.length!==undefined){
+    if(change.length<500||change.length%500)throw Error("墙长按 0.5 米递增");
+    // Move the perpendicular end wall too, retaining the corner.
+    const end=s.at(change.length);
+    const side=next.walls.find(v=>{
+      const line=segment(l,v),d=line.project(s.b);
+      return v.id!==w.id&&d>=0&&d<=line.length&&
+        line.a[1-axis]===s.b[1-axis]&&line.b[1-axis]===s.b[1-axis];
+    });
+    if(side)translate(side.id,end[axis===0?1:0]);
+    else next.vertices[w.to]=end;
+  }else if(change.to)translate(w.id,change.to[axis]);
+  function translate(wallId:string,value:number){
+    const line=segment(l,l.walls.find(v=>v.id===wallId)!);
+    const dim=line.a[0]===line.b[0]?0:1;
+    for(const [k,p] of Object.entries(l.vertices)){
+      const d=line.project(p);
+      if(p[dim]===line.a[dim]&&d>=0&&d<=line.length)next.vertices[k]![dim]=value;
+    }
+  }
+  // Vertex IDs encode snapped coordinates. Rebuild once after moving shared endpoints.
+  const moved=next.vertices;
+  next.vertices=Object.create(null);
+  for(const v of next.walls){
+    for(const k of ["from","to"] as const){
+      const at=moved[v[k]]!;
+      v[k]="v"+at.join("-");
+      next.vertices[v[k]]=at;
+    }
+  }
+  const commands=structure(next);
+  // Anchors identify a use after splitting or merging. For a wall drag, match
+  // the directed bounding walls instead, so an anchor can't jump rooms.
+  let before:ReturnType<typeof outline>;
+  try{before=outline(l);}catch{return commands;}
+  const after=outline(next);
+  if(l.uses?.length){
+    const entries=l.uses.map(u=>{
+      const old=before.rooms.find(r=>inside(r.points,u.at[0]/1000,u.at[1]/1000));
+      if(!old)return u;
+      const target=after.rooms.find(r=>r.boundary===old.boundary);
+      if(!target)throw Error("移动会改变已标注的房间边界，请分步调整");
+      return {...u,at:target.anchor};
+    });
+    commands.push({type:"uses",level,entries});
+  }
+  return commands;
 }

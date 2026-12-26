@@ -8,7 +8,9 @@ export interface Opening {
 }
 export interface Slot { id:string; verb:"sit"; local:Vec3; approach:Vec3 }
 export interface Item { id:string; asset:string; version:number; at:Point; yaw:number; slots:Slot[] }
+export const uses=["客厅","卧室","厨房","办公室","卫浴","餐厅"] as const;
 export interface Level {
+  uses?:{at:Point;use:typeof uses[number]}[];
   id:string; elevation:number; height:number; vertices:Record<string,Point>;
   walls:Wall[]; openings:Opening[]; floorFinish:string; items:Item[];
 }
@@ -94,7 +96,15 @@ export function parseBlueprint(value:unknown):Blueprint {
   const allIds=new Set<string>();
   const spans:[number,number][]=[];
   for(const l of levels.values()){
-    fields(l,l.id,"id elevation height vertices walls openings floorFinish items");
+    const hasUses=Object.hasOwn(l,"uses");
+    fields(l,l.id,"id elevation height vertices walls openings floorFinish items"+(hasUses?" uses":""));
+    if(hasUses){
+      need(Array.isArray(l.uses)&&l.uses.length<=256,l.id,"用途数量无效");
+      for(const entry of l.uses){
+        fields(entry,l.id,"at use");point(entry.at,l.id);
+        need(uses.includes(entry.use),l.id,"房间用途无效");
+      }
+    }
     integer(l.elevation,l.id,0);integer(l.height,l.id,1,20000);id(l.floorFinish,l.id);
     const top=l.elevation+l.height;
     need(!spans.some(([a,b])=>l.elevation<b&&top>a),l.id,"楼层高度重叠");

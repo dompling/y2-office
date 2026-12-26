@@ -1,6 +1,8 @@
-import {parseBlueprint,PlanError,type Blueprint,type Point,type Wall,type Item,type Opening} from "./blueprint";
+import {parseBlueprint,PlanError,type Blueprint,type Level,type Point,type Wall,type Item,type Opening} from "./blueprint";
 
 export type Command={level:string}&(
+  | {type:"structure";structure:Pick<Level,"vertices"|"walls"|"openings">}
+  | {type:"uses";entries:NonNullable<Level["uses"]>}
   | {type:"vertex";id:string;at:Point}
   | {type:"wall";wall:Wall}
   | {type:"opening";opening:Opening}
@@ -13,6 +15,9 @@ function apply(data:Blueprint,c:Command){
   const level=data.levels.find(l=>l.id===c.level);
   if(!level)throw new PlanError(c.level,"楼层不存在");
   switch(c.type){
+    case "structure":
+      level.vertices=c.structure.vertices;level.walls=c.structure.walls;level.openings=c.structure.openings;break;
+    case "uses":level.uses=c.entries;break;
     case "vertex":
       if(!Object.hasOwn(level.vertices,c.id)&&Object.hasOwn(Object.prototype,c.id))throw new PlanError(c.id,"保留名称");
       level.vertices[c.id]=c.at;break;

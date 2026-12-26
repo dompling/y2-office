@@ -1,4 +1,4 @@
-import {Workshop} from "./world/editor/Workshop";
+import {canBuildHere,WorkshopButton,WorkshopEntry} from "./world/editor/entry";
 import {createNavigation} from "./world/runtime/navigation";
 import {legacyStations} from "./world/runtime/legacyStations";
 import {deferCoveredStartupDraw,showStartup,finishStartup,describeAsset,StartupPackageLedger} from "./startupStatus";
@@ -555,8 +555,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
   const contextRetryRef = useRef({ count: 0, windowStart: 0 });
   const [sceneReady, setSceneReady] = useState(false);
   const [playable,setPlayable]=useState(false);
-  const canBuild=props.autonomyOwner===true&&props.worldActive&&!props.worldHold&&playable&&!paused&&!dialogue&&!webglError;
-  useEffect(()=>{if(!canBuild)setBuildingOpen(false);},[canBuild]);
+  const canBuild=canBuildHere({owner:props.autonomyOwner===true,active:props.worldActive,
+    switching:props.worldHold,playable,paused:!!paused,dialogue:!!dialogue,webglError});
   const roleRetryRef=useRef<(()=>void)|null>(null);
   const [sceneEpoch, setSceneEpoch] = useState(0);
   // Building + character model loading, with real progress: a bare
@@ -5523,10 +5523,10 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           <p className="mt-2 text-[11px] leading-relaxed text-[var(--dim)]">从左到右：自动 / 精细 / 高清。受设备与像素预算限制；严重卡顿会保护性切回自动。</p>
           </div>
         </section>}
-        {buildingOpen&&canBuild&&<Workshop onExit={()=>setBuildingOpen(false)}/>}
+        <WorkshopEntry allowed={canBuild} open={buildingOpen} setOpen={setBuildingOpen}/>
         {settingsOpen&&mapMenuOpen&&<section id={hudId+"-maps"} role="region" aria-label="地图插件" className="pointer-events-auto max-h-[min(34dvh,300px)] office-scroll-shell w-64 max-w-full rounded-2xl bg-[var(--surface)] shadow-2xl ring-1 ring-black/10">
           <div className="office-scroll-body" tabIndex={0}>
-          {canBuild&&<button className="mb-2 w-full rounded-xl bg-emerald-800 p-2 text-sm font-bold text-white" onClick={()=>{closeSettings();setBuildingOpen(true);}}>自由建造 · 试验</button>}
+          <WorkshopButton allowed={canBuild} onOpen={()=>{closeSettings();setBuildingOpen(true);}}/>
           <p className="text-xs font-black text-[color:var(--scene-hud-ink)]">{map.name} · 当前地图</p>
           <div className="mt-2 flex flex-wrap gap-2 justify-center">{MAP_PLUGINS.map(plugin=><SceneHudButton key={plugin.id} icon={plugin.id===studioId?"map":plugin.id==="y2-office"?"office":plugin.id==="qingyu-island"?"island":plugin.id==="lumen-station"?"rocket":"map"} label={`切换到地图${plugin.name}`} active={plugin.id===mapId} aria-pressed={plugin.id===mapId} onClick={()=>{closeSettings();switchMap(plugin.id);}}/>)}</div>
           <p className="mt-2 text-[11px] leading-relaxed text-[var(--dim)]">{MAP_PLUGINS.map(plugin=>plugin.name).join(" / ")}</p>
