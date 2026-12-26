@@ -590,7 +590,7 @@ input::placeholder,textarea::placeholder {color:var(--dim); opacity:1;}
 /* ---- 4D: Card Room plugin (MVP) ---- */
 .card-room-entry {
   position: fixed;
-  top: 72px;
+  top: 114px;
   left: 16px;
   z-index: 26;
   display: inline-flex;
@@ -879,7 +879,7 @@ input::placeholder,textarea::placeholder {color:var(--dim); opacity:1;}
 }
 @media (max-width: 640px) {
   .card-room-entry {
-    top: 64px;
+    top: 108px;
     left: 10px;
   }
   .card-room-seats {
