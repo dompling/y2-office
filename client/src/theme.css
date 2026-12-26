@@ -412,7 +412,7 @@ input::placeholder,textarea::placeholder {color:var(--dim); opacity:1;}
  */
 .live-feed-host {
   position: fixed;
-  top: 106px;
+  top: 64px;
   left: 12px;
   z-index: 18;
   width: auto;
@@ -593,7 +593,7 @@ input::placeholder,textarea::placeholder {color:var(--dim); opacity:1;}
 }
 @media (max-width: 640px) {
   .live-feed-host {
-    top: 102px;
+    top: 60px;
     left: 10px;
     max-width: 162px;
     gap: 3px;

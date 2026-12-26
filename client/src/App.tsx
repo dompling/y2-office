@@ -2905,8 +2905,7 @@ export function App() {
               </button>}
             </div>}
           </div>
-          {viewer?.you.owner===true&&<button type="button" aria-label="AI 自由发挥" onClick={()=>setDrawer({kind:"autonomy"})} className="absolute left-3 top-16 z-10 rounded-full bg-[#1f2d38]/90 px-3 py-2 text-xs font-bold text-white shadow-lg">AI 自由发挥</button>}
-          {SceneComp ? (
+                    {SceneComp ? (
             <SceneComp themeMode={officeTheme.mode} onThemeMode={officeTheme.setMode}
               members={sceneMembers}
               doingTitles={doingTitles}
@@ -2920,6 +2919,7 @@ export function App() {
               autonomyCommand={viewer?.you.owner===true?autonomy.command:null}
               onAutonomyScene={autonomy.setScene}
               onAutonomyReport={autonomy.report}
+              onOpenAutonomy={viewer?.you.owner===true?()=>setDrawer({kind:"autonomy"}):undefined}
               paused={drawer != null || confirmDelete != null}
               canControlBoss={!readOnly}
               controlledId={controlledId}

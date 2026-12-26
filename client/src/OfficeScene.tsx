@@ -163,6 +163,7 @@ interface Props {
   autonomyCommand?: AutonomyCommand | null;
   onAutonomyScene?: (scene:AutonomyScene|null)=>void;
   onAutonomyReport?: (receipt:AutonomyReceipt)=>Promise<boolean>;
+  onOpenAutonomy?: ()=>void;
   /** True while a drawer/dialog is open: keys and dragging rest. */
   paused?: boolean;
   /** The owner controls a person in third person; shared employees
@@ -5528,6 +5529,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
               <SceneHudButton ref={infoButton} icon="info" label="地图信息 · 展开或收起" active={hudPanel==="info"} aria-expanded={hudPanel==="info"} aria-controls={hudId+"-info"} onClick={()=>toggleHud("info")}/>
               <SceneHudButton ref={helpButton} icon="help" label="操作与状态 · 展开或收起" active={hudPanel==="help"} aria-expanded={hudPanel==="help"} aria-controls={hudId+"-help"} onClick={()=>toggleHud("help")}/>
               <SceneHudButton ref={mapButton} icon="map" label="切换地图插件" active={mapMenuOpen} aria-expanded={mapMenuOpen} aria-controls={hudId+"-maps"} onClick={()=>{setHudPanel(null);setQualityMenuOpen(false);setMapMenuOpen(open=>!open);}}/>
+              {props.autonomyOwner&&props.onOpenAutonomy&&<SceneHudButton icon="auto" label="AI 自由发挥开关" active={props.autonomyEnabled} onClick={()=>{closeSettings();props.onOpenAutonomy?.();}}/>}
               <SceneHudButton ref={qualityButton} icon={props.qualityMode==="hd"?"hd":props.qualityMode==="balanced"?"balanced":"quality"} label="切换画质档位" active={qualityMenuOpen} aria-expanded={qualityMenuOpen} aria-controls={hudId+"-quality"} onClick={()=>{setHudPanel(null);setMapMenuOpen(false);setQualityMenuOpen(open=>!open);}}/>
             </div>
             {props.onThemeMode&&<div className="flex flex-wrap justify-end gap-1.5 border-t border-white/10 pt-1.5" role="group" aria-label="界面主题">
