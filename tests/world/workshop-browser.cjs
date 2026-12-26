@@ -12,9 +12,10 @@ function Host(){
   const [switching,setSwitching]=useState(false);
   window.switchMap=setSwitching;
   const allowed=canBuildHere({owner,active:true,switching,playable:true,paused:false,dialogue:false,webglError:false});
+  const api=window.localWorldRead?{readPrivateBlueprint:window.localWorldRead,appendPrivateBlueprint:window.localWorldWrite}:undefined;
   return <><button onClick={()=>setOwner(true)}>主人</button>
     <WorkshopButton allowed={allowed} onOpen={()=>setOpen(true)}/>
-    <WorkshopEntry allowed={allowed} open={open} setOpen={setOpen}/></>;
+    <WorkshopEntry api={api} allowed={allowed} open={open} setOpen={setOpen}/></>;
 }
 createRoot(document.getElementById("root")).render(<Host/>);
 `},jsx:'automatic',jsxImportSource:'react',bundle:true,write:false}).outputFiles[0].text;
@@ -30,6 +31,23 @@ await page.route("https://workshop.invalid/**",route=>route.fulfill({
   contentType:"text/html",body:'<meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div>'
 }));
 await page.goto("https://workshop.invalid/local");
+if(process.env.Y2_SYNC_ONLY==="1"){
+  const hooks=require("node:module").registerHooks({resolve(spec,ctx,next){
+    const resolved=next(ctx.parentURL?.includes("/server/src/world/")&&spec.startsWith(".")&&!spec.endsWith(".ts")?spec+".ts":spec,ctx);
+    return resolved.url.includes("/server/src/world/")?{...resolved,format:"module-typescript"}:resolved;
+  }});
+  const {saveWorld,readWorld}=await import("../../server/src/world/revisions.ts");
+  hooks.deregister();
+  const rows=new Map();
+  const db={get:async k=>rows.get(k),latest:async()=>[...rows.values()].at(-1),
+    insert:async(k,v)=>{if(rows.has(k))return false;rows.set(k,v);return true;}};
+  await page.exposeFunction("localWorldRead",r=>readWorld(db,r.version));
+  let race=true;
+  await page.exposeFunction("localWorldWrite",async r=>{
+    if(race){race=false;await saveWorld(db,{...r,requestId:"0:writer-2"});}
+    return saveWorld(db,r);
+  });
+}
 await page.addScriptTag({content:app});
 const press=async name=>{const b=page.getByRole("button",{name,exact:true});await (mobile?b.tap():b.click())};
 async function grid(x,y){
@@ -48,6 +66,21 @@ await page.evaluate(()=>window.switchMap(false));
 await press(label);
 await page.locator("svg").waitFor();
 console.log(mobile?'mobile':'pc',await page.locator('dialog').evaluate(d=>[d.clientWidth,d.scrollWidth,d.clientHeight,d.scrollHeight]));
+if(process.env.Y2_SYNC_ONLY==="1"){
+  await press("示例书房");await press("本机蓝图");await press("刷新云端基线");await press("保存到云端");
+  await page.getByText(/云端已更新到 v1/).waitFor();await press("刷新云端基线");await press("保存到云端");
+  await page.getByText(/云端已保存 v2/).waitFor();
+  await page.getByLabel("云端修订").fill("1");await press("将旧版另存为最新");
+  await page.getByText(/云端已保存 v3/).waitFor();
+  const [download]=await Promise.all([page.waitForEvent("download"),press("导出 JSON")]);
+  const file=await download.path();
+  assert.equal(JSON.parse(require("node:fs").readFileSync(file,"utf8")).levels[0].walls.length,4);
+  await press("载入到画布");await page.getByText(/24 m²/).waitFor();
+  await press("本机蓝图");await page.getByLabel("导入蓝图文件").setInputFiles({name:"bad.json",mimeType:"application/json",buffer:Buffer.from("{}")});
+  await page.getByText(/当前草稿保留/).waitFor();
+  await page.getByLabel("导入蓝图文件").setInputFiles(file);await page.getByText(/24 m²/).waitFor();
+  console.log("conflict + append + restore + JSON PASS");await page.close();continue;
+}
 if(process.env.Y2_SEATS_ONLY==="1"){
   await press("示例书房");await grid(8,5);
   await press("免费家具");await press("双人沙发");await press("选好去摆放");await grid(8,5);

@@ -1,23 +1,10 @@
-import {catalog} from "../furniture/catalog";
-import {parseBlueprint,type Blueprint} from "../domain/blueprint";
+import {privateDraft} from "../../../../server/src/world/validate";
+import type {Blueprint} from "../domain/blueprint";
 
 // Local-only append log, separate from Muse state and any server revision.
 export type Revision={version:number;created:number;name:string;blueprint:unknown};
 export function restorePlot(raw:unknown){
-  const plan=parseBlueprint(raw);
-  if(plan.id!=="site"||plan.footprint.width!==8000||plan.footprint.depth!==7000||
-     plan.spawn.level!=="L0"||plan.spawn.at.join()!=="4000,6000"||
-     !plan.levels.length||plan.levels.length>2||
-     plan.levels.some((l,i)=>l.id!=="L"+i||l.elevation!==3000*i||l.height!==3000||
-       Object.values(l.vertices).some(p=>p.some(n=>n%500!==0))||
-       l.walls.some(w=>w.thickness!==120))||
-     !plan.assets.length||plan.assets.some((a,i)=>a.version!==1||
-       (i===0?a.source!=="fixture":a.source==="fixture")||
-       (a.source==="kenney"&&!catalog.some(c=>c.asset.id===a.id&&c.asset.size.join()===a.size.join())))||
-     plan.assets[0]!.id!=="demo-chair"||
-     plan.assets[0]!.version!==1||plan.assets[0]!.size.join()!=="500,850,500")
-    throw Error("此蓝图不适用于当前小院");
-  return plan;
+  return privateDraft(raw);
 }
 
 export function nextRevision(head:number,expected:number,name:string,raw:Blueprint):Revision{

@@ -1,3 +1,4 @@
+import type {WorldApi} from "./Sync";
 import type {Asset} from "../domain/assets";
 import {Library} from "../furniture/Library";
 import {assetName,dimensions,furnish,pickItem} from "../furniture/catalog";
@@ -20,7 +21,7 @@ const instructions={
   erase:"点击门窗或椅子拆除，拆墙会同时移除该墙门窗"
 };
 const message=(e:unknown)=>e instanceof Error?e.message:"无法更新草稿";
-export function Workshop({onExit}:{onExit:()=>void}){
+export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
   const modal=useRef<HTMLDialogElement>(null),canvas=useRef<HTMLCanvasElement>(null);
   const [session]=useState(workshop);
   const [snapshot,setSnapshot]=useState(()=>session.read());
@@ -137,7 +138,7 @@ export function Workshop({onExit}:{onExit:()=>void}){
     `}</style>
     {library?<Library assets={plan.assets} close={()=>setLibrary(false)} choose={a=>{
       setPiece(a);setMoving("");setLibrary(false);setStart(undefined);setSelected("");setError("");setStairMode(false);
-    }}/>:archive?<ArchivePanel plan={plan} close={()=>setArchive(false)}
+    }}/>:archive?<ArchivePanel api={api} plan={plan} close={()=>setArchive(false)}
       restore={blueprint=>{edit([{type:"restore",level:"L0",blueprint}]);switchLevel(0);setArchive(false);}}/>:
       confirmExit?<header><strong>退出会丢弃未保存的更改，保留本机版本</strong>
       <button onClick={()=>setConfirmExit(false)}>继续建造</button>

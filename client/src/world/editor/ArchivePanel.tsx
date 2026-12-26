@@ -1,8 +1,9 @@
+import {Sync,type WorldApi} from "./Sync";
 import {useEffect,useState} from "react";
 import type {Blueprint} from "../domain/blueprint";
 import {historyOnDevice,restorePlot,type Revision} from "./archive";
 
-export function ArchivePanel({plan,restore,close}:{
+export function ArchivePanel({plan,restore,close,api}:{api?:WorldApi;
   plan:Blueprint;restore:(data:Blueprint)=>void;close:()=>void;
 }){
   const [rows,setRows]=useState<Revision[]>([]),[name,setName]=useState(plan.name);
@@ -39,6 +40,7 @@ export function ArchivePanel({plan,restore,close}:{
     {busy&&<p>正在读写…</p>}
     {error&&<p role="alert" style={{color:"#a73924"}}>{error}</p>}
     {result&&<p role="status">{result}</p>}
+    <Sync plan={plan} api={api} restore={restore}/>
     <p>恢复只替换当前草稿，可以撤销。确认后再保存为新版本。</p>
     {rows.map(row=><nav key={row.version} style={{padding:"8px 0",borderTop:"1px solid #cfdbcf"}}>
       <strong style={{marginRight:"auto"}}>#{row.version} · {typeof row.name==="string"?row.name:"未知"}</strong>

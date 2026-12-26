@@ -1,3 +1,4 @@
+import { worldActions } from "./worldActions";
 import { dispatchDiagnostic, expectedMeetingAction } from "./dispatchPolicy";
 import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
 import { and, asc, desc, eq, isNull, like, or } from "drizzle-orm";
@@ -332,6 +333,7 @@ const INITIAL_MEMBERS = [
 ];
 
 export const Actions = {
+  ...worldActions,
   ...autonomyActions,
   getOffice: defineAction({
     description:"读取办公室任务、当前讨论轮次（discussionStartedAt）、历史与本轮意见来源（verified/owner/transcribed/legacy）、派发报告与本人回执、公告和动态。发任务仅代表启动老板代理；confirmMeetingCall 是逐目标自报派发结果，不是实际收件证明。只有员工可信身份、本轮回执才计为本人回应。addOpinion/recordSpeech/setConclusion 使用本轮标识；定结论可不等齐，随后老板认领并真实开发汇报。",

@@ -22,7 +22,7 @@ function home(){
 }
 test("every CC0 model and generated shelf fits its declared bounds",()=>{
   assert.equal(catalog.length,12);
-  for(const a of [...catalog.map(c=>c.asset),shelf(800,1800,350,5,24),importStatic(glb(),"stand")]){
+  for(const a of [...catalog.map(c=>c.asset),shelf(800,1800,350,5,24),importStatic(glb(),"local-stand")]){
     const m=createPiece(a),box=new Box3().setFromObject(m.group);
     const size=box.getSize(new Vector3()).toArray().map(n=>Math.round(n*1000));
     assert.deepEqual(size,a.size,a.id);assert.ok(Math.abs(box.min.y)<1e-5);
@@ -30,7 +30,7 @@ test("every CC0 model and generated shelf fits its declared bounds",()=>{
   }
 });
 test("import respects the byte view and rejects references, extensions, bad counts, indices, and transforms",()=>{
-  const a=importStatic(glb(),"stand");
+  const a=importStatic(glb(),"local-stand");
   assert.deepEqual(a.size,[400,550,400]);assert.equal(a.mesh.length,64);
   for(const edit of [d=>d.buffers[0].uri="other.bin",d=>d.extensionsUsed=["bad"],d=>d.nodes[0].translation=[0,1,0],
     d=>d.accessors[0].count=10000000,d=>d.bufferViews[1].byteOffset=1000,d=>d.images=[],
@@ -50,7 +50,7 @@ test("move rotated shelf, save and restore catalog, custom and local mesh withou
   const {s,place,edit}=home();
   const a=shelf(900,1800,350,4,24);
   const id=place(a,[2000,2000]).blueprint.levels[0].items.at(-1).id;
-  place(a,[2000,3000],90,id);place(plant,[5500,1500],0,"");place(importStatic(glb(),"stand"),[5500,3500]);
+  place(a,[2000,3000],90,id);place(plant,[5500,1500],0,"");place(importStatic(glb(),"local-stand"),[5500,3500]);
   const plan=restorePlot(s.read().blueprint);
   edit("undo");edit([{type:"restore",level:"L0",blueprint:plan}]);
   const b=prepareBuilding(plan,s.prepare().preview);

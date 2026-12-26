@@ -1,3 +1,4 @@
+import {api as worldApi} from "./api";
 import {canBuildHere,WorkshopButton,WorkshopEntry} from "./world/editor/entry";
 import {createNavigation} from "./world/runtime/navigation";
 import {legacyStations} from "./world/runtime/legacyStations";
@@ -5523,7 +5524,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           <p className="mt-2 text-[11px] leading-relaxed text-[var(--dim)]">从左到右：自动 / 精细 / 高清。受设备与像素预算限制；严重卡顿会保护性切回自动。</p>
           </div>
         </section>}
-        <WorkshopEntry allowed={canBuild} open={buildingOpen} setOpen={setBuildingOpen}/>
+        <WorkshopEntry api={worldApi} allowed={canBuild} open={buildingOpen} setOpen={setBuildingOpen}/>
         {settingsOpen&&mapMenuOpen&&<section id={hudId+"-maps"} role="region" aria-label="地图插件" className="pointer-events-auto max-h-[min(34dvh,300px)] office-scroll-shell w-64 max-w-full rounded-2xl bg-[var(--surface)] shadow-2xl ring-1 ring-black/10">
           <div className="office-scroll-body" tabIndex={0}>
           <WorkshopButton allowed={canBuild} onOpen={()=>{closeSettings();setBuildingOpen(true);}}/>
