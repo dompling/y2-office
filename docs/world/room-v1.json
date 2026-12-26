@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "kind": "buildingBlueprint",
+  "id": "demo-reading-room",
+  "name": "一间可以走进去的书房",
+  "units": "mm",
+  "footprint": { "width": 8000, "depth": 7000 },
+  "assets": [{ "id": "demo-chair", "version": 1, "source": "fixture", "size": [500, 850, 500] }],
+  "levels": [
+    {
+      "id": "L0",
+      "elevation": 0,
+      "height": 3000,
+      "vertices": { "a": [1000, 1000], "b": [7000, 1000], "c": [7000, 5000], "d": [1000, 5000] },
+      "walls": [
+        { "id": "north", "from": "a", "to": "b", "thickness": 120 },
+        { "id": "east", "from": "b", "to": "c", "thickness": 120 },
+        { "id": "south", "from": "c", "to": "d", "thickness": 120 },
+        { "id": "west", "from": "d", "to": "a", "thickness": 120 }
+      ],
+      "openings": [
+        { "id": "entry", "type": "door", "wall": "south", "offset": 3000, "width": 1000, "height": 2200, "sill": 0 },
+        { "id": "light", "type": "window", "wall": "north", "offset": 3000, "width": 1800, "height": 1300, "sill": 900 }
+      ],
+      "floorFinish": "oak",
+      "items": [
+        { "id": "chair-1", "asset": "demo-chair", "version": 1, "at": [4000, 2500], "yaw": 0,
+          "slots": [{ "id": "sit", "verb": "sit", "local": [0, 450, 0], "approach": [0, 0, 800] }] }
+      ]
+    }
+  ],
+  "spawn": { "level": "L0", "at": [4000, 6000] }
+}
