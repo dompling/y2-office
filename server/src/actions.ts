@@ -1,9 +1,10 @@
 import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
-import { and, asc, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, isNull, like, or } from "drizzle-orm";
 import * as schema from "./schema";
 import { autonomyActions } from "./autonomy";
 import { employeeIdentity, linkedMuseId } from "./employeeIdentity";
 import { encounterActions } from "./encounterIdentity";
+import { allRoutedVerified, currentReplies, deliverySchema, dispatchSummary, meetingEvidence, opinionEvidence, proofKey, proofPrefix, readDispatch, replyKey, replyPrefix, speechEvidence, speechKey, speechPrefix, requireRound, roundField, roundId, type Dispatch } from "./meetingRound";
 
 // Both builds share the legacy tag and prepared deterministic source ID.
 // SDK actionFields may load this module during client compilation.
@@ -33,6 +34,10 @@ const opinionOut = z.object({
   authorRole: z.string(),
   body: z.string(),
   createdAt: z.string(),
+  source: z.enum(["owner","transcribed","verified","legacy"]),
+  currentRound: z.boolean(),
+  verifiedIdentity: z.boolean(),
+  roundStartedAt: z.string().nullable(),
 });
 
 // 报到/回话/发言: a member's (or the boss's) message outside a task
@@ -46,6 +51,9 @@ const speechOut = z.object({
   kind: speechKind,
   body: z.string(),
   createdAt: z.string(),
+  source: z.enum(["owner","transcribed","verified","legacy"]),
+  currentRound: z.boolean(),
+  taskId: z.number().nullable(),
 });
 
 const taskOut = z.object({
@@ -67,15 +75,15 @@ const taskOut = z.object({
   conclusionAt: z.string().nullable(),
   completedAt: z.string().nullable(),
   // 发任务即开会的触发状态：none 老任务未触发 / pending 触发中 /
-  // started 老板已去喊人 / failed 触发失败（错误在 meetingTriggerError）。
+  // started 老板代理已启动 / failed 派发或触发失败（错误在 meetingTriggerError）。
   meetingTriggerStatus: z.enum(["none", "pending", "started", "failed"]),
   meetingTriggerError: z.string(),
   meetingTriggerAt: z.string().nullable(),
-  // 喊人确认：老板分身真把开会消息发出去后回卡确认的时间和说明；
-  // null = 还没确认喊人（触发成功不等于消息发了），看门狗会再喊。
+  // 仅当前轮全部可联系成员的可信本人回执才有确认时间。说明区分自报派发、本人回执和不可用。
   meetingCallConfirmedAt: z.string().nullable(),
   meetingCallNote: z.string(),
   meetingKickCount: z.number(),
+  meetingVerifiedMemberIds: z.array(z.number()),
 });
 
 const announcementOut = z.object({
@@ -118,7 +126,7 @@ function isBoss(ctx: Ctx, task?: TaskRow, meetingToken?: string): boolean {
 
 async function memberByName(ctx: Ctx, name: string): Promise<MemberRow | undefined> {
   const rows = await ctx.db<typeof schema>().select().from(schema.members).where(eq(schema.members.name, name));
-  return rows[0];
+  return rows.length === 1 ? rows[0] : undefined;
 }
 
 async function viewerMemberId(ctx: Ctx): Promise<number | null> {
@@ -130,7 +138,8 @@ async function viewerMemberId(ctx: Ctx): Promise<number | null> {
 
 const DISCUSSION_LIMIT_MS = 10 * 60_000;
 
-function toTask(row: TaskRow, opinions: OpinionRow[]): z.infer<typeof taskOut> {
+function toTask(row: TaskRow, opinions: OpinionRow[], evidence: ReturnType<typeof meetingEvidence>): z.infer<typeof taskOut> {
+  const verified = currentReplies(row,evidence);
   const discussionStartedAt = row.discussionStartedAt ?? row.createdAt;
   return {
     id: row.id,
@@ -144,6 +153,7 @@ function toTask(row: TaskRow, opinions: OpinionRow[]): z.infer<typeof taskOut> {
       authorRole: o.authorRole,
       body: o.body,
       createdAt: o.createdAt.toISOString(),
+      ...opinionEvidence(row,o,evidence),
     })),
     priority: row.priority,
     status: row.status,
@@ -156,9 +166,10 @@ function toTask(row: TaskRow, opinions: OpinionRow[]): z.infer<typeof taskOut> {
     meetingTriggerStatus: row.meetingTriggerStatus,
     meetingTriggerError: row.meetingTriggerError,
     meetingTriggerAt: row.meetingTriggerAt ? row.meetingTriggerAt.toISOString() : null,
-    meetingCallConfirmedAt: row.meetingCallConfirmedAt ? row.meetingCallConfirmedAt.toISOString() : null,
-    meetingCallNote: row.meetingCallNote,
+    meetingCallConfirmedAt: allRoutedVerified(row,verified) && row.meetingCallConfirmedAt ? row.meetingCallConfirmedAt.toISOString() : null,
+    meetingCallNote: dispatchSummary(row,verified),
     meetingKickCount: row.meetingKickCount,
+    meetingVerifiedMemberIds: [...verified],
   };
 }
 
@@ -193,121 +204,85 @@ async function syncMeetingStatus(ctx: Ctx) {
   }
 }
 
-// 发任务即开会：主人一发布任务（或把任务放回讨论、点重试），立刻
-// 事件触发老板安静的 agent 任务去各员工连接喊开会——不靠定时轮询，
-// 任务板本身唤不醒员工，老板主动追。触发结果记回任务行，失败在
-// 任务卡和动态里可见，老板可点「老板去喊人开会」重试。
-//
-// 教训（2026-12-23 任务12）：spawnTask 返回 ok 只代表分身任务被
-// 接受，不代表开会消息真发了——那次分身一条消息没发，卡上却显示
-// 「已去喊人」。所以现在：分身发完四条消息必须立刻调
-// confirmMeetingCall 回卡确认，没确认就不算喊了人；meetingWatchdog
-// 每分钟查一次，触发后 2 分半还没确认、也没人发言，就自动再触发
-// 一次（封顶 3 次，超了标 failed 让老板手动重试），不再静默装死。
-type KickOptions = {
-  // 手动重试/催人：换新 dedupeKey 真起一个新分身，不被单飞吞掉。
-  forceNew?: boolean;
-  // 看门狗自动再触发：沿用本轮会议令牌，万一上一轮分身其实在干活，
-  // 它记意见/定结论的权限不被新一轮踢掉。
-  keepToken?: boolean;
-  // 再触发时写进消息的升级说明（上一轮为什么没成）。
-  escalation?: string;
-};
+// 发任务即启动老板代理。代理启动成功和派发自报均不是本人回执。
+// 当前轮和尝试由服务端守卫；失败/未报告目标自动补派，超时只催结论。
+type KickOptions = { forceNew?: boolean; keepToken?: boolean; escalation?: string; conclusionOnly?: boolean };
 
-async function kickMeeting(
-  ctx: Ctx,
-  task: TaskRow,
-  options: KickOptions = {},
-): Promise<{ status: "started" | "failed"; error: string }> {
-  const db = ctx.db<typeof schema>();
-  const members = await db.select().from(schema.members).orderBy(asc(schema.members.sortOrder), asc(schema.members.id));
-  const startedAt = task.discussionStartedAt ?? task.createdAt;
-  const deadline = new Date(startedAt.getTime() + DISCUSSION_LIMIT_MS);
-  const fmt = (d: Date) =>
-    d.toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
-  const memberLines = members
-    .map((m) => {
-      const museId = linkedMuseId(m.name);
-      return `- ${m.name}（${m.role}，addOpinion/recordSpeech 时 authorMemberId=${m.id}${museId ? `，Muse Network 连接的 Muse ID=${museId}` : ""}）`;
-    })
-    .join("\n");
-  const meetingToken =
-    options.keepToken && task.meetingToken ? task.meetingToken : crypto.randomUUID() + crypto.randomUUID();
-  const kickCount = task.meetingKickCount + 1;
-  const callText = (name: string, role: string) =>
-    `【AI 打工团队办公室 · 开会】${name}，主人刚发布新任务：「${task.title}」${task.description ? `。说明：${task.description}` : ""}。请按你的岗位（${role}）在 10 分钟内（截止 ${fmt(deadline)}）提一条意见：可以直接在办公室空间任务卡（任务 id=${task.id}）上点「提意见」，也可以直接回复我，我记到任务卡。先回一句报到也行。`;
-  const message = [
-    "你是老板安静。主人刚在「AI 打工团队办公室」空间发布了新任务，这是发任务事件触发你立刻开会，不是定时轮询——现在就开始追，不要等。",
-    ...(options.escalation ? ["", `⚠️ ${options.escalation}`] : []),
-    "",
-    `任务 id=${task.id}：「${task.title}」`,
-    task.description ? `说明：${task.description}` : "说明：（无）",
-    `优先级：${task.priority}${task.dueDate ? `，截止：${task.dueDate}` : ""}`,
-    `讨论开始：${fmt(startedAt)}，限时 10 分钟，截止：${fmt(deadline)}（Asia/Shanghai）。`,
-    "",
-    "员工（按岗位提意见，连接按 Muse ID 对号）：",
-    memberLines || "- （办公室暂无成员）",
-    "",
-    "你要做的事，严格按顺序，第一步不许拖：",
-    "0) 第一件事就是发消息：不要先读记忆、翻文件、查聊天记录或做任何准备工作，收到这条立刻去 Muse Network 给上面四位员工的连接逐个发开会消息（按 Muse ID 认连接，不要认错人；两个 Budi Permata 连接分别是多啦A和 Hana，看 Muse ID 区分）。每条就发下面这句（把名字和岗位换成对方的），原样发、不要改写润色：",
-    ...members.map((m) => `   给${m.name}：${callText(m.name, m.role)}`),
-    "1) 四条都发完（或某条发失败）后，立刻调用本空间（slug: ai-da-gong-tuan-dui-ban-gong-shi）的 confirmMeetingCall 动作回任务卡确认，参数 id=任务 id、note=如实写清发给了谁、谁没发成及原因、meetingToken 见最后。没调这个确认，任务卡就显示「还没确认喊人」，看门狗会再触发一个分身重复喊——所以发完马上确认，不要等回复再确认。主人就是看这个确认判断你到底喊没喊人。",
-    "2) 收集回复：每收到一条意见，立刻调用本空间的 addOpinion 动作记到任务卡形成讨论记录，参数 id=任务 id、body=意见原文（可轻微整理但不要改意思）、authorMemberId=上面对应成员的 id。记录前先用 getOffice 看任务卡，已有同一人的意见就不要重复记。绝不编造员工没说过的意见；联系不上或没回复就如实记缺席，不要代写。",
-    "2b) 报到和回话也记：员工回的报到、确认、闲聊回话等非意见消息，立刻用 recordSpeech 记下来（body=原文、kind=checkin 表示报到 / reply 表示回话、authorMemberId=对应成员 id、taskId=任务 id），会在他角色头顶的聊天气泡里冒一次，主人能直接看到谁回了什么。不要把报到回话塞进 addOpinion 冒充意见，也不要只在汇报里转述不记。",
-    "3) 中途催一次还没发言的人；全员发言了就不用等满 10 分钟。",
-    "4) 到截止时间（或全员发言后），用 setConclusion 定会议结果：汇总已有意见写清方案，缺席的标注「超时定结论，缺席：谁」；超时没意见/意见不齐也照样定，不等齐四个人，哪怕 0 意见也按你自己的判断定方案推进。",
-    "5) 定完结论立刻用 bossClaimTask 一键认领开发，然后真的去干这个任务的活（该改哪个空间/文件就改哪个），干完用 submitReport 交一句话汇报。开发受阻就如实说明卡在哪，不要假装完成、不要提前交汇报。",
-    "",
-    "整个过程意见、结论、汇报都记在任务卡上，主人在空间里能直接看到讨论记录和会议结果。",
-    `调用 confirmMeetingCall / addOpinion / recordSpeech / setConclusion / bossClaimTask / submitReport 时都带上 meetingToken="${meetingToken}"（这个任务专属的会议令牌，证明你是老板分身；不要把令牌发给员工或写进意见/结论/汇报正文）。`,
-  ].join("\n");
-  await db
-    .update(schema.tasks)
-    .set({
-      meetingTriggerStatus: "pending",
-      meetingTriggerError: "",
-      meetingTriggerAt: new Date(),
-      meetingToken,
-      meetingKickCount: kickCount,
-      // 手动再喊/催人：清掉上一轮的喊人确认，卡上回到「等待确认」，
-      // 本轮分身真发完消息重新确认后才显示已喊人，不拿旧确认冒充。
-      // 看门狗自动再触发不清：它只在没确认时触发，清了也没区别；
-      // 催结论那条更不能清，否则会误报还没喊人。
-      ...(options.forceNew ? { meetingCallConfirmedAt: null, meetingCallNote: "" } : {}),
-    })
-    .where(eq(schema.tasks.id, task.id));
-  try {
-    const spawned = await ctx.agent.spawnTask(message, {
-      // 首轮用任务+讨论开始时间单飞，防重复发布触发两个分身；重试/
-      // 看门狗再触发必须真起新分身，换唯一 key 并允许并行，否则会被
-      // 单飞吞掉、表面 started 实际没人干活。
-      dedupeKey:
-        options.forceNew || options.keepToken
-          ? `office-meeting-${task.id}-${startedAt.getTime()}-kick${kickCount}-${Date.now()}`
-          : `office-meeting-${task.id}-${startedAt.getTime()}`,
-      ...(options.forceNew || options.keepToken ? { allowParallel: true } : {}),
-    });
-    if (!spawned.ok) throw new Error(spawned.error || "agent 任务启动失败");
-  } catch (error) {
-    const errorText = error instanceof Error && error.message ? error.message : "触发老板喊人失败";
-    await db
-      .update(schema.tasks)
-      .set({ meetingTriggerStatus: "failed", meetingTriggerError: errorText, meetingTriggerAt: new Date() })
-      .where(eq(schema.tasks.id, task.id));
-    await log(ctx, `「${task.title}」发任务后触发老板喊人开会失败：${errorText}。任务卡上可点「老板去喊人开会」重试。`);
-    return { status: "failed", error: errorText };
+function roundWhere(task:TaskRow) {
+  return and(eq(schema.tasks.id,task.id),
+    task.discussionStartedAt ? eq(schema.tasks.discussionStartedAt,task.discussionStartedAt) : isNull(schema.tasks.discussionStartedAt));
+}
+async function evidenceFor(ctx:Ctx, task?:TaskRow) {
+  const suffix=task ? String(task.id)+"_" : "";
+  return meetingEvidence(await ctx.db<typeof schema>().select().from(schema.settings).where(or(
+    like(schema.settings.key,proofPrefix+suffix+"%"),like(schema.settings.key,replyPrefix+suffix+"%"),task?undefined:like(schema.settings.key,speechPrefix+"%"))));
+}
+async function recordMeetingReply(ctx:Ctx, task:TaskRow, memberId:number) {
+  const db=ctx.db<typeof schema>();
+  const round=roundId(task);
+  await db.insert(schema.settings).values({key:replyKey(task.id,round,memberId),value:JSON.stringify({taskId:task.id,round,memberId})}).onConflictDoNothing();
+  const fresh=await taskById(ctx,task.id);
+  if (!fresh || roundId(fresh)!==round || fresh.status!=="discussing") throw new Error("会议轮次已变化，请刷新任务卡。");
+  const verified=currentReplies(fresh,await evidenceFor(ctx,fresh));
+  if (allRoutedVerified(fresh,verified) && !fresh.meetingCallConfirmedAt) {
+    await db.update(schema.tasks).set({meetingCallConfirmedAt:new Date(),meetingTriggerStatus:"started",meetingTriggerError:""}).where(and(roundWhere(fresh),eq(schema.tasks.status,"discussing"),eq(schema.tasks.meetingKickCount,fresh.meetingKickCount)));
   }
-  await db
-    .update(schema.tasks)
-    .set({ meetingTriggerStatus: "started", meetingTriggerError: "", meetingTriggerAt: new Date() })
-    .where(eq(schema.tasks.id, task.id));
-  await log(
-    ctx,
-    kickCount > 1
-      ? `「${task.title}」第 ${kickCount} 次触发老板安静去喊人开会，等老板发完消息回任务卡确认。`
-      : `主人发布「${task.title}」，已立刻触发老板安静去各员工连接喊开会讨论（限时10分钟），老板发完消息会回任务卡确认，意见记到任务卡。`,
-  );
-  return { status: "started", error: "" };
+}
+
+async function kickMeeting(ctx: Ctx, task: TaskRow, options: KickOptions = {}): Promise<{status:"started"|"failed";error:string}> {
+  const db=ctx.db<typeof schema>();
+  const members=await db.select().from(schema.members).orderBy(asc(schema.members.sortOrder),asc(schema.members.id));
+  const round=roundId(task), kickCount=task.meetingKickCount+1;
+  const previous=readDispatch(task);
+  const verified=currentReplies(task,await evidenceFor(ctx,task));
+  const targets=members.map(m=>{
+    const linked=linkedMuseId(m.name);
+    const reason=!linked?"未接入可验证的员工连接":members.filter(other=>other.name===m.name).length!==1?"连接名称重复":m.status==="offline"?"成员离线":"";
+    return {memberId:m.id,name:m.name,routable:!reason,reason};
+  });
+  const oldReports=(previous?.reports??[]).filter(r=>targets.some(t=>t.memberId===r.memberId&&t.routable&&previous?.targets.some(old=>old.memberId===t.memberId&&old.name===t.name)));
+  const conclusionOnly=Boolean(options.conclusionOnly||options.forceNew&&targets.some(t=>t.routable)&&targets.filter(t=>t.routable).every(t=>verified.has(t.memberId)));
+  const attemptTargets=conclusionOnly?[]:targets.filter(t=>t.routable&&!verified.has(t.memberId)&&!oldReports.some(r=>r.memberId===t.memberId&&r.status==="accepted") ).map(t=>t.memberId);
+  // A deliberate manual retry may resend unresolved self-reported deliveries;
+  // automatic retries only cover failed or missing reports.
+  const selected=options.forceNew&&!attemptTargets.length&&!conclusionOnly
+    ?targets.filter(t=>t.routable&&!verified.has(t.memberId)).map(t=>t.memberId):attemptTargets;
+  const state:Dispatch={version:1,round,attempt:kickCount,targets,attemptTargets:selected,reports:oldReports.filter(r=>!selected.includes(r.memberId)),reported:selected.length===0,note:""};
+  const token=options.keepToken&&task.meetingToken?task.meetingToken:crypto.randomUUID()+crypto.randomUUID();
+  const noRoute=!targets.some(t=>t.routable)&&!conclusionOnly;
+  const skipped=!selected.length&&!conclusionOnly&&!noRoute;
+  if(skipped) return {status:"started",error:""};
+  const routeError="没有已配置且在线的可识别员工连接；未派发消息。";
+  const claimed=await db.update(schema.tasks).set({meetingTriggerStatus:noRoute?"failed":"pending",meetingTriggerError:noRoute?routeError:"",meetingTriggerAt:new Date(),meetingToken:token,
+    meetingKickCount:kickCount,meetingCallNote:JSON.stringify(state),meetingCallConfirmedAt:allRoutedVerified(task,verified)?task.meetingCallConfirmedAt:null})
+    .where(and(roundWhere(task),eq(schema.tasks.status,"discussing"),eq(schema.tasks.meetingKickCount,task.meetingKickCount),eq(schema.tasks.meetingCallNote,task.meetingCallNote))).returning();
+  if (!claimed.length) return {status:"failed",error:"会议轮次或派发状态已变化，请刷新。"};
+  if (noRoute) { await log(ctx, "「"+task.title+"」"+routeError); return {status:"failed",error:routeError}; }
+
+  const deadline=new Date(new Date(round).getTime()+DISCUSSION_LIMIT_MS).toISOString();
+  const message=[
+    "你是老板安静。此次任务仅按真实连接权限执行；未连接、没权限或失败必须如实记录，不允许模拟员工回复。",
+    "任务 id="+task.id+"：「"+task.title+"」；说明："+task.description+"；本轮 roundStartedAt="+round+"，attempt="+kickCount+"，截止="+deadline,
+    options.escalation??"",
+    conclusionOnly?"本次只催结论，不重复发开会消息。":"只向下列目标逐个派发（按已配置的 Muse ID 识别；不保证连接在线）：",
+    ...members.filter(m=>selected.includes(m.id)).map(m=>"成员 "+m.id+" "+m.name+" / "+m.role+" / "+linkedMuseId(m.name)+"；请本人使用任务 id="+task.id+"、roundStartedAt="+round+" 的 addOpinion 或 recordSpeech，按岗位提供原话。"),
+    ...(selected.length?["请立刻调用 confirmMeetingCall，参数 id="+task.id+"、roundStartedAt="+round+"、attempt="+kickCount+"、deliveries（上述每个 memberId 恰好一条、status=accepted/failed/unavailable、reason 如实）、note=本次说明、meetingToken 见末尾。代理自报仅标为未核验派发，不代表真实收件；不得代替本人回执。"]:[]),
+    "员工本人用当前轮 roundStartedAt 调用 addOpinion/recordSpeech；你如需记录他人的原话只能作为老板转述（authorMemberId 对应员工）；不能冒充本人或将转述算为本人已发言。",
+    "到截止时间或本轮已获足够真实意见后，用 getOffice 查看本轮意见，setConclusion 带 roundStartedAt；缺席明确标注，不等齐。再 bossClaimTask 认领、真实完成后 submitReport，受阻如实记。",
+    '老板分身的会议令牌 meetingToken="'+token+'" 只供自己调用专属动作，不得发送给员工或写入消息正文。',
+  ].join("\n");
+  try {
+    const spawned=await ctx.agent.spawnTask(message,{dedupeKey:"office-meeting-"+task.id+"-"+round+"-kick"+kickCount,...(options.forceNew||options.keepToken?{allowParallel:true}:{})});
+    if (!spawned.ok) throw new Error(spawned.error||"agent 任务启动失败");
+  } catch(error) {
+    const errorText=error instanceof Error&&error.message?error.message:"触发老板代理失败";
+    const written=await db.update(schema.tasks).set({meetingTriggerStatus:"failed",meetingTriggerError:errorText,meetingTriggerAt:new Date()}).where(and(roundWhere(task),eq(schema.tasks.status,"discussing"),eq(schema.tasks.meetingKickCount,kickCount),eq(schema.tasks.meetingToken,token),eq(schema.tasks.meetingTriggerStatus,"pending"))).returning();
+    if(written.length) await log(ctx,"「"+task.title+"」老板代理启动失败："+errorText);
+    return {status:"failed",error:errorText};
+  }
+  const written=await db.update(schema.tasks).set({meetingTriggerStatus:"started",meetingTriggerError:"",meetingTriggerAt:new Date()}).where(and(roundWhere(task),eq(schema.tasks.status,"discussing"),eq(schema.tasks.meetingKickCount,kickCount),eq(schema.tasks.meetingToken,token),eq(schema.tasks.meetingTriggerStatus,"pending"))).returning();
+  if(written.length) await log(ctx,"「"+task.title+"」第 "+kickCount+" 次老板代理任务已启动；未核验实际派发或员工收件。");
+  return {status:"started",error:""};
 }
 
 async function finishTask(ctx: Ctx, task: TaskRow, report: string) {
@@ -352,8 +327,7 @@ const INITIAL_MEMBERS = [
 export const Actions = {
   ...autonomyActions,
   getOffice: defineAction({
-    description:
-      "读取整个办公室：成员工位、任务（含讨论意见、结论方案、discussionStartedAt/discussionDeadlineAt 讨论倒计时）、成员发言 speeches（报到/回话/发言）、公告和最近动态。新发言或讨论意见到达时会在他角色头顶聊天气泡里冒一次（停留几秒淡出、不重播），点角色看最近发言全文。流程：新任务 status=discussing 先开会讨论，讨论限时10分钟，员工按岗位用 addOpinion 提意见，报到/回话用 recordSpeech 记；超时没意见/意见不齐不用等齐四人，老板随时可用 setConclusion 按已有意见定结论（哪怕0意见，status=concluded），再用 bossClaimTask 一键认领开发（status=boss_doing），干完 submitReport 交汇报（status=done）。任务不分给具体员工。发任务即开会：createTask 立刻事件触发老板去喊员工，不靠定时轮询；触发成功不等于消息发了，老板发完四条消息调 confirmMeetingCall 回卡确认（meetingCallConfirmedAt/meetingCallNote），没确认看门狗2分半后自动再触发（meetingKickCount 封顶3次，超了 meetingTriggerStatus=failed 可 retryMeetingTrigger 手动重试）。",
+    description:"读取办公室任务、当前讨论轮次（discussionStartedAt）、历史与本轮意见来源（verified/owner/transcribed/legacy）、派发报告与本人回执、公告和动态。发任务仅代表启动老板代理；confirmMeetingCall 是逐目标自报派发结果，不是实际收件证明。只有员工可信身份、本轮回执才计为本人回应。addOpinion/recordSpeech/setConclusion 使用本轮标识；定结论可不等齐，随后老板认领并真实开发汇报。",
     request: z.object({}),
     response: z.object({
       initialized: z.boolean(),
@@ -368,7 +342,7 @@ export const Actions = {
     }),
     async handler(ctx) {
       const db = ctx.db<typeof schema>();
-      const [memberRows, taskRows, opinionRows, speechRows, announcementRows, activityRows, settingRows] =
+      const [memberRows, taskRows, opinionRows, speechRows, announcementRows, activityRows, settingRows, evidence] =
         await Promise.all([
           db.select().from(schema.members).orderBy(asc(schema.members.sortOrder), asc(schema.members.id)),
           db.select().from(schema.tasks).orderBy(desc(schema.tasks.id)),
@@ -379,6 +353,7 @@ export const Actions = {
           db.select().from(schema.announcements).orderBy(desc(schema.announcements.pinned), desc(schema.announcements.id)),
           db.select().from(schema.activityLog).orderBy(desc(schema.activityLog.id)).limit(30),
           db.select().from(schema.settings).where(eq(schema.settings.key, "initialized")),
+          evidenceFor(ctx),
         ]);
       const opinionsByTask = new Map<number, OpinionRow[]>();
       for (const opinion of opinionRows) {
@@ -392,7 +367,7 @@ export const Actions = {
         buildId: OFFICE_BUILD_ID,
         viewerMemberId: await viewerMemberId(ctx),
         members: memberRows.map(toMember),
-        tasks: taskRows.map((row) => toTask(row, opinionsByTask.get(row.id) ?? [])),
+        tasks: taskRows.map((row) => toTask(row, opinionsByTask.get(row.id) ?? [], evidence)),
         speeches: speechRows.map((row) => ({
           id: row.id,
           authorName: row.authorName,
@@ -400,6 +375,7 @@ export const Actions = {
           kind: row.kind,
           body: row.body,
           createdAt: row.createdAt.toISOString(),
+          ...speechEvidence(row,taskRows,evidence),
         })),
         announcements: announcementRows.map((row) => ({
           id: row.id,
@@ -732,7 +708,7 @@ export const Actions = {
       const db = ctx.db<typeof schema>();
       const [inserted] = await db.insert(schema.tasks).values({ ...args, status: "discussing", assigneeId: null, discussionStartedAt: new Date(), meetingTriggerStatus: "pending" }).returning();
       if (!inserted) throw new Error("发任务失败，请重试。");
-      await log(ctx, `安静老板发布新任务：「${args.title}」。先开会讨论，限时10分钟，四位按岗位提意见；超时不等齐，我按已有意见定结论开发。`);
+      await log(ctx, `安静老板发布新任务：「${args.title}」。先开会讨论，限时10分钟，已连接员工按岗位提意见；超时不等齐，我按已有意见定结论开发。`);
       await syncMeetingStatus(ctx);
       // 发任务即开会：立刻触发老板去喊人，不等任何定时轮询。
       const trigger = await kickMeeting(ctx, inserted);
@@ -763,191 +739,126 @@ export const Actions = {
   }),
 
   confirmMeetingCall: defineAction({
-    description:
-      "老板分身喊完人回任务卡确认：把四条开会消息真发到各员工连接后立刻调用，note 如实写清发给了谁、谁没发成及原因，带任务专属 meetingToken。任务卡据此显示「老板已喊人开会（几点确认）」；没确认就不算喊了人，看门狗超时会自动再触发。发完马上确认，不要等员工回复再确认（仅老板/老板分身可操作）。",
-    request: z.object({
-      id: z.number().int().positive(),
-      note: z.string().trim().min(1, "确认说明不能为空，写清发给了谁、谁没发成。").max(500),
-      meetingToken: z.string().max(100).optional(),
-    }),
-    response: z.object({ ok: z.literal(true), alreadyConfirmed: z.boolean() }),
-    async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
-      const task = await taskById(ctx, args.id);
-      if (!isBoss(ctx, task, args.meetingToken)) {
-        throw new Error("喊人确认归老板安静，员工不用确认。");
+    description:"老板/分身报告本轮逐成员派发结果。roundStartedAt、attempt 与 deliveries 必须精确匹配本轮本次目标。代理自报 accepted 只是未核验的发送报告，不代表真实收件；只有本人用可信运行时身份回执才算本人回应。",
+    request:z.object({id:z.number().int().positive(),note:z.string().trim().min(1).max(500),meetingToken:z.string().max(100).optional(),
+      roundStartedAt:roundField,attempt:z.number().int().positive().optional(),deliveries:z.array(deliverySchema).max(100).optional()}),
+    response:z.object({ok:z.literal(true),alreadyConfirmed:z.boolean()}),
+    async handler(ctx,args) {
+      const db=ctx.db<typeof schema>(), task=await taskById(ctx,args.id);
+      if(!task||!isBoss(ctx,task,args.meetingToken)) throw new Error("喊人报告归老板安静。");
+      requireRound(task,args.roundStartedAt);
+      const state=readDispatch(task);
+      if(task.status!=="discussing"||!state||!state.attemptTargets.length||args.attempt!==state.attempt||!args.deliveries) throw new Error("需要本轮、本次派发结果，请刷新。");
+      const rows=args.deliveries;
+      if(rows.length!==state.attemptTargets.length||new Set(rows.map(r=>r.memberId)).size!==rows.length||rows.some(r=>!state.attemptTargets.includes(r.memberId)||r.status!=="accepted"&&!r.reason)) throw new Error("派发结果必须逐一覆盖本次目标，失败需说明原因。");
+      if(state.reported){
+        const existing=state.reports.filter(r=>state.attemptTargets.includes(r.memberId));
+        if(rows.every(r=>existing.some(old=>old.memberId===r.memberId&&old.status===r.status&&old.reason===r.reason))) return {ok:true as const,alreadyConfirmed:true};
+        throw new Error("本次派发结果已记录，不可替换；请刷新。");
       }
-      if (!task) throw new Error("这个任务已经不存在了。");
-      if (task.meetingCallConfirmedAt) {
-        // 重复确认（比如看门狗又触发了一个分身）：保留第一次确认
-        // 时间，只把新说明记进动态，不重复冒气泡。
-        await log(ctx, `老板安静 再次确认「${task.title}」已喊人：${args.note}`);
-        ctx.invalidateQueries();
-        return { ok: true as const, alreadyConfirmed: true };
-      }
-      await db
-        .update(schema.tasks)
-        .set({ meetingCallConfirmedAt: new Date(), meetingCallNote: args.note })
-        .where(eq(schema.tasks.id, task.id));
-      await log(ctx, `老板安静 已喊人开会「${task.title}」：${args.note}。等四位按岗位提意见，意见记任务卡。`);
-      // 老板头顶冒一次气泡，主人一眼看到真喊了人。
-      await db.insert(schema.memberSpeeches).values({
-        authorName: BOSS_NAME,
-        authorRole: BOSS_ROLE,
-        kind: "message",
-        body: `已喊四位开会讨论「${task.title}」，10 分钟内按岗位提意见。`,
-      });
+      const next:Dispatch={...state,reports:[...state.reports,...rows],reported:true,note:args.note};
+      const failed=rows.filter(r=>r.status!=="accepted");
+      const verified=currentReplies(task,await evidenceFor(ctx,task));
+      const confirmed=allRoutedVerified(task,verified);
+      const written=await db.update(schema.tasks).set({meetingCallNote:JSON.stringify(next),
+        meetingCallConfirmedAt:confirmed?(task.meetingCallConfirmedAt??new Date()):null,
+        meetingTriggerStatus:failed.length&&!confirmed?"failed":"started",
+        meetingTriggerError:failed.length&&!confirmed?"代理报告派发失败/不可用："+failed.map(r=>state.targets.find(t=>t.memberId===r.memberId)?.name+"："+r.reason).join("；"):""}).where(and(roundWhere(task),eq(schema.tasks.status,"discussing"),eq(schema.tasks.meetingKickCount,state.attempt),eq(schema.tasks.meetingCallNote,task.meetingCallNote),task.meetingCallConfirmedAt?eq(schema.tasks.meetingCallConfirmedAt,task.meetingCallConfirmedAt):isNull(schema.tasks.meetingCallConfirmedAt))).returning();
+      if(!written.length) throw new Error("本次派发状态已变化，请刷新。");
+      await log(ctx,"「"+task.title+"」本轮代理自报派发接受 "+(rows.length-failed.length)+" 人、失败/不可用 "+failed.length+" 人；未核验实际收件。");
       ctx.invalidateQueries();
-      return { ok: true as const, alreadyConfirmed: false };
+      return {ok:true as const,alreadyConfirmed:false};
     },
   }),
 
-  // 看门狗：每分钟由定时任务调用（无 viewer）或老板手动调用。
-  // 讨论中的任务触发后 2 分半还没确认喊人、也没人发言，说明老板
-  // 分身可能没真发消息——自动再触发一次（沿用会议令牌），封顶
-  // 3 次；超了标 failed 并写明原因，任务卡上老板可手动重试。
-  // 已确认喊人但过了截止 3 分钟还没定结论，也再触发一次催结论，
-  // 免得讨论卡死。正常推进的任务一概不动。
   meetingWatchdog: defineAction({
-    description:
-      "会议看门狗（定时自动跑，也可老板手动调）：讨论中任务触发后2分半还没确认喊人且没人发言，自动再触发老板去喊人（封顶3次，超了标失败等手动重试）；已确认喊人但超时3分钟还没定结论，再触发催结论。正常任务不动。",
-    request: z.object({}),
-    response: z.object({
-      checked: z.number(),
-      rekicked: z.array(z.number()),
-      markedFailed: z.array(z.number()),
-    }),
+    description:"检查讨论中的本轮派发与本人回执；150 秒后补派失败/无报告的目标，最多三次。讨论超时三分钟只催结论，不重复派发。",
+    request:z.object({}),
+    response:z.object({checked:z.number(),rekicked:z.array(z.number()),markedFailed:z.array(z.number())}),
     async handler(ctx) {
-      // 只认老板本人：手动调用是老板，定时任务调用时 runtime 也以
-      // 老板身份（delegate="schedule"）进来。无 viewer 的调用一律
-      // 拒绝——没身份不等于定时任务，不能让没验证的人触发喊人。
       requireOwner(ctx);
-      const db = ctx.db<typeof schema>();
-      const discussing = await db.select().from(schema.tasks).where(eq(schema.tasks.status, "discussing"));
-      const rekicked: number[] = [];
-      const markedFailed: number[] = [];
-      const now = Date.now();
-      for (const task of discussing) {
-        const opinions = await db.select().from(schema.taskOpinions).where(eq(schema.taskOpinions.taskId, task.id));
-        const startedAt = (task.discussionStartedAt ?? task.createdAt).getTime();
-        const deadline = startedAt + DISCUSSION_LIMIT_MS;
-        const triggerAt = task.meetingTriggerAt?.getTime() ?? startedAt;
-        const unconfirmedStale =
-          !task.meetingCallConfirmedAt &&
-          opinions.length === 0 &&
-          task.meetingTriggerStatus !== "none" &&
-          now - triggerAt > 150_000;
-        const conclusionStale = Boolean(task.meetingCallConfirmedAt) && now > deadline + 180_000;
-        if (!unconfirmedStale && !conclusionStale) continue;
-        if (task.meetingKickCount >= 3) {
-          if (task.meetingTriggerStatus !== "failed") {
-            const errorText = unconfirmedStale
-              ? `已自动触发 ${task.meetingKickCount} 次，老板分身始终没确认喊人，也没人发言`
-              : `已自动触发 ${task.meetingKickCount} 次，讨论超时仍没定结论`;
-            await db
-              .update(schema.tasks)
-              .set({ meetingTriggerStatus: "failed", meetingTriggerError: errorText, meetingTriggerAt: new Date() })
-              .where(eq(schema.tasks.id, task.id));
-            await log(ctx, `「${task.title}」${errorText}。任务卡上可点「老板去喊人开会」手动重试。`);
-            markedFailed.push(task.id);
+      const db=ctx.db<typeof schema>(), discussing=await db.select().from(schema.tasks).where(eq(schema.tasks.status,"discussing"));
+      const rekicked:number[]=[], markedFailed:number[]=[];
+      const now=Date.now();
+      for(const task of discussing){
+        const start=new Date(roundId(task)).getTime(), elapsed=now-(task.meetingTriggerAt?.getTime()??start);
+        const state=readDispatch(task),verified=currentReplies(task,await evidenceFor(ctx,task));
+        const outstanding=!state||state.targets.some(t=>t.routable&&!verified.has(t.memberId)&&!state.reports.some(r=>r.memberId===t.memberId&&r.status==="accepted"));
+        const conclusionOnly=now>start+DISCUSSION_LIMIT_MS+180000;
+        if(elapsed<=150000||(!outstanding&&!conclusionOnly))continue;
+        if(task.meetingKickCount>=3){
+          if(task.meetingTriggerStatus!=="failed"){
+            const errorText="已达本轮自动重试上限；派发/会议推进未核验完成，可手动重试。";
+            const written=await db.update(schema.tasks).set({meetingTriggerStatus:"failed",meetingTriggerError:errorText,meetingTriggerAt:new Date()}).where(and(roundWhere(task),eq(schema.tasks.status,"discussing"),eq(schema.tasks.meetingKickCount,task.meetingKickCount))).returning();
+            if(written.length){markedFailed.push(task.id);await log(ctx,"「"+task.title+"」"+errorText);}
           }
           continue;
         }
-        const escalation = unconfirmedStale
-          ? `上一轮触发后一直没确认喊人、也没人发言，主人已经发现没人被喊来开会。这是第 ${task.meetingKickCount + 1} 次触发：这次收到立刻把四条开会消息发出去，发完马上 confirmMeetingCall 确认，不要再拖。先用 getOffice 看任务卡，已有意见就别重复喊已发言的人。`
-          : `讨论已经超时还没定结论。这是第 ${task.meetingKickCount + 1} 次触发：先用 getOffice 看任务卡现有意见，立刻 setConclusion 定会议结果（缺席标注清楚），认领开发推进，不要再等。`;
-        const trigger = await kickMeeting(ctx, task, { keepToken: true, escalation });
-        if (trigger.status === "started") rekicked.push(task.id);
+        const trigger=await kickMeeting(ctx,task,{keepToken:true,conclusionOnly,escalation:conclusionOnly?"讨论已超时，只按本轮意见定结论。":"补派本轮失败或未报告目标。"});
+        if(trigger.status==="started")rekicked.push(task.id);
       }
-      if (rekicked.length > 0 || markedFailed.length > 0) ctx.invalidateQueries();
-      return { checked: discussing.length, rekicked, markedFailed };
+      if(rekicked.length||markedFailed.length)ctx.invalidateQueries();
+      return {checked:discussing.length,rekicked,markedFailed};
     },
   }),
 
   addOpinion: defineAction({
-    description:
-      "在讨论中的任务卡上提一条讨论意见，按自己的岗位说，讨论限时10分钟（看任务卡倒计时，超时老板就按已有意见定结论，不等齐四人）。意见到达时会在发言人角色头顶的聊天气泡里冒一次（不重播），点气泡看讨论记录全文。报到/回话等非意见消息用 recordSpeech 记，同样冒一次气泡。共享员工调用时自动记在自己名下，不用传 authorMemberId；老板调用时传 authorMemberId 指定是哪位成员的意见，传 0 或不传记老板安静自己的。",
-    request: z.object({
-      id: z.number().int().positive(),
-      body: z.string().trim().min(1, "意见不能为空，写一句你的看法。").max(1000),
-      authorMemberId: z.number().int().min(0).nullable().optional(),
-      meetingToken: z.string().max(100).optional(),
-    }),
-    response: z.object({ ok: z.literal(true), authorName: z.string() }),
-    async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
-      const task = await taskById(ctx, args.id);
-      const isOwner = isBoss(ctx, task, args.meetingToken);
-      const identity = isOwner ? null : employeeIdentity(ctx);
-      if (!isOwner && !identity?.memberName) {
-        throw new Error("只有老板和办公室里的员工能在会上提意见。");
+    description:"当前讨论轮次提意见（roundStartedAt=任务卡 discussionStartedAt）。共享员工本人按可信身份记原话；老板代记他人仅标转述、不算本人回执。",
+    request:z.object({id:z.number().int().positive(),body:z.string().trim().min(1).max(1000),authorMemberId:z.number().int().min(0).nullable().optional(),meetingToken:z.string().max(100).optional(),roundStartedAt:roundField}),
+    response:z.object({ok:z.literal(true),authorName:z.string()}),
+    async handler(ctx,args){
+      const db=ctx.db<typeof schema>(),task=await taskById(ctx,args.id);
+      if(!task||task.status!=="discussing")throw new Error("任务不在讨论中。");
+      requireRound(task,args.roundStartedAt);
+      const boss=isBoss(ctx,task,args.meetingToken),identity=boss?null:employeeIdentity(ctx);
+      if(!boss&&!identity?.memberName)throw new Error("只有老板和办公室里已验证身份的员工能提意见。");
+      let authorName=BOSS_NAME,authorRole=BOSS_ROLE,body=args.body,source:"owner"|"verified"|"transcribed"="owner",memberId:number|null=null;
+      if(identity?.memberName){
+        const member=await memberByName(ctx,identity.memberName);
+        if(!member||args.authorMemberId!=null&&args.authorMemberId!==member.id)throw new Error("员工本人身份与指定成员不匹配。");
+        authorName=member.name;authorRole=member.role;source="verified";memberId=member.id;
+      }else if(args.authorMemberId){
+        const [member]=await db.select().from(schema.members).where(eq(schema.members.id,args.authorMemberId));
+        if(!member)throw new Error("这位成员已经不在办公室了。");
+        body="转述自 "+member.name+"（未核验本人）："+body;source="transcribed";memberId=member.id;
       }
-      if (!task) throw new Error("这个任务已经不存在了。");
-      if (task.status !== "discussing") {
-        throw new Error("这个任务不在讨论中了，先重新打开讨论再提意见。");
-      }
-      let authorName = BOSS_NAME;
-      let authorRole = BOSS_ROLE;
-      if (identity?.memberName) {
-        const member = await memberByName(ctx, identity.memberName);
-        if (!member) throw new Error(`办公室里还没有「${identity.memberName}」的工位，先让老板安排。`);
-        authorName = member.name;
-        authorRole = member.role;
-      } else if (args.authorMemberId != null && args.authorMemberId !== 0) {
-        const rows = await db.select().from(schema.members).where(eq(schema.members.id, args.authorMemberId));
-        const member = rows[0];
-        if (!member) throw new Error("这位成员已经不在办公室了。");
-        authorName = member.name;
-        authorRole = member.role;
-      }
-      await db.insert(schema.taskOpinions).values({ taskId: task.id, authorName, authorRole, body: args.body });
-      const summary = args.body.length > 80 ? `${args.body.slice(0, 80)}…` : args.body;
-      await log(ctx, `${authorName}（${authorRole}）对「${task.title}」提意见：${summary}`);
-      ctx.invalidateQueries();
-      return { ok: true as const, authorName };
+      const [inserted]=await db.insert(schema.taskOpinions).values({taskId:task.id,authorName,authorRole,body}).returning();
+      if(!inserted)throw new Error("意见写入失败。");
+      await db.insert(schema.settings).values({key:proofKey(task.id,inserted.id),value:JSON.stringify({taskId:task.id,opinionId:inserted.id,round:roundId(task),source,memberId})});
+      const fresh=await taskById(ctx,task.id);
+      if(!fresh||roundId(fresh)!==roundId(task)||fresh.status!=="discussing")throw new Error("会议轮次已变化；旧轮意见仅保留在历史中，请刷新。");
+      if(source==="verified"&&memberId!==null)await recordMeetingReply(ctx,task,memberId);
+      await log(ctx,authorName+" 对「"+task.title+"」提意见："+body.slice(0,80));
+      ctx.invalidateQueries();return {ok:true as const,authorName};
     },
   }),
 
   recordSpeech: defineAction({
-    description:
-      "记一条成员（或老板）的发言/回话：报到（kind=checkin）、回话（kind=reply）、日常发言（kind=message）都用这个记，记完会在他角色头顶的聊天气泡里冒一次（停留几秒淡出、不重播），点角色看最近发言全文。开会讨论的正式意见用 addOpinion 记到任务卡（同样上气泡），不要混。共享员工调用自动记自己名下；老板记录员工的报到/回话时传 authorMemberId 指定是谁（0 或不传记老板安静自己），开会期间带 taskId+meetingToken 证明老板分身身份。",
-    request: z.object({
-      body: z.string().trim().min(1, "发言不能为空，写一句原话。").max(1000),
-      kind: speechKind.optional(),
-      authorMemberId: z.number().int().min(0).nullable().optional(),
-      taskId: z.number().int().positive().optional(),
-      meetingToken: z.string().max(100).optional(),
-    }),
-    response: z.object({ ok: z.literal(true), authorName: z.string() }),
-    async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
-      const task = args.taskId ? await taskById(ctx, args.taskId) : undefined;
-      const boss = isBoss(ctx, task, args.meetingToken);
-      const identity = boss ? null : employeeIdentity(ctx);
-      if (!boss && !identity?.memberName) {
-        throw new Error("只有老板和办公室里的员工能记发言。");
+    description:"记本人发言/报到/回话。会议发言必须带 taskId 和本轮 roundStartedAt，可信员工本人回复才算回执。老板代记员工原话仅标老板转述。",
+    request:z.object({body:z.string().trim().min(1).max(1000),kind:speechKind.optional(),authorMemberId:z.number().int().min(0).nullable().optional(),taskId:z.number().int().positive().optional(),meetingToken:z.string().max(100).optional(),roundStartedAt:roundField}),
+    response:z.object({ok:z.literal(true),authorName:z.string()}),
+    async handler(ctx,args){
+      const db=ctx.db<typeof schema>(), task=args.taskId?await taskById(ctx,args.taskId):undefined;
+      if(args.taskId){if(!task||task.status!=="discussing")throw new Error("任务不在讨论中。");requireRound(task,args.roundStartedAt);}
+      const boss=isBoss(ctx,task,args.meetingToken),identity=boss?null:employeeIdentity(ctx);
+      if(!boss&&!identity?.memberName)throw new Error("只有老板和已验证身份的员工能记发言。");
+      let authorName=BOSS_NAME,authorRole=BOSS_ROLE,body=args.body,memberId:number|null=null,source:"owner"|"verified"|"transcribed"="owner";
+      if(identity?.memberName){
+        const member=await memberByName(ctx,identity.memberName);
+        if(!member||args.authorMemberId!=null&&args.authorMemberId!==member.id)throw new Error("员工本人身份与指定成员不匹配。");
+        authorName=member.name;authorRole=member.role;memberId=member.id;source="verified";
+      }else if(args.authorMemberId){
+        const [member]=await db.select().from(schema.members).where(eq(schema.members.id,args.authorMemberId));
+        if(!member)throw new Error("这位成员已经不在办公室了。");
+        body="转述自 "+member.name+"（未核验本人）："+body;source="transcribed";
       }
-      let authorName = BOSS_NAME;
-      let authorRole = BOSS_ROLE;
-      if (identity?.memberName) {
-        const member = await memberByName(ctx, identity.memberName);
-        if (!member) throw new Error(`办公室里还没有「${identity.memberName}」的工位，先让老板安排。`);
-        authorName = member.name;
-        authorRole = member.role;
-      } else if (args.authorMemberId != null && args.authorMemberId !== 0) {
-        const rows = await db.select().from(schema.members).where(eq(schema.members.id, args.authorMemberId));
-        const member = rows[0];
-        if (!member) throw new Error("这位成员已经不在办公室了。");
-        authorName = member.name;
-        authorRole = member.role;
-      }
-      const kind = args.kind ?? "reply";
-      await db.insert(schema.memberSpeeches).values({ authorName, authorRole, kind, body: args.body });
-      const kindLabel = kind === "checkin" ? "报到" : kind === "message" ? "发言" : "回话";
-      const summary = args.body.length > 80 ? `${args.body.slice(0, 80)}…` : args.body;
-      await log(ctx, `${authorName}（${authorRole}）${kindLabel}：${summary}`);
-      ctx.invalidateQueries();
-      return { ok: true as const, authorName };
+      const kind=args.kind??"reply";
+      const [inserted]=await db.insert(schema.memberSpeeches).values({authorName,authorRole,kind,body}).returning();
+      if(!inserted)throw new Error("发言写入失败。");
+      await db.insert(schema.settings).values({key:speechKey(inserted.id),value:JSON.stringify({speechId:inserted.id,taskId:task?.id??null,round:task?roundId(task):null,source})});
+      if(task){const fresh=await taskById(ctx,task.id);if(!fresh||roundId(fresh)!==roundId(task)||fresh.status!=="discussing")throw new Error("会议轮次已变化；旧轮发言仅保留在历史中，请刷新。");if(memberId!==null)await recordMeetingReply(ctx,task,memberId);}
+      await log(ctx,authorName+"（"+authorRole+"）"+(kind==="checkin"?"报到":kind==="message"?"发言":"回话")+"："+body.slice(0,80));
+      ctx.invalidateQueries();return {ok:true as const,authorName};
     },
   }),
 
@@ -958,6 +869,7 @@ export const Actions = {
       id: z.number().int().positive(),
       conclusion: z.string().trim().min(1, "结论方案不能为空，写清怎么做。").max(2000),
       meetingToken: z.string().max(100).optional(),
+      roundStartedAt: roundField,
     }),
     response: okResponse,
     async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
@@ -972,14 +884,17 @@ export const Actions = {
       if (task.status === "boss_doing" || task.status === "done") {
         throw new Error("老板已经在开发了，结论方案先不动；要改先把任务放回讨论。");
       }
+      requireRound(task,args.roundStartedAt);
       const who = identity?.memberName ?? BOSS_NAME;
-      await db.update(schema.tasks).set({ conclusion: args.conclusion, status: "concluded", conclusionAt: new Date() }).where(eq(schema.tasks.id, task.id));
+      const written=await db.update(schema.tasks).set({ conclusion: args.conclusion, status: "concluded", conclusionAt: new Date() }).where(and(roundWhere(task),eq(schema.tasks.status,task.status))).returning();
+      if(!written.length)throw new Error("会议轮次已变化，请刷新。");
       const summary = args.conclusion.length > 100 ? `${args.conclusion.slice(0, 100)}…` : args.conclusion;
-      const opinionRows = await db.select().from(schema.taskOpinions).where(eq(schema.taskOpinions.taskId, task.id));
+      const evidence=await evidenceFor(ctx,task);
+      const opinionRows = (await db.select().from(schema.taskOpinions).where(eq(schema.taskOpinions.taskId, task.id))).filter(o=>opinionEvidence(task,o,evidence).currentRound);
       const startedAt = (task.discussionStartedAt ?? task.createdAt).getTime();
       const timedOut = task.status === "discussing" && Date.now() > startedAt + DISCUSSION_LIMIT_MS;
       const memberRows = await db.select().from(schema.members);
-      const spokeNames = new Set(opinionRows.map((o) => o.authorName));
+      const spokeNames = new Set(opinionRows.filter(o=>opinionEvidence(task,o,evidence).verifiedIdentity).map((o) => o.authorName));
       const absent = memberRows.filter((m) => !spokeNames.has(m.name)).map((m) => m.name);
       const context = timedOut
         ? `超时定结论，缺席：${absent.length > 0 ? absent.join("、") : "无"}。按已有 ${opinionRows.length} 条意见定，不等齐四人。`
@@ -1084,7 +999,7 @@ export const Actions = {
       if (args.status === "boss_doing" && task.status !== "concluded") {
         throw new Error("还没出结论方案，先讨论定方案，老板再认领开发。");
       }
-      await db
+      const updated=await db
         .update(schema.tasks)
         .set({
           status: args.status,
@@ -1095,24 +1010,27 @@ export const Actions = {
           // 新一轮讨论：喊人确认和触发次数清零，重新喊、重新确认。
           ...(args.status === "discussing"
             ? {
-                discussionStartedAt: new Date(),
+                discussionStartedAt: new Date(Math.max(Date.now(),new Date(roundId(task)).getTime()+1)),
                 conclusionAt: null,
                 meetingCallConfirmedAt: null,
                 meetingCallNote: "",
                 meetingKickCount: 0,
+                meetingToken: "",
+                meetingTriggerStatus:"none",meetingTriggerAt:null,meetingTriggerError:"",
               }
             : {}),
           ...(args.report === undefined ? {} : { report: args.report }),
         })
-        .where(eq(schema.tasks.id, args.id));
-      if (args.status === "discussing" && task.status !== "discussing") {
+        .where(and(roundWhere(task),eq(schema.tasks.status,task.status))).returning();
+      if(!updated.length)throw new Error("任务状态或会议轮次已变化，请刷新。");
+      if (args.status === "discussing") {
         await log(ctx, `「${task.title}」放回讨论中，全员重新开会提意见，10分钟倒计时重新开始。`);
       } else if (args.status === "concluded" && task.status === "boss_doing") {
         await log(ctx, `${BOSS_NAME} 先把「${task.title}」放一放，退回已出结论。`);
       }
       await syncMeetingStatus(ctx);
       // 放回讨论 = 新一轮开会，同样立刻触发老板去喊人，不靠定时。
-      if (args.status === "discussing" && task.status !== "discussing") {
+      if (args.status === "discussing") {
         const fresh = await taskById(ctx, args.id);
         if (fresh) await kickMeeting(ctx, fresh);
       }
@@ -1129,6 +1047,8 @@ export const Actions = {
       requireOwner(ctx);
       const db = ctx.db<typeof schema>();
       await db.delete(schema.taskOpinions).where(eq(schema.taskOpinions.taskId, args.id));
+      const related=await db.select().from(schema.settings).where(or(like(schema.settings.key,proofPrefix+args.id+"_%"),like(schema.settings.key,replyPrefix+args.id+"_%")));
+      for(const row of related)if(row.key.startsWith(proofPrefix+args.id+"_")||row.key.startsWith(replyPrefix+args.id+"_"))await db.delete(schema.settings).where(eq(schema.settings.key,row.key));
       await db.delete(schema.tasks).where(eq(schema.tasks.id, args.id));
       await syncMeetingStatus(ctx);
       ctx.invalidateQueries();

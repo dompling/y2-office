@@ -596,9 +596,9 @@ export function App() {
   });
 
   // 提意见： known employees speak as themselves (server matches their
-  // identity); the boss records an opinion under the picked author.
+  // identity); owner-recorded employee words are explicitly transcription.
   const addOpinion = useMutation({
-    mutationFn: (args: { id: number; body: string; authorMemberId: number | null }) =>
+    mutationFn: (args: { id: number; body: string; authorMemberId: number | null; roundStartedAt: string }) =>
       api.addOpinion(args),
     onSuccess: (result) => {
       showNotice(`${result.authorName} 已提意见`);
@@ -613,7 +613,7 @@ export function App() {
   });
 
   const setConclusion = useMutation({
-    mutationFn: (args: { id: number; conclusion: string }) => api.setConclusion(args),
+    mutationFn: (args: { id: number; conclusion: string; roundStartedAt: string }) => api.setConclusion(args),
     onSuccess: () => {
       showNotice(readOnly ? "已出结论" : "已出结论，认领开发");
       setConclusionTaskId(null);
@@ -718,7 +718,7 @@ export function App() {
   const tasks = useMemo(() => data?.tasks ?? [], [data]);
   const taskBoardRows=useMemo(()=>data?currentTaskBoardRows(tasks):undefined,[data,tasks]);
   const liveFeedEnabled=useMemo(()=>resolveLiveFeedEnabled(typeof window!=="undefined"?window.location.search:""),[]);
-  const liveFeedItems=useMemo(()=>liveFeedEnabled&&data?buildLiveFeed({tasks:data.tasks,announcements:data.announcements,speeches:data.speeches,activity:data.activity}):[],[liveFeedEnabled,data]);
+  const liveFeedItems=useMemo(()=>liveFeedEnabled&&data?buildLiveFeed({tasks:data.tasks,announcements:data.announcements,speeches:data.speeches.filter(s=>s.source==="verified"&&s.currentRound),activity:data.activity}):[],[liveFeedEnabled,data]);
 
   const stats = useMemo(
     () => ({
@@ -775,6 +775,7 @@ export function App() {
     at: number;
     taskId?: number;
     taskTitle?: string;
+    historical?: boolean;
   }
   const speechItems = useMemo<SpeechItem[]>(() => {
     const kindLabel = { checkin: "报到", reply: "回话", message: "发言" } as const;
@@ -784,7 +785,8 @@ export function App() {
         items.push({
           key: `op-${opinion.id}`,
           authorName: opinion.authorName,
-          kindLabel: "讨论意见",
+          kindLabel: opinion.source === "legacy" ? "历史意见（未核验）" : opinion.source === "transcribed" ? "转述意见" : "讨论意见",
+          historical: !opinion.currentRound || opinion.source === "legacy",
           body: opinion.body,
           at: new Date(opinion.createdAt).getTime(),
           taskId: task.id,
@@ -807,7 +809,9 @@ export function App() {
       items.push({
         key: `speech-${speech.id}`,
         authorName: speech.authorName,
-        kindLabel: kindLabel[speech.kind],
+        kindLabel: speech.source === "legacy" ? "历史发言（未核验）" : speech.source === "transcribed" ? "转述发言" : kindLabel[speech.kind],
+        historical: !speech.currentRound || speech.source === "legacy",
+        ...(speech.taskId != null ? { taskId: speech.taskId } : {}),
         body: speech.body,
         at: new Date(speech.createdAt).getTime(),
       });
@@ -833,6 +837,7 @@ export function App() {
         : null;
     const taskStatus = new Map(tasks.map((t) => [t.id, t.status]));
     const eligible = (item: SpeechItem): boolean => {
+      if(item.historical)return false;
       if (discussStart != null) {
         if (item.taskId != null) return taskStatus.get(item.taskId) === "discussing";
         return item.at >= discussStart - 10 * 60_000;
@@ -900,7 +905,7 @@ export function App() {
 
   function handleConclusionTap(task: Task) {
     setConclusionTaskId(conclusionTaskId === task.id ? null : task.id);
-    setConclusionText(task.conclusion);
+    setConclusionText(task.conclusionAt ? task.conclusion : "");
     setConclusionError("");
     setOpinionTaskId(null);
     setReportingTaskId(null);
@@ -924,6 +929,7 @@ export function App() {
       id: task.id,
       body: opinionText.trim(),
       authorMemberId: readOnly ? null : opinionAuthorId,
+      roundStartedAt: task.discussionStartedAt ?? task.createdAt,
     });
   }
 
@@ -933,7 +939,7 @@ export function App() {
       return;
     }
     setConclusionError("");
-    setConclusion.mutate({ id: task.id, conclusion: conclusionText.trim() });
+    setConclusion.mutate({ id: task.id, conclusion: conclusionText.trim(), roundStartedAt: task.discussionStartedAt ?? task.createdAt });
   }
 
   function submitReportFor(task: Task) {
@@ -1115,14 +1121,15 @@ export function App() {
 
   // Who has spoken on a task (distinct employees; the boss's own
   // opinion doesn't count toward the 已提意见人数）.
+  function currentOpinions(task:Task){return task.opinions.filter(o=>o.currentRound);}
   function spokeMembers(task: Task): Member[] {
-    const names = new Set(task.opinions.map((o) => o.authorName));
+    const names = new Set(currentOpinions(task).filter(o=>o.verifiedIdentity).map((o) => o.authorName));
     return members.filter((m) => names.has(m.name));
   }
 
   // 未发言名单：还没在讨论记录里说过话的员工。
   function absentMembers(task: Task): Member[] {
-    const names = new Set(task.opinions.map((o) => o.authorName));
+    const names = new Set(spokeMembers(task).map(m=>m.name));
     return members.filter((m) => !names.has(m.name));
   }
 
@@ -1142,15 +1149,15 @@ export function App() {
       : absent.length > 0
         ? `按已有意见推进（未发言：${absent.join("、")}）：`
         : "全员意见汇总，结论如下：";
-    if (task.opinions.length === 0) return `${head}\n方案：`;
-    return `${head}\n${task.opinions
+    if (currentOpinions(task).length === 0) return `${head}\n方案：`;
+    return `${head}\n${currentOpinions(task)
       .map((o) => `- ${o.authorName}（${o.authorRole}）：${o.body}`)
       .join("\n")}`;
   }
 
   function handleGenerateConclusion(task: Task) {
     setConclusionTaskId(task.id);
-    setConclusionText(task.conclusion || conclusionDraft(task));
+    setConclusionText(task.conclusionAt && task.conclusion ? task.conclusion : conclusionDraft(task));
     setConclusionError("");
     setOpinionTaskId(null);
     setReportingTaskId(null);
@@ -1189,7 +1196,7 @@ export function App() {
           </span>
           <span className="text-sm font-bold">
             已提意见 {spoke.length}/{members.length} 人
-            <span className="ml-1.5 font-medium text-[var(--dim)]">共 {task.opinions.length} 条</span>
+            <span className="ml-1.5 font-medium text-[var(--dim)]">本轮 {currentOpinions(task).length} 条</span>
           </span>
         </div>
         <div
@@ -1255,14 +1262,12 @@ export function App() {
               : "超时了，不等齐四个人——按已有意见点「定结论」，定完一键认领开发。"
             : readOnly
               ? "10 分钟内点下面醒目的「提意见」按你的岗位说；超时老板按已有意见定结论，不等齐。"
-              : "发任务后老板已立刻去各员工连接喊开会，不用等定时；员工 10 分钟内提意见，超时按已有意见定结论，不等齐。你也可随时定结论，哪怕 0 意见。"}
+              : "发任务后启动老板代理；派发报告不代表实际收件。已连接员工 10 分钟内按本人身份提意见，超时按已有意见定结论，不等齐。你也可随时定结论，哪怕 0 意见。"}
         </p>
-        {/* 发任务即开会的喊人状态：触发成功不等于消息发了，老板发完
-            回卡确认才算喊了人；没确认如实显示等待中，可手动再喊，
-            2 分半没确认看门狗也会自动再喊。 */}
+        {/* 代理启动、自报派发与本人回执是不同状态；历史确认不升级。 */}
         {task.meetingTriggerStatus === "started" && task.meetingCallConfirmedAt && (
           <p className="mt-2 text-xs font-bold text-[var(--mint)]">
-            老板已喊人开会（{formatTime(task.meetingCallConfirmedAt)} 确认
+            可联系成员均已本人回执（{formatTime(task.meetingCallConfirmedAt)} 确认
             {task.meetingCallNote ? `：${task.meetingCallNote}` : ""}），意见回来记在这里。
             {info.expired && !readOnly && (
               <button
@@ -1280,9 +1285,8 @@ export function App() {
         {task.meetingTriggerStatus === "started" && !task.meetingCallConfirmedAt && (
           <div className="mt-2 rounded-xl bg-[var(--warning-solid)]/15 px-3 py-2 ring-1 ring-[#d97706]/50">
             <p className="text-xs font-bold text-[var(--warning-ink)]">
-              已触发老板去喊人{task.meetingTriggerAt ? `（${formatTime(task.meetingTriggerAt)} 触发` : "（"}
-              {task.meetingKickCount > 1 ? `，第 ${task.meetingKickCount} 次` : ""}），等待老板确认已发消息……
-              2 分半没确认会自动再喊。
+              老板代理已启动{task.meetingTriggerAt ? `（${formatTime(task.meetingTriggerAt)} 触发` : "（"}
+              {task.meetingKickCount > 1 ? `，第 ${task.meetingKickCount} 次` : ""}），尚未核验全部本人回执。失败/无派发报告的目标 2 分半后补派。
             </p>
             {!readOnly && (
               <button
@@ -1297,6 +1301,7 @@ export function App() {
             )}
           </div>
         )}
+        {task.meetingCallNote && !task.meetingCallConfirmedAt && (<p className="mt-2 whitespace-pre-wrap break-words text-xs text-[var(--dim)]">{task.meetingCallNote}</p>)}
         {task.meetingTriggerStatus === "pending" && (
           <p className="mt-2 text-xs font-bold text-[var(--warning-ink)]">正在触发老板去喊人开会……</p>
         )}
@@ -1304,8 +1309,8 @@ export function App() {
           <div className="mt-2 rounded-xl bg-[var(--danger-solid)]/15 px-3 py-2 ring-1 ring-[var(--coral)]/50">
             <p role="alert" className="text-xs font-bold text-[var(--coral)]">
               {task.meetingTriggerStatus === "failed"
-                ? `喊人触发失败${task.meetingTriggerError ? `：${task.meetingTriggerError}` : ""}，还没人被喊来开会。`
-                : "这个任务还没触发老板喊人（老任务），还没人被喊来开会。"}
+                ? `派发或代理任务失败${task.meetingTriggerError ? `：${task.meetingTriggerError}` : ""}；成功与否以各人真实回执为准。`
+                : "这个任务尚无本轮派发记录。"}
             </p>
             {!readOnly && (
               <button
@@ -1366,6 +1371,7 @@ export function App() {
               <div className="min-w-0 flex-1">
                 <p className="text-xs font-bold leading-tight">
                   {opinion.authorName}
+                  <span className="ml-1.5 text-[var(--dim)]">{opinion.source==="legacy"?"历史未核验":!opinion.currentRound?"上一轮":opinion.source==="transcribed"?"转述":opinion.verifiedIdentity?"本人已验证":"老板本人"}</span>
                   {opinion.authorRole && (
                     <span className="ml-1.5 font-medium text-[var(--dim)]">{opinion.authorRole}</span>
                   )}
@@ -1487,9 +1493,9 @@ export function App() {
       <div className="mt-3 rounded-2xl bg-[var(--surface)]/70 px-3.5 py-3 ring-1 ring-[var(--border)]">
         <p className="text-sm font-black">会议结果</p>
         <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">
-          {task.opinions.length === 0
-            ? "还没有意见，结论未生成。"
-            : `已汇总 ${task.opinions.length} 条意见（${spoke.map((m) => m.name).join("、")}），结论未生成。`}
+          {currentOpinions(task).length === 0
+            ? "本轮还没有意见，结论未生成。"
+            : `本轮已汇总 ${currentOpinions(task).length} 条意见（${spoke.map((m) => m.name).join("、")}），结论未生成。`}
           {absent.length > 0 ? `未发言：${absent.map((m) => m.name).join("、")}。` : "全员已发言。"}
           {expired
             ? readOnly
@@ -1553,7 +1559,7 @@ export function App() {
                   <button
                     key={member.id}
                     type="button"
-                    aria-label={`记 ${member.name}（${member.role}）的意见`}
+                    aria-label={`转述 ${member.name}（${member.role}）的意见`}
                     aria-pressed={selected}
                     className="flex items-center gap-1.5 rounded-full py-1 pl-1 pr-3 text-sm font-semibold text-white transition-transform active:scale-95"
                     style={{ backgroundColor: selected ? "var(--accent)" : "var(--surface-alt)", color: selected ? "var(--on-accent)" : "var(--text)" }}
@@ -1629,9 +1635,9 @@ export function App() {
           结论方案（定下来交给老板开发）
         </label>
         <p className="mb-2 px-0.5 text-xs leading-relaxed text-[var(--dim)]">
-          {task.opinions.length === 0
-            ? "还没人提意见也能定——老板先定方案推进，不等任何人。"
-            : `已有 ${task.opinions.length} 条意见（${spokeMembers(task).length}/${members.length} 人），意见不齐也能按已有意见定，不等齐四个人。`}
+          {currentOpinions(task).length === 0
+            ? "本轮还没人提意见也能定——老板先定方案推进，不等任何人。"
+            : `本轮已有 ${currentOpinions(task).length} 条意见（${spokeMembers(task).length}/${members.length} 人），意见不齐也能按已有意见定，不等齐四个人。`}
         </p>
         <textarea
           {...FIELDS.setConclusion.conclusion}
