@@ -2654,9 +2654,11 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             const pool = [...S.sofa, ...S.coffeeStools, ...S.meet];
             map.set(p.id, pool[slacking.indexOf(p) % Math.max(1, pool.length)] ?? null);
           } else if (p.status === "busy" || p.status === "offline") {
-            // Leisure maps have no desks to type at: busy/offline people
-            // still free-roam instead of freezing at a stand station.
-            map.set(p.id, mapPlugin.id === "y2-office" ? homeStation(p) : null);
+            // Scene-driven: stay only if home station has a real activity
+            // (type/meet/rest/sip); a bare stand spot means free-roam.
+            // Applies to every current and future map plugin.
+            const home = homeStation(p);
+            map.set(p.id, home.action === "stand" ? null : home);
           } else {
             map.set(p.id, null);
           }
