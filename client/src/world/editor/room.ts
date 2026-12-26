@@ -1,3 +1,5 @@
+import {seating,type Seat} from "../runtime/seats";
+import {route} from "../runtime/route";
 import {fits} from "../furniture/catalog";
 import {graph,inside,outline,segment} from "./topology";
 import {emptyPlot,type Level,type Point,type uses} from "../domain/blueprint";
@@ -128,7 +130,16 @@ export function validateRoom(l:Level,{parcel,navigation,flight}:Preview,floor=0)
   return room;
 }
 
-export function walker({parcel,navigation,flight}:Preview){
+export function walker({parcel,navigation,flight}:Preview,leases=seating(parcel),actor="player"){
+  let claim:ReturnType<typeof leases.reserve>,path:Point[]=[],now=0;
+  function release(){
+    if(claim)leases.release(claim);
+    claim=undefined;path=[];
+  }
+  function settle(){
+    if(!claim||!leases.sit(claim,now)){release();return;}
+    seat=claim.seat;[x,y,z]=seat.support;y+=.75;yaw=seat.yaw+Math.PI;
+  }
   let floor=0,progress:number|null=null;
   function stairReady(){
     if(!flight||seat||progress!==null)return false;
@@ -138,13 +149,46 @@ export function walker({parcel,navigation,flight}:Preview){
   let [x,,z]=parcel.spawn.at,y=1.58,yaw=0;
   let seat:typeof parcel.slots[number]|undefined;
   function nearby(){
-    return parcel.slots.find(({approach:[a,,b],floor:f})=>f===floor&&Math.hypot(x-a,z-b)<.35&&
-      [1,2,3,4].every(i=>navigation.free(floor,x+(a-x)*i/4,z+(b-z)*i/4)));
+    return parcel.slots.find(s=>s.floor===floor&&leases.available(s,now)&&reachable(s));
+  }
+  function reachable({approach:[a,,b]}:Seat){
+    return Math.hypot(x-a,z-b)<.35&&
+      [1,2,3,4].every(i=>navigation.free(floor,x+(a-x)*i/4,z+(b-z)*i/4));
   }
   return {
     pose:()=>({x,y,z,yaw,seated:!!seat,canSit:!!nearby()}),
     floor:()=>floor,climbing:()=>progress!==null,stairReady,
+    walkingToSeat:()=>path.length>0,
+    goToSeat(item:string,px:number,pz:number){
+      if(progress!==null||seat)return false;
+      release();
+      const dist=(s:Seat)=>Math.hypot(s.support[0]-px,s.support[2]-pz);
+      const choices=parcel.slots.filter(s=>s.item===item&&s.floor===floor).sort((a,b)=>dist(a)-dist(b));
+      for(const choice of choices){
+        if(!leases.available(choice,now))continue;
+        const [a,,b]=choice.approach;
+        const steps=route([x,z],[a,b],(u,v)=>navigation.free(floor,u,v));
+        if(!steps)continue;
+        claim=leases.reserve(actor,choice,parcel.revision,now);
+        if(!claim)return false;
+        path=steps;return true;
+      }
+      return false;
+    },
+    dispose:release,
     advance(dt:number){
+      now+=dt*1000;
+      if(path.length){
+        let distance=dt*1.8;
+        while(path.length&&distance>0){
+          const [a,b]=path[0]!,len=Math.hypot(a-x,b-z);
+          if(len>0)yaw=Math.atan2(x-a,z-b);
+          if(len<=distance){x=a;z=b;distance-=len;path.shift();}
+          else{x+=(a-x)*distance/len;z+=(b-z)*distance/len;break;}
+        }
+        if(!path.length)settle();
+        return;
+      }
       if(progress===null||!flight)return;
       progress=Math.min(1,progress+Math.max(0,dt)/2.6);
       const d=(floor?1-progress:progress)*4.4;
@@ -154,6 +198,7 @@ export function walker({parcel,navigation,flight}:Preview){
     },
     move(forward:number,turn:number){
       if(progress!==null)return;
+      if(path.length&&(forward||turn))release();
       yaw+=turn;
       if(seat)return;
       const count=Math.ceil(Math.abs(forward)/.04);
@@ -164,15 +209,16 @@ export function walker({parcel,navigation,flight}:Preview){
       }
     },
     interact(){
+      if(path.length){release();return;}
       if(progress!==null)return;
       if(flight&&stairReady()){
         progress=0;yaw=(flight.axis==="x"?-Math.PI/2:0)+(floor?Math.PI:0);return;
       }
       if(seat){
-        [x,,z]=seat.approach;y=parcel.levels[floor]!.y+1.58;seat=undefined;
+        [x,,z]=seat.approach;y=parcel.levels[floor]!.y+1.58;seat=undefined;release();
       }else{
-        seat=nearby();
-        if(seat){[x,y,z]=seat.support;y+=.75;yaw=seat.yaw+Math.PI;}
+        const target=nearby();
+        if(target){claim=leases.reserve(actor,target,parcel.revision,now);settle();}
       }
     }
   };

@@ -151,7 +151,7 @@ export function Workshop({onExit}:{onExit:()=>void}){
           onPointerUp={()=>keys.current.delete(key)} onPointerCancel={()=>keys.current.delete(key)}
           onLostPointerCapture={()=>keys.current.delete(key)}>{title}</button>)}
         <button className="primary" disabled={action==="靠近椅子正面"||action==="楼梯通行中"} onClick={()=>keys.current.add("e")}>{action}</button>
-      </nav><small>拖动画面环顾 · 按住屏幕按钮或 WASD 移动 · E 交互 · 靠近梯口上下楼</small>
+      </nav><small>点椅子自动入座 · 拖动画面环顾 · 按住屏幕按钮或 WASD 移动 · E 交互 · 靠近梯口上下楼</small>
     </>:<>
       <nav>
         <button onClick={()=>setLibrary(true)}>免费家具</button>

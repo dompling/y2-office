@@ -55,15 +55,17 @@ export function buildScene({parcel,flight,outlines}:Preview,points:Point[]){
       s.x1-s.x0,s.top-s.bottom,s.z1-s.z0,s.x1-s.x0>.12?0xfff1d6:0xdce5d9);
   }
   const models=new Map<string,ReturnType<typeof createPiece>>();
-  for(const {asset,at,yaw} of parcel.furniture){
+  for(const {asset,at,yaw,id} of parcel.furniture){
     if(asset.source==="fixture")continue;
     if(!models.has(asset.id))models.set(asset.id,createPiece(asset));
     const obj=models.get(asset.id)!.group.clone();
-    obj.position.set(...at);obj.rotation.y=yaw;scene.add(obj);
+    obj.userData.item=id;obj.position.set(...at);obj.rotation.y=yaw;scene.add(obj);
   }
-  for(const {support:[x,y,z],yaw} of parcel.slots){
+  const fixtures=new Set(parcel.furniture.filter(f=>f.asset.source==="fixture").map(f=>f.id));
+  for(const {support:[x,y,z],yaw,item} of parcel.slots){
+    if(!fixtures.has(item))continue;
     const chair=new T.Group();
-    chair.position.set(x,y-.45,z);chair.rotation.y=yaw;scene.add(chair);
+    chair.userData.item=item;chair.position.set(x,y-.45,z);chair.rotation.y=yaw;scene.add(chair);
     box(chair,0,.4,0,.5,.1,.5,0x197a73);
     box(chair,0,.65,-.22,.5,.4,.06,0x26756e);
     for(const a of [-.2,.2])for(const b of [-.2,.2])box(chair,a,.175,b,.05,.35,.05,0x784431);
@@ -96,14 +98,24 @@ export function mountWalk(canvas:HTMLCanvasElement,preview:Preview,points:Point[
     canvas.dataset.floor=String(player.floor()+1);
     camera.position.set(p.x,p.y,p.z);
     camera.rotation.set(pitch,p.yaw,0,"YXZ");
-    const next=player.climbing()?"楼梯通行中":player.stairReady()?(player.floor()?"下楼":"上楼"):p.seated?"起身":p.canSit?"坐下":"靠近椅子正面";
+    const next=player.walkingToSeat()?"取消前往":player.climbing()?"楼梯通行中":player.stairReady()?(player.floor()?"下楼":"上楼"):p.seated?"起身":p.canSit?"坐下":"靠近椅子正面";
     if(next!==label){label=next;status(label);}
     renderer.render(model.scene,camera);
     frame=requestAnimationFrame(render);
   }
-  let drag:Point|undefined;
-  canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);drag=[e.clientX,e.clientY];};
-  canvas.onlostpointercapture=()=>{drag=undefined;};
+  let drag:Point|undefined,origin:Point|undefined;
+  canvas.onpointerup=e=>{
+    if(!origin||Math.hypot(e.clientX-origin[0],e.clientY-origin[1])>6)return;
+    const r=canvas.getBoundingClientRect(),ray=new T.Raycaster();
+    ray.setFromCamera(new T.Vector2(2*(e.clientX-r.left)/r.width-1,1-2*(e.clientY-r.top)/r.height),camera);
+    const first=ray.intersectObjects(model.scene.children,true)[0];
+    if(!first)return;
+    let node:T.Object3D|null=first.object;
+    while(node&&!node.userData.item)node=node.parent;
+    if(node)player.goToSeat(node.userData.item,first.point.x,first.point.z);
+  };
+  canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);origin=drag=[e.clientX,e.clientY];};
+  canvas.onlostpointercapture=()=>{origin=drag=undefined;};
   canvas.onpointermove=e=>{
     if(!drag||!canvas.hasPointerCapture(e.pointerId))return;
     player.move(0,(drag[0]-e.clientX)*.006);
@@ -113,7 +125,7 @@ export function mountWalk(canvas:HTMLCanvasElement,preview:Preview,points:Point[
   function dispose(){
     cancelAnimationFrame(frame);observer.disconnect();keys.clear();
     canvas.onpointerdown=null;canvas.onpointermove=null;canvas.onlostpointercapture=null;
-    model.dispose();renderer.dispose();
+    canvas.onpointerup=null;player.dispose();model.dispose();renderer.dispose();
   }
   try{resize();observer.observe(canvas);render(last);}catch(error){dispose();throw error;}
   return dispose;

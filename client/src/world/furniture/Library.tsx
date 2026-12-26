@@ -1,3 +1,4 @@
+import {kitSeats} from "../runtime/seats";
 import {useEffect,useRef,useState} from "react";
 import * as T from "three";
 import type {Asset} from "../domain/assets";
@@ -75,7 +76,7 @@ export function Library({choose,close,assets}:{choose:(asset:Asset)=>void;close:
     <nav style={{marginTop:12}}>
       {valid?<Thumbnail asset={current}/>:<p role="alert">请检查尺寸和层板间距，每格净高至少 100 毫米。</p>}
       <div><strong>{assetName(current)} · {current.size.join(" × ")} mm</strong>
-        <p>{current.source==="kenney"?"Kenney · Furniture Kit · CC0 1.0":current.source==="local"?"本机静态模型 · 请确认使用权":"自制书柜"} · 仅陈设</p>
+        <p>{current.source==="kenney"?"Kenney · Furniture Kit · CC0 1.0":current.source==="local"?"本机静态模型 · 请确认使用权":"自制书柜"} · {kitSeats(current.id).length?kitSeats(current.id).length+" 个坐位":"仅陈设"}</p>
         <button disabled={!valid} className="primary" onClick={()=>choose(current)}>选好去摆放</button></div>
     </nav>
     <small>模型放入房间后随蓝图保存。导入仅保留形状和尺寸，不保留材质及动画。</small>

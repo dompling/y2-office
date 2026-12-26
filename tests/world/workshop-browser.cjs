@@ -48,6 +48,23 @@ await page.evaluate(()=>window.switchMap(false));
 await press(label);
 await page.locator("svg").waitFor();
 console.log(mobile?'mobile':'pc',await page.locator('dialog').evaluate(d=>[d.clientWidth,d.scrollWidth,d.clientHeight,d.scrollHeight]));
+if(process.env.Y2_SEATS_ONLY==="1"){
+  await press("示例书房");await grid(8,5);
+  await press("免费家具");await press("双人沙发");await press("选好去摆放");await grid(8,5);
+  await page.getByText("双人沙发",{exact:true}).waitFor();
+  await press("进屋体验");
+  const canvas=page.locator("canvas[data-floor='1']");
+  await canvas.waitFor();
+  const r=await canvas.boundingBox();
+  // Target the left cushion at (-0.4, 0.432, -3.425) relative to the camera X/Z.
+  const dz=3.425,dy=1.58-.432,depth=dz*Math.cos(.14)+dy*Math.sin(.14);
+  const scale=r.height/(2*Math.tan(Math.PI/5)*depth);
+  const x=r.x+r.width/2-.4*scale,y=r.y+r.height/2+(dy*Math.cos(.14)-dz*Math.sin(.14))*scale;
+  if(mobile)await page.touchscreen.tap(x,y);else await page.mouse.click(x,y);
+  await page.getByRole("button",{name:"起身",exact:true}).waitFor({timeout:25000});
+  await press("起身");await press("返回编辑");
+  console.log("mesh pick + route + sit PASS");await page.close();continue;
+}
 for(const p of [[2,2],[14,2],[14,10],[2,10],[2,2]])await grid(...p);
 await page.getByText(/24 m²/).waitFor();
 await grid(8,10);await press('开窗');await grid(8,2);await press('放椅');await grid(8,5);
