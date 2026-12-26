@@ -2661,8 +2661,11 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           if (p.status === "meeting") {
             map.set(p.id, S.meet[meeting.indexOf(p) % Math.max(1, S.meet.length)] ?? null);
           } else if (p.status === "slacking") {
-            const pool = [...S.sofa, ...S.coffeeStools, ...S.meet];
-            map.set(p.id, pool[slacking.indexOf(p) % Math.max(1, pool.length)] ?? null);
+            // Only pin to a real seat/activity; stand-only leisure spots
+            // mean scene-activity roaming, not freezing in place.
+            const pool = [...S.sofa, ...S.coffeeStools, ...S.meet]
+              .filter(st => supportedStationAction(mapPlugin.id, st.action, st) !== "stand");
+            map.set(p.id, pool.length ? pool[slacking.indexOf(p) % pool.length] ?? null : null);
           } else if (p.status === "busy" || p.status === "offline") {
             // Scene-driven: stay only if home station has a real activity
             // (type/meet/rest/sip); a bare stand spot means free-roam.
