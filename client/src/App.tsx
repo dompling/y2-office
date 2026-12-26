@@ -1072,7 +1072,7 @@ export function App() {
                   : drawer?.kind === "taskDetail"
                     ? "任务详情"
                     : drawerMember
-                  ? `${drawerMember.name} · ${drawerMember.role}`
+                  ? drawerMember.name
                   : "";
 
   function memberRow(member: Member, onTap: () => void) {
@@ -1106,7 +1106,7 @@ export function App() {
           <span className="block truncate text-xs text-[var(--dim)]">
             {discussingTitle && member.status !== "offline"
               ? `开会讨论：${discussingTitle}`
-              : `${member.role} · ${STATUS_LABEL[member.status]}`}
+              : STATUS_LABEL[member.status]}
           </span>
         </span>
         <span
@@ -1589,7 +1589,7 @@ export function App() {
         )}
         {readOnly && viewerMember && (
           <p className="text-xs font-semibold text-[var(--dim)]">
-            以{viewerMember.name}（{viewerMember.role}）的名义提意见
+            以{viewerMember.name}的名义提意见
           </p>
         )}
         <div className="mt-2.5 flex gap-2">
@@ -2762,7 +2762,7 @@ export function App() {
                 />
               </p>
               <p className="text-sm text-[var(--dim)]">
-                {member.role} · {STATUS_LABEL[member.status]}
+                {STATUS_LABEL[member.status]}
               </p>
             </div>
           </div>
@@ -2772,14 +2772,14 @@ export function App() {
                 <span className="text-[var(--dim)]">开会讨论中：</span>
                 <span className="font-semibold">{discussing[0]?.title}</span>
                 <span className="text-[var(--dim)]">
-                  （{discussing[0] ? discussingAgeLabel(discussing[0], nowMs) : ""}），按{member.role}的岗位提意见，
+                  （{discussing[0] ? discussingAgeLabel(discussing[0], nowMs) : ""}），提意见，
                   {discussing[0] && spokeMembers(discussing[0]).some((m) => m.id === member.id)
                     ? "已经提过了。"
                     : "还没提，10 分钟内提，超时老板不等齐。"}
                 </span>
               </>
             ) : (
-              `岗位是${member.role}，新任务开会时按这个岗位提意见，结论方案交给老板开发。`
+              "新任务开会时提意见，结论方案交给老板开发。"
             )}
             <span className="ml-2 text-[var(--dim)]">已提意见 {opinionCount} 条</span>
           </p>

@@ -5618,9 +5618,6 @@ function OfficeSceneRuntime(props: RuntimeProps) {
               <div className="min-w-0 flex-1">
                 <p className="truncate text-sm font-black text-[var(--text)]">
                   {dialogueMember.name}
-                  <span className="ml-1.5 text-xs font-medium text-[var(--dim)]">
-                    {dialogueMember.role}
-                  </span>
                 </p>
                 <p className="text-[11px] text-[var(--dim)]">
                   {STATUS_LABEL[dialogueMember.status]}
