@@ -557,7 +557,7 @@ export function App() {
       // 发任务即开会：服务端已立刻触发老板去喊人；触发成功不等于
       // 消息发了，老板发完会回任务卡确认，没确认会自动再喊。
       if (result.meetingTriggerStatus === "started") {
-        showNotice("已开会，正在喊人，老板确认后任务卡会显示");
+        showNotice("老板代理已启动，请在任务卡查看派发与本人回执");
       } else {
         showNotice("任务已发，喊人触发失败，看任务卡重试", "error");
       }
@@ -575,7 +575,7 @@ export function App() {
   const retryMeeting = useMutation({
     mutationFn: (args: { id: number }) => api.retryMeetingTrigger(args),
     onSuccess: (result) => {
-      if (result.meetingTriggerStatus === "started") showNotice("正在喊人，老板确认后任务卡会显示");
+      if (result.meetingTriggerStatus === "started") showNotice("老板代理已启动，请在任务卡查看本轮进度");
       else showNotice("喊人触发又失败了，看任务卡错误", "error");
     },
     onError: (error) => {
@@ -1285,7 +1285,7 @@ export function App() {
           <div className="mt-2 rounded-xl bg-[var(--warning-solid)]/15 px-3 py-2 ring-1 ring-[#d97706]/50">
             <p className="text-xs font-bold text-[var(--warning-ink)]">
               老板代理已启动{task.meetingTriggerAt ? `（${formatTime(task.meetingTriggerAt)} 触发` : "（"}
-              {task.meetingKickCount > 1 ? `，第 ${task.meetingKickCount} 次` : ""}），尚未核验全部本人回执。失败/无派发报告的目标 2 分半后补派。
+              {task.meetingKickCount > 1 ? `，第 ${task.meetingKickCount} 次` : ""}），尚未核验全部本人回执。失败或缺少报告的目标可重试。
             </p>
             {!readOnly && (
               <button

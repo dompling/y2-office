@@ -49,3 +49,24 @@ test("two finite opaque floor meshes within vertical bounds",()=>{
     g.dispose();m.material.dispose();
   }
 });
+
+test("lobby reaches both aisles and all ground zone anchors on a 10 cm grid",()=>{
+  // Conservative 2D clearance probe, independent of the runtime pathfinder.
+  const {x0,x1,z0,z1}=map.bounds, pad=map.navRadius+.05;
+  const rects=map.colliders.filter(c=>c.floor===0);
+  const circles=map.circles.filter(c=>c.floor===0);
+  const key=(x,z)=>x*1000+z;
+  const queue=[[Math.round(map.spawn.x*10),Math.round(map.spawn.z*10)]],seen=new Set();
+  for(const [i,j] of queue){
+    const x=i/10,z=j/10,k=key(i,j);
+    if(seen.has(k)||x<x0+pad||x>x1-pad||z<z0+pad||z>z1-pad)continue;
+    if(rects.some(c=>x>=c.x0-pad&&x<=c.x1+pad&&z>=c.z0-pad&&z<=c.z1+pad))continue;
+    if(circles.some(c=>Math.hypot(x-c.x,z-c.z)<=c.r+pad))continue;
+    seen.add(k);
+    queue.push([i+1,j],[i-1,j],[i,j+1],[i,j-1]);
+  }
+  const points=map.zones.filter(z=>!z.floor).map(z=>z.point);
+  for(const [x,z] of [...points,[-.8,-.6],[2,-.6]]){
+    assert.ok(seen.has(key(Math.round(x*10),Math.round(z*10))),[x,z].join(","));
+  }
+});

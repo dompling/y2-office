@@ -41,14 +41,15 @@ try{
  const api=async(action,args,viewer=owner)=>{const def=Actions[action];assert.ok(def,"missing action "+action);return def.response.parse(await def.handler(ctx(viewer),def.request.parse(args)));};
  const create=async(title)=>(await api("createTask",{title,description:"本地测试，非正式Space",priority:"normal",dueDate:null})).id;
  const get=async(id)=>(await api("getOffice",{})).tasks.find(t=>t.id===id);
+ const unavailable=process.env.MEETING_CASE==="all-unavailable";
  const title="隔离会议验收",id=await create(title);
  let task=await get(id);
  await api("addOpinion",{id,roundStartedAt:task.discussionStartedAt,body:"上一轮旧意见不计入本轮"},peer);
  await api("setConclusion",{id,roundStartedAt:task.discussionStartedAt,conclusion:"上一轮旧结论"});
  await api("setTaskStatus",{id,status:"discussing"});
  task=await get(id);
- await api("confirmMeetingCall",{id,roundStartedAt:task.discussionStartedAt,attempt:task.meetingKickCount,note:"隔离代理自报",deliveries:[1,2,3,4].map(memberId=>({memberId,status:memberId===4?"failed":"accepted",reason:memberId===4?"隔离网络失败":"隔离自报"}))});
- await api("recordSpeech",{taskId:id,roundStartedAt:task.discussionStartedAt,body:"本轮本人已报到",kind:"checkin"},peer);
+ await api("confirmMeetingCall",{id,roundStartedAt:task.discussionStartedAt,attempt:task.meetingKickCount,note:"隔离代理自报",deliveries:[1,2,3,4].map(memberId=>({memberId,status:unavailable?"unavailable":memberId===4?"failed":"accepted",reason:unavailable?"缺少消息工具 meetingToken=do-not-echo":memberId===4?"隔离网络失败":"隔离自报"}))});
+ if(!unavailable)await api("recordSpeech",{taskId:id,roundStartedAt:task.discussionStartedAt,body:"本轮本人已报到",kind:"checkin"},peer);
  task=await get(id);
  const round=task.discussionStartedAt;
  const html='<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/fixture-tailwind.css"><body><div data-generated-space-root></div><script type="module" src="/main.js"></script></body></html>';
@@ -64,7 +65,7 @@ try{
  }});
  const url="http://127.0.0.1:"+server.port+"/";
  browser=await chromium.launch({headless:true,...(process.env.MEETING_CHROMIUM?{executablePath:process.env.MEETING_CHROMIUM}:{}),args:["--no-sandbox","--disable-dev-shm-usage","--disable-gpu","--disable-webgl"]});
- const mobile=process.env.DEVICE==="mobile",label=mobile?"mobile":"desktop";
+ const mobile=process.env.DEVICE==="mobile",label=(mobile?"mobile":"desktop")+(unavailable?"-all-unavailable":"");
  const context=await browser.newContext({viewport:mobile?{width:390,height:844}:{width:1366,height:768},deviceScaleFactor:mobile?2:1,isMobile:mobile,hasTouch:mobile});
  const page=await context.newPage(),jsErrors=[],external=[],checks=[];
  const check=(name,value,details={})=>{checks.push({name,ok:!!value,details});console.log(value?"PASS":"FAIL",name,JSON.stringify(details).slice(0,500));assert.ok(value,name);};
@@ -93,12 +94,16 @@ try{
   if(await specific.count())await native(specific.first());
   else if(await page.getByRole("button",{name:"打开讨论中的任务「"+title+"」详情"}).count())await native(page.getByRole("button",{name:"打开讨论中的任务「"+title+"」详情"}).first());
   await page.getByText("派发或代理任务失败",{exact:false}).first().waitFor({timeout:20000});
-  const summary=page.locator("details > summary").filter({hasText:"本人回执 1/6"}).first();
+  const summary=page.locator("details > summary").filter({hasText:unavailable?"本人回执 0/6":"本人回执 1/6"}).first();
   await summary.waitFor({timeout:10000});
   check("失败默认折叠且摘要保留真实人数",!(await summary.evaluate(el=>el.parentElement.open))&&!(await page.locator("body").innerText()).includes("代理自报：网络异常"),{});
+  check("收起时不显示逐人详情",!(await page.locator("body").innerText()).includes("Gemini：不可用"),{});
+  await snap("collapsed");
   await native(summary);
   const body=await page.locator("body").innerText();
-  check("部分派发失败、已验证报到、未接入角色、代理自报未核验均真实显示",body.includes("代理自报：网络异常")&&!body.includes("隔离网络失败")&&body.includes("多啦A：本人已回执")&&body.includes("代理自报派发接受（未核验实际收件）")&&body.includes("Gemini：不可用")&&body.includes("大宝：不可用")&&!body.includes("老板已喊人开会"),{});
+  if(unavailable){
+    check("四人工具不可用、两人未接入、零回执",body.split("代理自报：工具不可用").length===5&&body.includes("Gemini：不可用")&&body.includes("大宝：不可用")&&!body.includes("do-not-echo")&&!body.includes("本人已回执")&&!body.includes("派发接受"),{});
+  }else check("部分派发失败、已验证报到、未接入角色、代理自报未核验均真实显示",body.includes("代理自报：网络异常")&&!body.includes("隔离网络失败")&&body.includes("多啦A：本人已回执")&&body.includes("代理自报派发接受（未核验实际收件）")&&body.includes("Gemini：不可用")&&body.includes("大宝：不可用")&&!body.includes("老板已喊人开会"),{});
   check("旧轮意见留历史、真实本轮无意见计数为零",body.includes("上一轮旧意见不计入本轮")&&body.includes("上一轮")&&body.includes("本轮 0 条"),{});
   await snap("partial-history");
   check("重开保留旧结论但必须标成上一轮历史，不能显示为本轮结论",body.includes("上一轮旧结论")&&body.includes("上一轮结论（历史）"),{});
@@ -116,7 +121,7 @@ try{
   const written=requests.filter(r=>r.action==="addOpinion").at(-1);
   const after=await get(id);
   check("真实前端向实际本地 Actions 发送当前轮和明确转述目标",written?.args.roundStartedAt===round&&written.args.authorMemberId===2&&after.opinions.some(o=>o.currentRound&&o.source==="transcribed"&&o.authorName==="老板安静"&&!o.verifiedIdentity),{sent:written});
-  check("转述未冒充本人意见或回执",after.meetingVerifiedMemberIds.length===1&&after.meetingVerifiedMemberIds[0]===1&&after.opinions.filter(o=>o.currentRound&&o.verifiedIdentity).length===0,{verified:after.meetingVerifiedMemberIds});
+  check("转述未冒充本人意见或回执",(unavailable?after.meetingVerifiedMemberIds.length===0:after.meetingVerifiedMemberIds.length===1&&after.meetingVerifiedMemberIds[0]===1)&&after.opinions.filter(o=>o.currentRound&&o.verifiedIdentity).length===0,{verified:after.meetingVerifiedMemberIds});
   await snap("transcribed");
   const conclusion=page.getByRole("textbox",{name:"任务「"+title+"」的结论方案"});
   const directly=page.getByRole("button",{name:"给任务「"+title+"」定结论方案"}).first();
