@@ -22,11 +22,11 @@ async function setFloor(p,f){
  await p.getByRole("button",{name:"只看"+f+"F"}).click();await gear(p,false);
  await p.waitForFunction(({f,prior})=>{const a=window.__y2Audit.summary();return a.frame>prior&&a.dataset.godFocus===String(f-1);},{f,prior},{timeout:30000});
 }
-async function open(mode,spot,other=null,idleOffice=false){
+async function open(mode,spot,other=null,idleOffice=false,safePersonal=false){
  const ctx=await browser.newContext({...cfg,reducedMotion:other?"no-preference":"reduce"}),p=await ctx.newPage();
  p.on("pageerror",e=>{errors.push(String(e));console.log("PAGEERROR",String(e))});p.on("console",m=>{if(["error","warning"].includes(m.type()))console.log("CONSOLE",m.type(),m.text().slice(0,600))});p.on("response",r=>{if(r.status()>=400)console.log("HTTP",r.status(),r.url())});p.on("crash",()=>errors.push("page crashed"));p.on("request",r=>requests.push(r.url()));
  await transport.route(ctx);
- await p.addInitScript(({mode,spot,other,idleOffice})=>{
+ await p.addInitScript(({mode,spot,other,idleOffice,safePersonal})=>{
    // Freeze actual runtime elapsed ticks until both restored actors and the
    // original input surface exist. This does not write simulation state or
    // bypass collision; later native inputs advance the original fixed ticks.
@@ -38,8 +38,18 @@ async function open(mode,spot,other=null,idleOffice=false){
    const peopleById={0:mk(spot)};
    if(Array.isArray(other)){for(const member of other)peopleById[member.id]=mk(member);}else if(other)peopleById[1]=mk(other);
    localStorage.setItem("y2-office-map-plugin","y2-office");
-   localStorage.setItem("y2-office-positions-v3-y2-office",JSON.stringify({at:Date.now(),peopleById,controlledId:0,controlledManual:true,viewMode:mode,viewVersion:4,cam:{yaw:spot.yaw,el:.34,dist:4.15,zoomDistance:4.15},god:{x:0,y:0,z:0,yaw:.85,el:.8,dist:20,focus:"0"}}));
- },{mode,spot,other,idleOffice});
+   const saved={at:Date.now(),peopleById,controlledId:0,controlledManual:true,viewMode:mode,viewVersion:4,cam:{yaw:spot.yaw,el:.34,dist:4.15,zoomDistance:4.15},god:{x:0,y:0,z:0,yaw:.85,el:.8,dist:20,focus:"0"}};
+   if(safePersonal){
+     // CASE=dialogue only: the old z3.2 legacy camera was rejected by
+     // the actual 349a initial camera safety gate, falling to God mode.
+     // Reuse the measured safe saved personal entry. Real pick/near-range
+     // and failure proof remain unchanged; no runtime camera override.
+     localStorage.setItem("y2-office-camera-position-lock-v1","on");
+     const yaw=spot.yaw,elevation=.45,distance=5.2,target=[spot.x,(spot.y??0)+.93,spot.z];
+     saved.manualCamera={target,position:[target[0]-Math.sin(yaw)*Math.cos(elevation)*distance,target[1]+Math.sin(elevation)*distance,target[2]-Math.cos(yaw)*Math.cos(elevation)*distance],yaw,elevation,distance,zoomDistance:distance};
+   }
+   localStorage.setItem("y2-office-positions-v3-y2-office",JSON.stringify(saved));
+ },{mode,spot,other,idleOffice,safePersonal});
  await p.goto(transport.url+"/?y2Perf=1",{waitUntil:"domcontentloaded"});
  try{await p.waitForFunction(()=>{const a=window.__y2Audit?.summary();return a?.dataset?.mapPlugin==="y2-office"&&a.dataset.worldReady==="true"&&a.dataset.roleModels==="7"&&a.calls>0&&a.roles.every(x=>x.loaded)&&window.__crossingEncounterHookInstalled===true;},{},{timeout:process.env.SHORT_DIAG?25000:120000});}catch(e){const diag=await p.evaluate(()=>({installed:window.__crossingEncounterHookInstalled,audit:window.__y2Audit?.summary(),canvases:[...document.querySelectorAll("canvas")].map(c=>({...c.dataset})),text:document.body.innerText.slice(0,3000)})).catch(e=>({error:String(e)}));save("ready-diagnostic",diag);console.log("READY-DIAGNOSTIC",JSON.stringify(diag).slice(0,8000));await ctx.close();throw e;}
  const s=await summary(p);assert.ok(distance(role(s).position,[spot.x,spot.y??0,spot.z])<.08,"actual saved player start not restored");
@@ -125,11 +135,12 @@ async function crossing(mode){
  }finally{await ctx.close();}
 }
 async function explicitDialogue(){
- const {ctx,p}=await open("boss",{x:.1,z:3.2,yaw:Math.PI,dest:"restored-0"},{x:.85,z:1.5,yaw:0,dest:"restored-1",walking:false});
+ const {ctx,p}=await open("boss",{x:.1,z:.35,yaw:Math.PI,dest:"restored-0"},{x:.85,z:-1.35,yaw:0,dest:"restored-1",walking:false},false,true);
  try{
    // Actual restored legal scene and personal camera; test does not set
    // any runtime character position or force dialogue state.
    const before=await summary(p),target=await p.evaluate(()=>window.__y2Audit.specificPick("p:1"));
+   assert.equal(JSON.parse(before.dataset.manualCameraPose).mode,"boss","actual personal camera required; God fallback is not a dialogue test");
    assert.ok(target,"no actual NPC pixel on canvas");
    const distanceTo=distance(role(before).position,role(before,1).position);
    assert.ok(distanceTo>=1.5&&distanceTo<=2.0,"expected actual same-floor near role");
@@ -137,6 +148,8 @@ async function explicitDialogue(){
    const dialog=p.getByRole("dialog",{name:"和多啦A对话",exact:true});
    await dialog.waitFor({state:"visible",timeout:15000});
    const beforeSend=await p.evaluate(()=>window.__crossingEncounterCalls);
+   const nativeTrace=await p.evaluate(()=>window.__y2Audit.pointerTrace);
+   assert.ok(nativeTrace.some(t=>t.what==="hit"&&t.id==="p:1"),"real native actor pick must hit the intended role");
    const initialDialog=await dialog.innerText();
    check("real nearby person click opens only the explicit matching dialogue; no auto send",beforeSend.length===0&&initialDialog.includes("你走到多啦A面前了，说点什么吧。"),{target,distance:distanceTo,dialog:initialDialog,callbackCount:beforeSend.length});
    await snap(p,"dialogue-open");
@@ -145,7 +158,7 @@ async function explicitDialogue(){
    await dialog.getByRole("button",{name:"发送对话",exact:true}).click();
    await dialog.getByText(/isolated crossing fixture callback called/).waitFor({state:"visible",timeout:15000});
    const called=await p.evaluate(()=>window.__crossingEncounterCalls),after=await dialog.innerText();
-   check("explicit send invokes precisely one matching callback; failure shown without fake AI reply",called.length===1&&called[0][0]===1&&called[0][1]===text&&after.includes("isolated crossing fixture callback called")&&after.includes(text),{called,dialogue:after,scope:"test-only rejecting handler; no real Muse/AI response"});
+   check("explicit send invokes precisely one matching callback; failure shown without fake AI reply",called.length===1&&called[0][0]===1&&called[0][1]===text&&after.includes("isolated crossing fixture callback called")&&after.includes(text)&&!after.includes("已收到本人身份核验回复")&&!after.includes("主人，我在呢"),{called,dialogue:after,nativeTrace,scope:"test-only rejecting handler; no real Muse/AI response"});
    await snap(p,"dialogue-rejected");
    await dialog.getByRole("button",{name:"结束对话",exact:true}).click();await dialog.waitFor({state:"hidden",timeout:15000});
    check("explicit dialogue closes without repeating callback",(await p.evaluate(()=>window.__crossingEncounterCalls)).length===1,{});
