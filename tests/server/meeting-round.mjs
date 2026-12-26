@@ -107,7 +107,7 @@ try{
   await run("自报全部接受不算真实收件；未接入角色明确不可用且不派发",async()=>{
    await reset();const t=await create();await report(t,["accepted","accepted","accepted","accepted"],"代理自报全接受");
    const r=await get(t.id);assert.equal(r.meetingCallConfirmedAt,null);assert.deepEqual(r.meetingVerifiedMemberIds,[]);
-   assert.match(r.meetingCallNote,/代理自报派发接受（未核验实际收件）/);assert.match(r.meetingCallNote,/Gemini：不可用/);assert.match(r.meetingCallNote,/大宝：不可用/);
+   assert.match(r.meetingCallNote,/已派发（未核验实际收件）/);assert.match(calls[0].message,/tool_search\.load_tool_namespace/);assert.match(calls[0].message,/chat_id=57bd1cd4-9d79-46f8-8d9e-260149a9b71a/);assert.equal(calls[0].options.expectsAction,"confirmMeetingCall");assert.match(r.meetingCallNote,/Gemini：不可用/);assert.match(r.meetingCallNote,/大宝：不可用/);
    assert.equal(calls[0].message.match(/^成员 \d+ /gm).length,4);await noFake();
    await age(t);assert.deepEqual((await api("meetingWatchdog",owner,{})).rekicked,[]);assert.equal(spawnCount(),1);
   });

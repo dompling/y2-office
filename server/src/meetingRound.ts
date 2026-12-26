@@ -45,8 +45,8 @@ export function dispatchSummary(task: TaskRow, verified: ReadonlySet<number>) {
     if (verified.has(t.memberId)) return t.name + "：本人已回执";
     const reported = byId.get(t.memberId);
     if (!t.routable) return t.name + "：不可用（" + t.reason + "）";
-    if (reported?.status === "accepted") return t.name + "：代理自报派发接受（未核验实际收件）";
-    if (reported) return t.name + "：代理报告" + (reported.status === "failed" ? "失败" : "不可用") + "（" + reported.reason + "）";
+    if (reported?.status === "accepted") return t.name + "：已派发（未核验实际收件）";
+    if (reported) return t.name + "：派发" + (reported.status === "failed" ? "失败" : "不可用");
     return t.name + "：等待派发报告/本人回执";
   });
   return lines.join("；");

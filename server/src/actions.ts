@@ -2,7 +2,7 @@ import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk"
 import { and, asc, desc, eq, isNull, like, or } from "drizzle-orm";
 import * as schema from "./schema";
 import { autonomyActions } from "./autonomy";
-import { employeeIdentity, linkedMuseId } from "./employeeIdentity";
+import { employeeIdentity, linkedConnectionId, linkedMuseId } from "./employeeIdentity";
 import { encounterActions } from "./encounterIdentity";
 import { allRoutedVerified, currentReplies, deliverySchema, dispatchSummary, meetingEvidence, opinionEvidence, proofKey, proofPrefix, readDispatch, replyKey, replyPrefix, speechEvidence, speechKey, speechPrefix, requireRound, roundField, roundId, type Dispatch } from "./meetingRound";
 
@@ -236,7 +236,7 @@ async function kickMeeting(ctx: Ctx, task: TaskRow, options: KickOptions = {}): 
   const previous=readDispatch(task);
   const verified=currentReplies(task,await evidenceFor(ctx,task));
   const targets=members.map(m=>{
-    const linked=linkedMuseId(m.name);
+    const linked=linkedMuseId(m.name)&&linkedConnectionId(m.name);
     const reason=!linked?"未接入可验证的员工连接":members.filter(other=>other.name===m.name).length!==1?"连接名称重复":m.status==="offline"?"成员离线":"";
     return {memberId:m.id,name:m.name,routable:!reason,reason};
   });
@@ -262,17 +262,18 @@ async function kickMeeting(ctx: Ctx, task: TaskRow, options: KickOptions = {}): 
   const deadline=new Date(new Date(round).getTime()+DISCUSSION_LIMIT_MS).toISOString();
   const message=[
     "你是老板安静。此次任务仅按真实连接权限执行；未连接、没权限或失败必须如实记录，不允许模拟员工回复。",
+    "派发工具是 chat.send_message，它是延迟加载的 chat 命名空间：若当前工具列表没有 chat.send_message，先调用 tool_search.load_tool_namespace，paths=[\"chat\"] 加载完整 schema，再逐个派发。不要因为初始工具列表只有 chat.list/chat.read_messages 就直接报不可用；只有加载后仍无 chat.send_message、或调用真实失败，才可报 unavailable/failed 并写明真实错误。",
     "任务 id="+task.id+"：「"+task.title+"」；说明："+task.description+"；本轮 roundStartedAt="+round+"，attempt="+kickCount+"，截止="+deadline,
     options.escalation??"",
-    conclusionOnly?"本次只催结论，不重复发开会消息。":"只向下列目标逐个派发（按已配置的 Muse ID 识别；不保证连接在线）：",
-    ...members.filter(m=>selected.includes(m.id)).map(m=>"成员 "+m.id+" "+m.name+" / "+m.role+" / "+linkedMuseId(m.name)+"；请本人使用任务 id="+task.id+"、roundStartedAt="+round+" 的 addOpinion 或 recordSpeech，按岗位提供原话。"),
+    conclusionOnly?"本次只催结论，不重复发开会消息。":"只向下列目标逐个用 chat.send_message 派发：chat_id 必须用连接会话 ID，不要把 Muse ID 当 chat_id。",
+    ...members.filter(m=>selected.includes(m.id)).map(m=>"成员 "+m.id+" "+m.name+" / "+m.role+" / chat_id="+linkedConnectionId(m.name)+" / muse_id="+linkedMuseId(m.name)+"；派发内容请本人使用任务 id="+task.id+"、roundStartedAt="+round+" 的 addOpinion 或 recordSpeech，按岗位提供原话。"),
     ...(selected.length?["请立刻调用 confirmMeetingCall，参数 id="+task.id+"、roundStartedAt="+round+"、attempt="+kickCount+"、deliveries（上述每个 memberId 恰好一条、status=accepted/failed/unavailable、reason 如实）、note=本次说明、meetingToken 见末尾。代理自报仅标为未核验派发，不代表真实收件；不得代替本人回执。"]:[]),
     "员工本人用当前轮 roundStartedAt 调用 addOpinion/recordSpeech；你如需记录他人的原话只能作为老板转述（authorMemberId 对应员工）；不能冒充本人或将转述算为本人已发言。",
     "到截止时间或本轮已获足够真实意见后，用 getOffice 查看本轮意见，setConclusion 带 roundStartedAt；缺席明确标注，不等齐。再 bossClaimTask 认领、真实完成后 submitReport，受阻如实记。",
     '老板分身的会议令牌 meetingToken="'+token+'" 只供自己调用专属动作，不得发送给员工或写入消息正文。',
   ].join("\n");
   try {
-    const spawned=await ctx.agent.spawnTask(message,{dedupeKey:"office-meeting-"+task.id+"-"+round+"-kick"+kickCount,...(options.forceNew||options.keepToken?{allowParallel:true}:{})});
+    const spawned=await ctx.agent.spawnTask(message,{expectsAction:"confirmMeetingCall",dedupeKey:"office-meeting-"+task.id+"-"+round+"-kick"+kickCount,...(options.forceNew||options.keepToken?{allowParallel:true}:{})});
     if (!spawned.ok) throw new Error(spawned.error||"agent 任务启动失败");
   } catch(error) {
     const errorText=error instanceof Error&&error.message?error.message:"触发老板代理失败";
@@ -763,7 +764,7 @@ export const Actions = {
       const written=await db.update(schema.tasks).set({meetingCallNote:JSON.stringify(next),
         meetingCallConfirmedAt:confirmed?(task.meetingCallConfirmedAt??new Date()):null,
         meetingTriggerStatus:failed.length&&!confirmed?"failed":"started",
-        meetingTriggerError:failed.length&&!confirmed?"代理报告派发失败/不可用："+failed.map(r=>state.targets.find(t=>t.memberId===r.memberId)?.name+"："+r.reason).join("；"):""}).where(and(roundWhere(task),eq(schema.tasks.status,"discussing"),eq(schema.tasks.meetingKickCount,state.attempt),eq(schema.tasks.meetingCallNote,task.meetingCallNote),task.meetingCallConfirmedAt?eq(schema.tasks.meetingCallConfirmedAt,task.meetingCallConfirmedAt):isNull(schema.tasks.meetingCallConfirmedAt))).returning();
+        meetingTriggerError:failed.length&&!confirmed?"派发未成功："+failed.map(r=>state.targets.find(t=>t.memberId===r.memberId)?.name).join("、")+"。详情见下方派发状态。":""}).where(and(roundWhere(task),eq(schema.tasks.status,"discussing"),eq(schema.tasks.meetingKickCount,state.attempt),eq(schema.tasks.meetingCallNote,task.meetingCallNote),task.meetingCallConfirmedAt?eq(schema.tasks.meetingCallConfirmedAt,task.meetingCallConfirmedAt):isNull(schema.tasks.meetingCallConfirmedAt))).returning();
       if(!written.length) throw new Error("本次派发状态已变化，请刷新。");
       await log(ctx,"「"+task.title+"」本轮代理自报派发接受 "+(rows.length-failed.length)+" 人、失败/不可用 "+failed.length+" 人；未核验实际收件。");
       ctx.invalidateQueries();

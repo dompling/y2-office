@@ -36,3 +36,17 @@ export function employeeIdentity(ctx: Ctx): EmployeeIdentity | null {
 export function linkedMuseId(name:string):string|undefined {
   return Object.hasOwn(EMPLOYEE_MUSE_ID_BY_MEMBER,name)?EMPLOYEE_MUSE_ID_BY_MEMBER[name]:undefined;
 }
+
+// chat.send_message addresses a connection conversation by its chat ID,
+// not by the employee Muse ID used for identity verification. Keep both:
+// Muse ID proves who replied; connection ID is where dispatch must go.
+export const EMPLOYEE_CONNECTION_ID_BY_MEMBER: Record<string, string> = {
+  "多啦A": "57bd1cd4-9d79-46f8-8d9e-260149a9b71a",
+  Hana: "6731a4c1-efd2-4951-b3b9-637e4f64b696",
+  Ziggy: "69b9ffc9-5f43-4239-a840-88b6ac3effa7",
+  "恒恒的 Muse": "67c4ef43-e3db-4aa7-8a02-de34c7463975",
+};
+
+export function linkedConnectionId(name:string):string|undefined {
+  return Object.hasOwn(EMPLOYEE_CONNECTION_ID_BY_MEMBER,name)?EMPLOYEE_CONNECTION_ID_BY_MEMBER[name]:undefined;
+}
