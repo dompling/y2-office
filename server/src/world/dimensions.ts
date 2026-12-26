@@ -13,3 +13,6 @@ export const dimensions:Record<string,string>={
   "tablecoffee": "1290,450,780",
   "benchcushion": "1220,510,500"
 };
+export const studioSizes:Record<string,[number,number,number]>={
+  "team-table":[3600,750,800],"forum-table":[3900,750,1600],"work-chair":[500,850,500],
+};

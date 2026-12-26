@@ -1,12 +1,13 @@
 import {parseBlueprint} from "./blueprint";
-import {dimensions} from "./dimensions";
+import {dimensions,studioSizes} from "./dimensions";
 
 // A private draft can have disconnected walls and unfinished rooms. No caller
 // may turn a stored draft into a live parcel without the full gameplay checks.
 export function privateDraft(raw:unknown,cloud=false){
   const plan=parseBlueprint(raw);
-  if(plan.id!=="site"||plan.footprint.width!==8000||plan.footprint.depth!==7000||
-     plan.spawn.level!=="L0"||plan.spawn.at.join()!=="4000,6000"||
+  const large=plan.footprint.width===16000&&plan.footprint.depth===14000;
+  if(plan.id!=="site"||!large&&(plan.footprint.width!==8000||plan.footprint.depth!==7000)||
+     plan.spawn.level!=="L0"||plan.spawn.at.join()!==(large?"8000,13000":"4000,6000")||
      !plan.levels.length||plan.levels.length>2||
      plan.levels.some((l,i)=>l.id!=="L"+i||l.elevation!==3000*i||l.height!==3000||
        Object.values(l.vertices).some(p=>p.some(n=>n%500!==0))||
@@ -16,6 +17,7 @@ export function privateDraft(raw:unknown,cloud=false){
     throw Error("此蓝图不适用于当前小院");
   for(const a of plan.assets){
     if(a.version!==1||a.source==="fixture"&&a.id!=="demo-chair"||
+       a.source==="studio"&&(!Object.hasOwn(studioSizes,a.id)||studioSizes[a.id]!.join()!==a.size.join())||
        a.source==="kenney"&&(!Object.hasOwn(dimensions,a.id)||dimensions[a.id]!==a.size.join())||
        a.source==="shelf"&&a.id!==["shelf",...a.size,a.rows,a.board].join("-")||
        a.source==="local"&&(!a.id.startsWith("local-")||a.size.some(n=>n<10||n>3000)))

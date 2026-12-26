@@ -1,7 +1,7 @@
 import type {Vec3} from "./blueprint";
 
 export type Asset={id:string;version:number;size:Vec3}&(
-  | {source:"fixture"|"kenney"}
+  | {source:"fixture"|"kenney"|"studio"}
   | {source:"shelf";rows:number;board:number}
   | {source:"local";mesh:string}
 );

@@ -81,6 +81,17 @@ if(process.env.Y2_SYNC_ONLY==="1"){
   await page.getByLabel("导入蓝图文件").setInputFiles(file);await page.getByText(/24 m²/).waitFor();
   console.log("conflict + append + restore + JSON PASS");await page.close();continue;
 }
+if(process.env.Y2_STUDIO_ONLY==="1"){
+  await press("森间模板");await page.getByText(/3 间 · 180/).waitFor();
+  assert.equal(await page.getByText("办公椅",{exact:true}).count(),6);
+  await press("二层");assert.equal(await page.getByText("办公椅",{exact:true}).count(),8);
+  await press("本机蓝图");await press("保存新版本");await page.getByText("已保存版本 1").waitFor();
+  await press("返回画布");await press("撤销");await page.getByText("森间模板",{exact:true}).waitFor();
+  await press("本机蓝图");await press("恢复版本 1");
+  await press("进屋体验");await page.locator("canvas[data-floor='1']").waitFor();
+  await press("返回编辑");await press("退出");await press("清空并退出");
+  console.log("editable studio + save + enter PASS");await page.close();continue;
+}
 if(process.env.Y2_SEATS_ONLY==="1"){
   await press("示例书房");await grid(8,5);
   await press("免费家具");await press("双人沙发");await press("选好去摆放");await grid(8,5);

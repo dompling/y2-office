@@ -16,7 +16,7 @@ export function buildScene({parcel,flight,outlines}:Preview,points:Point[]){
     const mesh=new T.Mesh(cube,material(color));
     mesh.position.set(x,y,z);mesh.scale.set(w,h,d);parent.add(mesh);
   }
-  box(scene,4,-.06,3.5,24,.1,24,0x83a386);
+  box(scene,parcel.bounds.x1/2,-.06,parcel.bounds.z1/2,36,.1,36,0x83a386);
   const slabs:T.BufferGeometry[]=[];
   function slab(loop:Point[],height:number,roof=false){
     const shape=new T.Shape(loop.map(([x,z])=>new T.Vector2(x/1000,-z/1000)));

@@ -14,7 +14,13 @@ export function createPiece(asset:Asset){
     const block=new T.Mesh(geo,material);
     block.position.set(x,y,z);group.add(block);
   }
-  if(asset.source==="shelf"){
+  if(asset.source==="studio"){
+    const chair=asset.id==="work-chair",surface=chair ? .45 : h;
+    material.color.setHex(chair?0x366e60:0xc29266);
+    panel(0,surface-.035,0,w,.07,d);
+    for(const i of [-1,1])for(const j of [-1,1])panel(i*(w/2-.07),(surface-.07)/2,j*(d/2-.07),.07,surface-.07,.07);
+    if(chair)panel(0,.65,-.22,w,.4,.06);
+  }else if(asset.source==="shelf"){
     const t=asset.board/1000;
     material.color.setHex(0xb57e51);
     for(const side of [-1,1])panel(side*(w-t)/2,h/2,0,t,h,d);

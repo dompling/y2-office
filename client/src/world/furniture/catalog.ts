@@ -14,6 +14,7 @@ export function shelf(w:number,h:number,d:number,rows:number,board:number):Asset
 export function assetName(a:Asset){
   if(a.source==="kenney")return catalog.find(c=>c.asset.id===a.id)?.name??"缺失模型";
   if(a.source==="shelf")return a.rows+" 格书柜";
+  if(a.source==="studio")return a.id==="team-table"?"三人桌":a.id==="forum-table"?"会议桌":"办公椅";
   if(a.source==="local")return "本机模型";
   return "测试椅";
 }

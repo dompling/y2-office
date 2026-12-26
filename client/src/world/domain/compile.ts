@@ -54,7 +54,7 @@ export function compileParcel(snapshot:{revision:number;blueprint:unknown}) {
       solids.push({id:item.id,floor,kind:"item",x0:(x-rx)/1000,x1:(x+rx)/1000,
         z0:(z-rz)/1000,z1:(z+rz)/1000,bottom:y/1000,top:(y+h)/1000});
       const asset=assets.get(item.asset)!;
-      const interactions=asset.source==="fixture"?item.slots:asset.source==="kenney"?kitSeats(item.asset):[];
+      const interactions=asset.source==="fixture"?item.slots:asset.source==="kenney"||asset.source==="studio"?kitSeats(item.asset):[];
       for(const s of interactions)slots.push({floor,item:item.id,id:s.id,verb:s.verb,
         support:localToWorld(item.at,item.yaw,y,s.local),
         approach:localToWorld(item.at,item.yaw,y,s.approach),

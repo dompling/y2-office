@@ -9,7 +9,7 @@ export interface Opening {
 }
 export interface Slot { id:string; verb:"sit"; local:Vec3; approach:Vec3 }
 export interface Item { id:string; asset:string; version:number; at:Point; yaw:number; slots:Slot[] }
-export const uses=["客厅","卧室","厨房","办公室","卫浴","餐厅"] as const;
+export const uses=["客厅","卧室","厨房","办公室","卫浴","餐厅","咖啡区","会议室","书房"] as const;
 export interface Level {
   uses?:{at:Point;use:typeof uses[number]}[];
   id:string; elevation:number; height:number; vertices:Record<string,Point>;
@@ -91,7 +91,7 @@ export function parseBlueprint(value:unknown):Blueprint {
   for(const a of assets.values()){
     fields(a,a.id,"id version source size"+(a.source==="shelf"?" rows board":a.source==="local"?" mesh":""));
     integer(a.version,a.id);vector(a.size,a.id,3,1);
-    need(a.source==="fixture"||a.source==="kenney"||a.source==="shelf"||a.source==="local",a.id,"未知素材来源");
+    need(a.source==="fixture"||a.source==="studio"||a.source==="kenney"||a.source==="shelf"||a.source==="local",a.id,"未知素材来源");
     if(a.source==="shelf")need(validShelf(a),a.id,"书架尺寸或层板净空不足");
     if(a.source==="local")need(typeof a.mesh==="string"&&a.mesh.length>0&&a.mesh.length<=160000&&
       a.mesh.length%16===0&&/^[A-Za-z0-9+/]+$/.test(a.mesh),a.id,"本机模型格式无效");
