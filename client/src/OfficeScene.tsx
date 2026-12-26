@@ -64,6 +64,7 @@ import { MapPackIndex } from "./plugins/mapPack";
 import {cameraTransitionKind,cameraBlendSeconds,blendCameraPose,cameraFadeStep,cameraTransitionDt,restoredPersonalDistance,type CameraTransitionKind} from "./engine/cameraTransition";
 import {initialCameraMode, relativeMotion, THIRD_PERSON, thirdPersonMovementYaw, godElevation, godFitDistance, isTap, viewFov, manualViewFov, CAMERA_ZOOM, zoomLimit, wheelZoom, classifyGesture, cameraPosition, cameraDirection, cameraElevation, indoorCameraLimit, cameraZoomLimits, panManualCamera, orbitManualCamera, zoomManualCamera, scaleZoom, restoreManualCamera, savedManualCamera, type ManualCameraPose, type SavedManualCamera, type CameraPoint } from "./engine/cameraInput";
 import {OfficeDisplays} from "./engine/officeDisplays";
+import { furnishStudio } from "./engine/studioFurniture";
 import { studioDecor } from "./engine/studioDecor";
 import { studioId } from "./maps/studioLayout";
 import {TaskBoardDisplay} from "./engine/taskBoardDisplay";
@@ -276,6 +277,7 @@ export interface SavedSceneState {
   manualCamera?: SavedManualCamera;
 }
 export function sceneStateKey(mapId: string) {
+  if(mapId===studioId)return "y2-office-positions-v4-"+mapId;
   return `y2-office-positions-v3-${mapId}`;
 }
 export function loadSavedSceneState(mapId: string): SavedSceneState {
@@ -2452,6 +2454,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             building.traverse(o=>{if(o instanceof THREE.Mesh)baseMeshCount++;});
             const artReport=applyMapArtDirection(building,mapPlugin.artDirection);
             const furnitureReport=applyMapFurniture(building,mapPlugin.artDirection);
+            if(mapPlugin.id===studioId)furnishStudio(building);
             if(mapPlugin.officeDisplays){
               officeDisplays=new OfficeDisplays(building,mapPlugin.officeDisplays);
               canvas.dataset.officeDisplays=JSON.stringify(officeDisplays.snapshot());
@@ -2676,7 +2679,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const slacking = people.filter((p) => !p.isBoss && p.status === "slacking");
         for (const p of people) {
           if (p.isBoss) {
-            map.set(p.id, flags.bossDeveloping ? S.bossSeat : flags.discussing ? S.bossBoard : null);
+            map.set(p.id, flags.bossDeveloping ? S.bossSeat : flags.discussing ? (mapPlugin.id===studioId ? S.meet[6]! : S.bossBoard) : null);
             continue;
           }
           if (p.status === "meeting") {
