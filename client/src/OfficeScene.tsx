@@ -1,3 +1,5 @@
+import {createNavigation} from "./world/runtime/navigation";
+import {legacyStations} from "./world/runtime/legacyStations";
 import {deferCoveredStartupDraw,showStartup,finishStartup,describeAsset,StartupPackageLedger} from "./startupStatus";
 import { beginLounger,advanceLounger,requestLoungerExit,sampleLounger,validateLoungerPlan,LOUNGER_CLIPS,type LoungerPlan,type LoungerState,type LoungerClip,type LoungerPhase } from "./engine/loungerMotion";
 import { supportedStationAction } from "./engine/stationPose";
@@ -51,7 +53,7 @@ import { AssetSession, compiledPackageBytes, assetCacheStats, type AssetStatus, 
 import { PerformanceProbe,gamePerfEnabled } from "./engine/performanceProbe";
 import { StaticMapBatches,STATIC_PICK_LAYER,staticBatchEnabled } from "./engine/staticMapBatches";
 import { PreparedAssets } from "./engine/preparedAssets";
-import { FloorBoundsIndex,NearestNavIndex } from "./engine/navigationIndex";
+import { NearestNavIndex } from "./engine/navigationIndex";
 import { RuntimeClock } from "./engine/runtimeClock";
 import { coffeeAnimations,coffeeExpiry,coffeeStorage,pickupCoffee,readCoffee,writeCoffee,COFFEE_SIP_MS } from "./engine/coffeeCarry";
 import { VirtualJoystick } from "./VirtualJoystick";
@@ -77,7 +79,7 @@ import { MapSurroundings } from "./engine/mapSurroundings";
 import { getThemeAtmosphere, resolveSceneTheme, resolveSurroundingsEnabled } from "./engine/themeAtmosphere";
 import { AssetStreamer, resolveStreamingEnabled } from "./engine/assetStreamer";
 import {actorFloor,godActorVisible,godFloorBounds,centerGodFloor,fitGodFloor,type FloorFocus,type ActorFloor} from "./engine/godFloorView";
-import { nextWalkSurface, walkSurfaceHeight, walkSupportContains, raisedWalkingHeight, stairBlockedOnFloor, stairEnvelope, stairHeight, stairInterior, stairLane, stairBodyHeading, stairTravelHeading, stairTreadCenter } from "./engine/navigationSurface";
+import { nextWalkSurface, walkSurfaceHeight, walkSupportContains, raisedWalkingHeight, stairEnvelope, stairHeight, stairInterior, stairLane, stairBodyHeading, stairTravelHeading, stairTreadCenter } from "./engine/navigationSurface";
 import { furthestDirectionalGround,projectedGroundIntent,stairClickTarget } from "./engine/directionalNavigation";
 import { mountSceneObject, type MountedSceneObject } from "./plugins/sceneObjectsRuntime";
 
@@ -1117,57 +1119,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
 
       // ---------------------------------------------------------- collision
       type Pt = [number, number];
-      const BODY_R = mapPlugin.bodyRadius ?? 0.2;
-      const NAV_R = mapPlugin.navRadius ?? 0.27;
-      // Conservative broad phase: exact legacy checks below decide every
-      // wall, seat and circle collision.
-      const rectIndex=new FloorBoundsIndex(mapPlugin.colliders,o=>{
-        const c=Math.max(0,o.clearance??0);return {floor:o.floor,x0:o.x0-c,x1:o.x1+c,z0:o.z0-c,z1:o.z1+c};
-      },1.5,perf.enabled);
-      const circleIndex=new FloorBoundsIndex(mapPlugin.circles,c=>({floor:c.floor,x0:c.x-c.r,x1:c.x+c.r,z0:c.z-c.r,z1:c.z+c.r}),1.5,perf.enabled);
-      const free = (floor: number, x: number, z: number, r = BODY_R, ignore: Pt[] = []) => {
-        const b = mapPlugin.bounds;
-        const inset = Math.max(0.18, r * 0.75,mapPlugin.wallClearance??0);
-        if (x < b.x0 + inset || x > b.x1 - inset || z < b.z0 + inset || z > b.z1 - inset)
-          return false;
-        const wa = mapPlugin.walkArea;
-        if (wa && floor === 0) {
-          const q = 0.18;
-          const inDisc = Math.hypot(x, z) < wa.radius - 0.1;
-          const d = wa.dock;
-          const inDock = d ? x > d[0] + q && x < d[2] - q && z > d[1] && z < d[3] - q : false;
-          if (!inDisc && !inDock) return false;
-        }
-        // The stair ramp is traversed on its centreline (nav) or via
-        // groundFor (manual control), never as flat floor.
-        if (mapPlugin.stair&&stairBlockedOnFloor(mapPlugin.stair,floor,x,z)) return false;
-        for (const o of rectIndex.query(floor,x,z,r)) {
-          if (o.floor !== floor) continue;
-          const rr=Math.max(r,o.clearance??0);
-          if (!(x > o.x0 - rr && x < o.x1 + rr && z > o.z0 - rr && z < o.z1 + rr)) continue;
-          if (o.seat) {
-            // Only endpoints actually near this seat count: a start
-            // station on another floor can share the same XZ footprint
-            // and must not shrink the sit-down exemption.
-            const pts = ignore.filter(
-              (p) =>
-                p[0] > o.x0 - 0.12 &&
-                p[0] < o.x1 + 0.12 &&
-                p[1] > o.z0 - 0.12 &&
-                p[1] < o.z1 + 0.12 &&
-                Math.hypot(x - p[0], z - p[1]) < 1.8,
-            );
-            const radius = 0.95;
-            if (pts.some((p) => Math.hypot(x - p[0], z - p[1]) < radius)) continue;
-          }
-          return false;
-        }
-        for (const c of circleIndex.query(floor,x,z,r)) {
-          if (c.floor !== floor) continue;
-          if (Math.hypot(x - c.x, z - c.z) < c.r + r) return false;
-        }
-        return true;
-      };
+      const {bodyRadius:BODY_R,navRadius:NAV_R,rectIndex,circleIndex,free} =
+        createNavigation(mapPlugin,perf.enabled);
       // Manual-control ground: returns the floor height at (x, z) given
       // where you are now, or null when blocked. Stairs only enter at
       // a landing or from the ramp itself; side edges are guarded.
@@ -2603,20 +2556,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       void loadBuilding();
 
       // ---------------------------------------------------------- behaviour
-      const S = mapPlugin.stations;
-      const ALL_STATIONS: MapStation[] = [
-        mapPlugin.spawn,
-        S.bossSeat,
-        S.bossBoard,
-        ...S.desks,
-        ...S.meet,
-        ...S.sofa,
-        ...S.coffeeStools,
-        S.coffeeBack,
-        S.designSeat,
-        ...S.wander,
-      ];
-      const playerStations=[...ALL_STATIONS,...(mapPlugin.interactionStations??[])];
+      const {stations:S,npc:ALL_STATIONS,player:playerStations,homeStation,assign} =
+        legacyStations(mapPlugin);
       for(const def of mapPlugin.interactions??[]){
         const station=playerStations.find(s=>s.id===def.stationId);
         if(!station)continue;
@@ -2630,18 +2571,6 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         hit.scale.set(.55,.22,.55);hit.userData.ownerId="act:"+station.id;
         hit.userData.mapFloor=station.floor;root.add(hit);targets.push(hit);
         scene.add(root);actionAnchors.push({station,label:def.label,kind:def.kind,root,hit,meshHits:def.meshHits});
-      }
-      function homeStation(person: Person): MapStation {
-        if (person.isBoss) return S.bossSeat;
-        if (person.kind === "design") return S.designSeat;
-        if (person.kind === "coffee") {
-          // Outdoor maps: 大宝 sips at the teahouse instead of typing
-          // in mid-air on a beach stool.
-          if (mapPlugin.walkArea) return S.coffeeBack;
-          const stool = S.coffeeStools[0] ?? S.coffeeBack;
-          return { ...stool, action: "type" as StationAction };
-        }
-        return S.desks[person.deskIndex % Math.max(1, S.desks.length)] ?? S.desks[0] ?? mapPlugin.spawn;
       }
       function enter(a: Actor, st: MapStation) {
         a.dest = st;
@@ -2671,36 +2600,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         a.root.position.set(st.x,stationY(st),st.z);
         a.root.rotation.y = st.yaw;
       }
-      function desiredStations(): Map<number, MapStation | null> {
-        const people = peopleRef.current;
-        const flags = flagsRef.current;
-        const map = new Map<number, MapStation | null>();
-        const meeting = people.filter((p) => !p.isBoss && p.status === "meeting");
-        const slacking = people.filter((p) => !p.isBoss && p.status === "slacking");
-        for (const p of people) {
-          if (p.isBoss) {
-            map.set(p.id, flags.bossDeveloping ? S.bossSeat : flags.discussing ? (mapPlugin.id===studioId ? S.meet[6]! : S.bossBoard) : null);
-            continue;
-          }
-          if (p.status === "meeting") {
-            map.set(p.id, S.meet[meeting.indexOf(p) % Math.max(1, S.meet.length)] ?? null);
-          } else if (p.status === "slacking") {
-            // Only pin to a real seat/activity; stand-only leisure spots
-            // mean scene-activity roaming, not freezing in place.
-            const pool = [...S.sofa, ...S.coffeeStools, ...S.meet]
-              .filter(st => supportedStationAction(mapPlugin.id, st.action, st) !== "stand");
-            map.set(p.id, pool.length ? pool[slacking.indexOf(p) % pool.length] ?? null : null);
-          } else if (p.status === "busy" || p.status === "offline") {
-            // Scene-driven: stay only if home station has a real activity
-            // (type/meet/rest/sip); a bare stand spot means free-roam.
-            // Applies to every current and future map plugin.
-            const home = homeStation(p);
-            map.set(p.id, home.action === "stand" ? null : home);
-          } else {
-            map.set(p.id, null);
-          }
-        }
-        return map;
+      function desiredStations() {
+        return assign(peopleRef.current,flagsRef.current);
       }
       function loungerClipLengths(a:Actor){
         const clips:Partial<Record<LoungerClip,number>>={};

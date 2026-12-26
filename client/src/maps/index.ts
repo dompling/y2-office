@@ -46,7 +46,8 @@ export function loadSavedMapId(): string {
 }
 
 export function saveMapId(id: string) {
-  if(MAP_PLUGINS.some(m=>m.id===id))mapFallbackReason=null;
+  if(!MAP_PLUGINS.some(m=>m.id===id))return;
+  mapFallbackReason=null;
   try {
     window.localStorage.setItem(MAP_KEY, id);
   } catch {
