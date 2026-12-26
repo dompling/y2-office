@@ -1,0 +1,81 @@
+import * as T from "three";
+import {walker,type Preview} from "./room";
+import type {Point} from "../domain/blueprint";
+
+export function buildScene({parcel}:Preview,points:Point[]){
+  const scene=new T.Scene();
+  scene.background=new T.Color(0xbadbdc);
+  const cube=new T.BoxGeometry();
+  const materials=new Map<number,T.MeshLambertMaterial>();
+  function material(color:number){
+    if(!materials.has(color))materials.set(color,new T.MeshLambertMaterial({color,side:T.DoubleSide}));
+    return materials.get(color)!;
+  }
+  function box(parent:T.Object3D,x:number,y:number,z:number,w:number,h:number,d:number,color:number){
+    const mesh=new T.Mesh(cube,material(color));
+    mesh.position.set(x,y,z);mesh.scale.set(w,h,d);parent.add(mesh);
+  }
+  box(scene,4,-.06,3.5,24,.1,24,0x83a386);
+  const floor=new T.ShapeGeometry(new T.Shape(points.map(([x,z])=>new T.Vector2(x/1000,-z/1000))));
+  const deck=new T.Mesh(floor,material(0xd6aa79));
+  deck.rotation.x=-Math.PI/2;scene.add(deck);
+  for(const s of parcel.solids){
+    if(s.kind!=="wall")continue;
+    box(scene,(s.x0+s.x1)/2,(s.bottom+s.top)/2,(s.z0+s.z1)/2,
+      s.x1-s.x0,s.top-s.bottom,s.z1-s.z0,s.x1-s.x0>.12?0xfff1d6:0xdce5d9);
+  }
+  for(const {support:[x,,z],yaw} of parcel.slots){
+    const chair=new T.Group();
+    chair.position.set(x,0,z);chair.rotation.y=yaw;scene.add(chair);
+    box(chair,0,.4,0,.5,.1,.5,0x197a73);
+    box(chair,0,.65,-.22,.5,.4,.06,0x26756e);
+    for(const a of [-.2,.2])for(const b of [-.2,.2])box(chair,a,.175,b,.05,.35,.05,0x784431);
+  }
+  scene.add(new T.HemisphereLight(0xffffff,0xf3d7bb,1.8));
+  const sun=new T.DirectionalLight(0xfff3d9,1.5);
+  sun.position.set(4,8,3);scene.add(sun);
+  return {scene,dispose(){cube.dispose();floor.dispose();materials.forEach(m=>m.dispose());}};
+}
+
+export function mountWalk(canvas:HTMLCanvasElement,preview:Preview,points:Point[],
+    keys:Set<string>,status:(s:string)=>void){
+  const renderer=new T.WebGLRenderer({canvas,antialias:true});
+  const model=buildScene(preview,points),player=walker(preview);
+  const camera=new T.PerspectiveCamera(72,1,.035,60);
+  let frame=0,last=performance.now(),pitch=-.14,label="";
+  function resize(){
+    const w=canvas.clientWidth||1,h=canvas.clientHeight||1;
+    renderer.setPixelRatio(Math.min(devicePixelRatio,1.5));
+    renderer.setSize(w,h,false);camera.aspect=w/h;camera.updateProjectionMatrix();
+  }
+  const observer=new ResizeObserver(resize);
+  function render(now:number){
+    const dt=Math.min(.05,(now-last)/1000);last=now;
+    const axis=(a:string,b:string)=>Number(keys.has(a))-Number(keys.has(b));
+    player.move(axis("w","s")*1.9*dt,axis("a","d")*2*dt);
+    if(keys.delete("e"))player.interact();
+    const p=player.pose();
+    camera.position.set(p.x,p.y,p.z);
+    camera.rotation.set(pitch,p.yaw,0,"YXZ");
+    const next=p.seated?"起身":p.canSit?"坐下":"靠近椅子正面";
+    if(next!==label){label=next;status(label);}
+    renderer.render(model.scene,camera);
+    frame=requestAnimationFrame(render);
+  }
+  let drag:Point|undefined;
+  canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);drag=[e.clientX,e.clientY];};
+  canvas.onlostpointercapture=()=>{drag=undefined;};
+  canvas.onpointermove=e=>{
+    if(!drag||!canvas.hasPointerCapture(e.pointerId))return;
+    player.move(0,(drag[0]-e.clientX)*.006);
+    pitch=Math.max(-1.3,Math.min(1.3,pitch+(drag[1]-e.clientY)*.006));
+    drag=[e.clientX,e.clientY];
+  };
+  function dispose(){
+    cancelAnimationFrame(frame);observer.disconnect();keys.clear();
+    canvas.onpointerdown=null;canvas.onpointermove=null;canvas.onlostpointercapture=null;
+    model.dispose();renderer.dispose();
+  }
+  try{resize();observer.observe(canvas);render(last);}catch(error){dispose();throw error;}
+  return dispose;
+}
