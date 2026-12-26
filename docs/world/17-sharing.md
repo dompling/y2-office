@@ -15,3 +15,5 @@
 [云端测试](../../tests/world/sharing.test.mjs)覆盖默认拒绝、单人授权、投影字段、并发冲突和读中撤销。Mac 上分别运行 Y2_WORLDS_ONLY=1 node tests/world/workshop-browser.cjs 与 Y2_SYNC_ONLY=1 node --experimental-transform-types tests/world/workshop-browser.cjs。两种视口通过新建、切换、复制、冲突、恢复、导入导出、查看与撤销后拒绝。浏览器测试桥使用内存存储和模拟身份，未经过正式 SDK、真实成员、网络或生产数据库。
 
 正式验收前由指定构建方检查 SDK 类型与服务端打包，并在隔离空间用授权测试账号核实身份、虚假参数拒绝、跨空间隔离、撤权与双端竞争。需要另测大批量本地模型、旧库升级和浏览器存储配额。禁用分享时同时关停访问动作，保留主人修订与权限历史。
+
+补测 [动作与身份映射](../../tests/world/world-actions.test.mjs)直接调用项目处理函数，使用真实员工映射代码、模拟 viewer、内存 SQLite 以及精简的 SDK 注册与 Drizzle 接口替身。验证非本人、未知角色、代办、本地匿名、跨空间和撤权后请求不能获取平面图，获准访问的 use、edit 角色仍不能写入或读取私人档。未验证正式身份签发、参数解析或实际 ORM。云端运行 node --experimental-transform-types --test tests/world/*.test.mjs tests/{studio-layout,dispatch-policy}.test.mjs 共 99 项通过。
