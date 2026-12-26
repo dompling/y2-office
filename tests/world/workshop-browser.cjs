@@ -91,6 +91,15 @@ if(process.env.Y2_PROPOSE_ONLY==="1"){
   await press("重做");await press("进屋体验");await page.locator("canvas[data-floor='1']").waitFor();
   console.log("propose + cancel + confirm + history PASS");await page.close();continue;
 }
+if(process.env.Y2_COMMUNITY_ONLY==="1"){
+  await press("森间模板");await press("居民生活");await press("暂停");
+  await page.getByText(/社区 · 40/).click();await press("购买餐食");await press("购买餐食");
+  await page.getByText(/社区 · 32/).waitFor();await press("出门值班");await press("12×");
+  await page.getByText(/社区 · 62/).waitFor({timeout:28000});
+  await page.getByText(/安静 · 本地/).waitFor({timeout:10000});
+  await press("出门值班");await page.getByText(/今天已值班/).waitFor();
+  console.log("commute, wages, meal, dedup PASS");await page.close();continue;
+}
 if(process.env.Y2_LIFE_ONLY==="1"){
   await press("森间模板");await press("居民生活");
   await page.locator("svg circle").first().waitFor();

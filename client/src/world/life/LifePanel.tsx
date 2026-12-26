@@ -1,3 +1,4 @@
+import {Neighborhood} from "./Neighborhood";
 import {ResidentCard} from "./ResidentCard";
 import {useEffect,useRef,useState} from "react";
 import type {Preview} from "../editor/room";
@@ -51,7 +52,7 @@ export function LifePanel({preview,close,localKey}:{localKey:string;preview:Prev
         <rect key={i} x={s.x0} y={s.z0} width={s.x1-s.x0} height={s.z1-s.z0}
           fill={s.kind==="wall"?"#26463a":"#bd9267"}/>)}
       {preview.flight&&<line x1={preview.flight.low[0]} y1={preview.flight.low[1]} x2={preview.flight.high[0]} y2={preview.flight.high[1]} stroke="#779085" strokeWidth={.85}/>}
-      {sim.people.filter(q=>q.floor===floor).map(q=><g key={q.id} transform={`translate(${q.at.join(" ")})`}
+      {sim.people.filter(q=>q.floor===floor&&(!q.trip||q.trip.phase==="出门")).map(q=><g key={q.id} transform={`translate(${q.at.join(" ")})`}
         onClick={()=>{setFocus(q.id);follow.current=true;}}>
         <circle r=".31" fill={q.id===focus?"#c65630":"#186462"} stroke="#fff" strokeWidth=".04"/>
         <text y="-.44" textAnchor="middle" fontSize=".39" fill="#173834">{q.name}</text>
@@ -65,6 +66,7 @@ export function LifePanel({preview,close,localKey}:{localKey:string;preview:Prev
     <nav>{needs.map(k=><button key={k} onClick={()=>sim.direct(p.id,k)}>{k} {Math.round(p.levels[k])}</button>)}
       <button onClick={()=>sim.direct(p.id,p.hold?"自主":"接管")}>{p.hold?"恢复自主":"接管"}</button></nav>
     <small>本地模拟 · 点击需求安排活动。接管会停止自主行动。生活进度随本机世界独立保存，与真实员工和任务无关。{saveMessage}</small>
+    <Neighborhood key={"trip"+focus} sim={sim} id={focus} save={()=>{save();render(n=>n+1);}}/>
     <ResidentCard key={focus} sim={sim} id={focus} save={()=>{save();render(n=>n+1);}}/>
     <details><summary>生活记录 · {sim.log.length}</summary>{sim.log.map((s,i)=><div key={i}>{s}</div>)}</details>
   </>;

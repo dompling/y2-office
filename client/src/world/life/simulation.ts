@@ -1,3 +1,4 @@
+import {ledger,settle,type Ledger,type Trip} from "./community";
 import {profile,bonds,type Profile} from "./profiles";
 import type {Point} from "../domain/blueprint";
 import type {Preview} from "../editor/room";
@@ -7,14 +8,14 @@ import {route} from "../runtime/route";
 export const names=["安静","多啦A","Hana","Ziggy","恒恒","Gemini","大宝"];
 export const needs=["精力","饱腹","社交"] as const;
 export type Need=typeof needs[number];
-type Status="空闲"|"寻路"|"楼梯"|"休息"|"用餐"|"交谈"|"工作"|"接管";
+type Status="空闲"|"寻路"|"楼梯"|"休息"|"用餐"|"交谈"|"工作"|"接管"|"通勤"|"值班";
 type Claim=NonNullable<ReturnType<ReturnType<typeof seating>["reserve"]>>;
 type Person={
-  profile:Profile;id:number;name:string;at:Point;floor:number;status:Status;reason:string;
+  trip?:Trip;profile:Profile;id:number;name:string;at:Point;floor:number;status:Status;reason:string;
   levels:Record<Need,number>;path:Point[];target:Seat|null;claim:Claim|null;
   remaining:number;next:Point[]|null;manual:Need|null;hold:boolean;
 };
-export type LifeSave={version:1;minutes:number;updated:number;relationships?:number[][];people:{levels:Record<Need,number>;profile?:Profile}[]};
+export type LifeSave={version:1;book?:Ledger;minutes:number;updated:number;relationships?:number[][];people:{levels:Record<Need,number>;profile?:Profile}[]};
 const clamp=(x:number)=>Math.max(0,Math.min(100,x));
 const xz=([x,,z]:[number,number,number]):Point=>[x,z];
 function activity(s:Seat):Need{
@@ -29,6 +30,7 @@ export function life(v:Preview,save?:LifeSave,clock=Date.now()){
   const {parcel,flight,navigation}=v,leases=seating(parcel);
   const start=xz(parcel.spawn.at);
   const log:string[]=[];
+  const book=ledger(save?.version===1?save.book:undefined);
   let elapsed=0,minutes=480,closed=false,stairUser=-1;
   const people:Person[]=names.map((name,id)=>({
     profile:profile(),id,name,at:[...start],floor:0,status:"空闲",reason:"等待安排",path:[],target:null,claim:null,
@@ -90,13 +92,27 @@ export function life(v:Preview,save?:LifeSave,clock=Date.now()){
     for(const k of needs)p.levels[k]=clamp(p.levels[k]-dt*(k==="饱腹" ? .22 : .16));
     if(p.hold)return;
     p.remaining=Math.max(0,p.remaining-dt);
+    const trip=p.trip;
+    if(trip&&trip.phase!=="出门"){
+      trip.remaining=Math.max(0,trip.remaining-dt);
+      if(trip.remaining===0){
+        if(trip.phase==="通勤"){trip.phase="值班";p.status="值班";trip.remaining=24;event(p,"到达"+trip.to);}
+        else if(trip.phase==="值班"){
+          if(settle(book,p.id,trip.day,"shift")){p.profile.experience++;event(p,"完成值班 +30");}
+          trip.phase="返程";trip.remaining=6;p.status="通勤";
+        }else{
+          delete p.trip;p.status="空闲";p.reason="已返回住宅";event(p,"返回住宅");
+        }
+      }
+      return;
+    }
     if(p.status==="空闲"){if(!p.remaining)plan(p);return;}
-    if(!p.claim||!p.target||p.claim.expires<=elapsed*1000){release(p);return;}
+    if(!trip&&(!p.claim||!p.target||p.claim.expires<=elapsed*1000)){release(p);return;}
     if(p.status==="楼梯"){
       const t=1-p.remaining/2.6;
       p.at=flight!.point(((p.floor?1-t:t)-.5)*4.4);
       if(!p.remaining){
-        p.floor=p.target.floor;p.path=p.next!;p.next=null;stairUser=-1;p.status="寻路";
+        p.floor=trip?0:p.target!.floor;p.path=p.next!;p.next=null;stairUser=-1;p.status="寻路";
       }
       return;
     }
@@ -112,10 +128,12 @@ export function life(v:Preview,save?:LifeSave,clock=Date.now()){
         if(stairUser===-1){stairUser=p.id;p.status="楼梯";p.remaining=2.6;}
         return;
       }
-      if(!leases.sit(p.claim,elapsed*1000)){release(p);return;}
+      if(trip){trip.phase="通勤";trip.remaining=6;p.status="通勤";return;}
+      if(!p.claim||!p.target||!leases.sit(p.claim,elapsed*1000)){release(p);return;}
       p.at=xz(p.target.support);p.status=p.reason==="工作时段"?"工作":action[activity(p.target)];
       p.remaining=12;event(p,p.status+" · "+p.target.item);return;
     }
+    if(!p.target)return;
     const need=activity(p.target);
     if(p.status!=="工作"&&(need!=="社交"||people.some(q=>q!==p&&q.status==="交谈"&&q.floor===p.floor)))
       p.levels[need]=clamp(p.levels[need]+dt*4);
@@ -130,6 +148,25 @@ export function life(v:Preview,save?:LifeSave,clock=Date.now()){
     }
   }
   return {
+    book,
+    commute(id:number){
+      const p=people[id],day=Math.floor(minutes/1440);
+      if(!p||closed||p.trip||p.status==="楼梯")return "暂不可出发";
+      if(book.paid[id]!>=day)return "今天已值班";
+      const at=p.claim?.occupied?xz(p.claim.seat.approach):p.at;
+      const first=route(at,p.floor?flight!.high:start,free(p.floor));
+      const second=p.floor?route(flight!.low,start,free(0)):null;
+      if(!first||p.floor&&!second)return "出口不可达";
+      p.hold=false;release(p);p.path=first;p.next=second;p.manual=null;
+      const to=p.profile.job==="研究员"||p.profile.job==="工程师"?"研究所":"商街";
+      p.trip={to,day,phase:"出门",remaining:0};p.status="寻路";p.reason="前往"+to;
+      return "已安排";
+    },
+    buyMeal(id:number){
+      const p=people[id];
+      if(closed||!p||p.trip||!settle(book,id,Math.floor(minutes/1440),"meal"))return "余额不足或今日已用餐";
+      p.levels.饱腹=clamp(p.levels.饱腹+35);return "饱腹增加 35";
+    },
     people,log,relationships,time:()=>minutes,
     tick(seconds:number){
       if(closed||!Number.isFinite(seconds)||seconds<=0)return;
@@ -141,12 +178,13 @@ export function life(v:Preview,save?:LifeSave,clock=Date.now()){
     },
     direct(id:number,request:Need|"接管"|"自主"){
       const p=people[id];if(!p||closed)return;
+      delete p.trip;
       if(p.status==="楼梯")p.at=p.floor?flight!.high:flight!.low;
       p.hold=request==="接管";release(p);p.manual=request==="自主"||request==="接管"?null:request;
       p.reason=request;event(p,request);
     },
     snapshot(updated=Date.now()):LifeSave{
-      return {version:1,minutes,updated,relationships:relationships.map(row=>row.slice()),people:people.map(p=>({levels:{...p.levels},profile:profile(p.profile)}))};
+      return {version:1,minutes,updated,book:ledger(book),relationships:relationships.map(row=>row.slice()),people:people.map(p=>({levels:{...p.levels},profile:profile(p.profile)}))};
     },
     reservations:()=>leases.count(),
     close(){closed=true;for(const p of people)release(p);leases.close();},
