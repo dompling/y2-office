@@ -1,3 +1,4 @@
+import {sky} from "./environment";
 import {Neighborhood} from "./Neighborhood";
 import {ResidentCard} from "./ResidentCard";
 import {useEffect,useRef,useState} from "react";
@@ -39,6 +40,8 @@ export function LifePanel({preview,close,localKey}:{localKey:string;preview:Prev
     return ()=>{window.clearInterval(timer);window.removeEventListener("pagehide",flush);flush();};
   },[sim,key]);
   const minute=Math.floor(sim.time()),clock=[Math.floor(minute/60)%24,minute%60].map(v=>String(v).padStart(2,"0")).join(":");
+  const [petNote,note]=useState("");
+  const env=sky(minute);
   const {x1:w,z1:d}=parcel.bounds;
   return <>
     <header><strong style={{marginRight:"auto"}}>居民生活 · 第 {Math.floor(minute/1440)+1} 天 {clock}</strong>
@@ -46,7 +49,19 @@ export function LifePanel({preview,close,localKey}:{localKey:string;preview:Prev
     <nav>{[0,1,4,12].map(s=><button key={s} aria-pressed={speed===s} onClick={()=>setSpeed(s)}>{s?s+"×":"暂停"}</button>)}
       {parcel.levels.map((l,i)=><button key={l.id} aria-pressed={floor===i} onClick={()=>{setFloor(i);follow.current=false;}}>{i+1}F</button>)}
       <button onClick={save}>保存生活</button></nav>
-    <svg viewBox={`0 0 ${w} ${d}`} aria-label="居民平面图">
+    <nav>
+      <span>{env.season}季 · {env.night?"夜晚":"白天"} · {env.weather}</span>
+      <button aria-pressed={!sim.pet.simple} onClick={()=>{sim.pet.simple=!sim.pet.simple;save();render(n=>n+1);}}>
+        {sim.pet.simple?"开启环境效果":"关闭环境效果"}</button>
+      <button onClick={()=>{note(sim.play(focus));save();render(n=>n+1);}}>陪小橘玩球</button>
+      <small>亲密 {sim.pet.bond} · {petNote||"先接管居民，每游戏小时可玩一次"}</small>
+    </nav>
+    <svg style={{background:sim.pet.simple?undefined:env.color}} viewBox={`0 0 ${w} ${d}`} aria-label="居民平面图">
+      {!sim.pet.simple&&<>
+        <circle cx={w-.72} cy=".7" r=".42" fill={env.night?"#eeeede":"#ffdb79"}/>
+        {(env.weather==="雨"||env.weather==="雪")&&Array.from({length:64},(_,i)=>
+          <line key={i} transform={`translate(${i*3.71%w} ${i*5.27%d})`} x2="-.05" y2={env.weather==="雨"?".28":".05"} stroke="white" strokeWidth=".07"/>)}
+      </>}
       {preview.outlines?.[floor]&&<polygon points={preview.outlines[floor]!.map(a=>a.map(v=>v/1000).join()).join(" ")} fill="#f5ddba"/>}
       {parcel.solids.filter(b=>b.floor===floor&&b.bottom<floor*3+1.8).map((s,i)=>
         <rect key={i} x={s.x0} y={s.z0} width={s.x1-s.x0} height={s.z1-s.z0}

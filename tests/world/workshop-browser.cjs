@@ -100,6 +100,14 @@ if(process.env.Y2_COMMUNITY_ONLY==="1"){
   await press("出门值班");await page.getByText(/今天已值班/).waitFor();
   console.log("commute, wages, meal, dedup PASS");await page.close();continue;
 }
+if(process.env.Y2_ENV_ONLY==="1"){
+  await press("森间模板");await press("居民生活");await press("暂停");
+  await press("关闭环境效果");await press("接管");await press("陪小橘玩球");await press("陪小橘玩球");
+  await page.getByText(/亲密 5 · 小橘在休息/).waitFor();
+  await press("返回建造");await press("居民生活");await press("开启环境效果");
+  await page.getByText(/亲密 5/).waitFor();
+  console.log("weather, play cooldown, reopen PASS");await page.close();continue;
+}
 if(process.env.Y2_LIFE_ONLY==="1"){
   await press("森间模板");await press("居民生活");
   await page.locator("svg circle").first().waitFor();

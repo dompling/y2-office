@@ -1,3 +1,4 @@
+import {petState,type Pet} from "./environment";
 import {ledger,settle,type Ledger,type Trip} from "./community";
 import {profile,bonds,type Profile} from "./profiles";
 import type {Point} from "../domain/blueprint";
@@ -15,7 +16,7 @@ type Person={
   levels:Record<Need,number>;path:Point[];target:Seat|null;claim:Claim|null;
   remaining:number;next:Point[]|null;manual:Need|null;hold:boolean;
 };
-export type LifeSave={version:1;book?:Ledger;minutes:number;updated:number;relationships?:number[][];people:{levels:Record<Need,number>;profile?:Profile}[]};
+export type LifeSave={version:1;pet?:Pet;book?:Ledger;minutes:number;updated:number;relationships?:number[][];people:{levels:Record<Need,number>;profile?:Profile}[]};
 const clamp=(x:number)=>Math.max(0,Math.min(100,x));
 const xz=([x,,z]:[number,number,number]):Point=>[x,z];
 function activity(s:Seat):Need{
@@ -30,6 +31,7 @@ export function life(v:Preview,save?:LifeSave,clock=Date.now()){
   const {parcel,flight,navigation}=v,leases=seating(parcel);
   const start=xz(parcel.spawn.at);
   const log:string[]=[];
+  const pet=petState(save?.version===1?save.pet:undefined);
   const book=ledger(save?.version===1?save.book:undefined);
   let elapsed=0,minutes=480,closed=false,stairUser=-1;
   const people:Person[]=names.map((name,id)=>({
@@ -167,6 +169,18 @@ export function life(v:Preview,save?:LifeSave,clock=Date.now()){
       if(closed||!p||p.trip||!settle(book,id,Math.floor(minutes/1440),"meal"))return "余额不足或今日已用餐";
       p.levels.饱腹=clamp(p.levels.饱腹+35);return "饱腹增加 35";
     },
+    pet,
+    play(id:number){
+      const p=people[id];
+      if(closed||!p||p.trip||!p.hold)return "请先接管家里的居民";
+      const now=Math.floor(minutes);
+      if(now-pet.last<60)return "小橘在休息，满一小时可再玩";
+      pet.last=now;
+      pet.bond=clamp(pet.bond+5);
+      p.levels.社交=clamp(p.levels.社交+15);
+      event(p,"陪小橘玩毛线球");
+      return "小橘很开心";
+    },
     people,log,relationships,time:()=>minutes,
     tick(seconds:number){
       if(closed||!Number.isFinite(seconds)||seconds<=0)return;
@@ -184,7 +198,7 @@ export function life(v:Preview,save?:LifeSave,clock=Date.now()){
       p.reason=request;event(p,request);
     },
     snapshot(updated=Date.now()):LifeSave{
-      return {version:1,minutes,updated,book:ledger(book),relationships:relationships.map(row=>row.slice()),people:people.map(p=>({levels:{...p.levels},profile:profile(p.profile)}))};
+      return {version:1,minutes,updated,pet:{...pet},book:ledger(book),relationships:relationships.map(row=>row.slice()),people:people.map(p=>({levels:{...p.levels},profile:profile(p.profile)}))};
     },
     reservations:()=>leases.count(),
     close(){closed=true;for(const p of people)release(p);leases.close();},
