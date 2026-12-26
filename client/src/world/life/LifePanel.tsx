@@ -1,0 +1,69 @@
+import {useEffect,useRef,useState} from "react";
+import type {Preview} from "../editor/room";
+import {life,needs,type LifeSave} from "./simulation";
+
+export function LifePanel({preview,close}:{preview:Preview;close:()=>void}){
+  const {parcel}=preview;
+  const key="y2.life.1:"+location.pathname+":"+parcel.bounds.x1+"x"+parcel.bounds.z1;
+  const [sim]=useState(()=>{
+    let saved:LifeSave|undefined;
+    try{saved=JSON.parse(localStorage.getItem(key)??"null")??undefined;}catch{/* start fresh */}
+    return life(preview,saved);
+  });
+  const [,render]=useState(0);
+  const [speed,setSpeed]=useState(1),[floor,setFloor]=useState(0),[focus,setFocus]=useState(0);
+  const [saveMessage,setSaveMessage]=useState("");
+  const follow=useRef(true);
+  const p=sim.people[focus]!;
+  function save(){
+    try{localStorage.setItem(key,JSON.stringify(sim.snapshot()));setSaveMessage("需求和时间已存本机");}
+    catch{setSaveMessage("存储不可用，仅本次有效");}
+  }
+  useEffect(()=>{
+    let last=performance.now();
+    const timer=window.setInterval(()=>{
+      const now=performance.now();
+      if(!document.hidden&&speed)sim.tick(Math.min(.4,(now-last)/1000)*speed);
+      last=now;
+      if(follow.current)setFloor(p.floor);
+      render(n=>n+1);
+    },100);
+    return ()=>window.clearInterval(timer);
+  },[sim,speed,p]);
+  useEffect(()=>{
+    const flush=()=>{try{localStorage.setItem(key,JSON.stringify(sim.snapshot()));}catch{/* explicit save reports errors */}};
+    const timer=window.setInterval(flush,15000);
+    window.addEventListener("pagehide",flush);
+    return ()=>{window.clearInterval(timer);window.removeEventListener("pagehide",flush);flush();};
+  },[sim,key]);
+  const minute=Math.floor(sim.time()),clock=[Math.floor(minute/60)%24,minute%60].map(v=>String(v).padStart(2,"0")).join(":");
+  const {x1:w,z1:d}=parcel.bounds;
+  return <>
+    <header><strong style={{marginRight:"auto"}}>居民生活 · 第 {Math.floor(minute/1440)+1} 天 {clock}</strong>
+      <button onClick={()=>{save();sim.close();close();}}>返回建造</button></header>
+    <nav>{[0,1,4,12].map(s=><button key={s} aria-pressed={speed===s} onClick={()=>setSpeed(s)}>{s?s+"×":"暂停"}</button>)}
+      {parcel.levels.map((l,i)=><button key={l.id} aria-pressed={floor===i} onClick={()=>{setFloor(i);follow.current=false;}}>{i+1}F</button>)}
+      <button onClick={save}>保存生活</button></nav>
+    <svg viewBox={`0 0 ${w} ${d}`} aria-label="居民平面图">
+      {preview.outlines?.[floor]&&<polygon points={preview.outlines[floor]!.map(a=>a.map(v=>v/1000).join()).join(" ")} fill="#f5ddba"/>}
+      {parcel.solids.filter(b=>b.floor===floor&&b.bottom<floor*3+1.8).map((s,i)=>
+        <rect key={i} x={s.x0} y={s.z0} width={s.x1-s.x0} height={s.z1-s.z0}
+          fill={s.kind==="wall"?"#26463a":"#bd9267"}/>)}
+      {preview.flight&&<line x1={preview.flight.low[0]} y1={preview.flight.low[1]} x2={preview.flight.high[0]} y2={preview.flight.high[1]} stroke="#779085" strokeWidth={.85}/>}
+      {sim.people.filter(q=>q.floor===floor).map(q=><g key={q.id} transform={`translate(${q.at.join(" ")})`}
+        onClick={()=>{setFocus(q.id);follow.current=true;}}>
+        <circle r=".31" fill={q.id===focus?"#c65630":"#186462"} stroke="#fff" strokeWidth=".04"/>
+        <text y="-.44" textAnchor="middle" fontSize=".39" fill="#173834">{q.name}</text>
+        <text y=".12" fontSize=".32" fill="white" textAnchor="middle">{q.id+1}</text>
+      </g>)}
+    </svg>
+    <nav>{sim.people.map(q=><button key={q.id} aria-pressed={q.id===focus} onClick={()=>{
+      setFocus(q.id);follow.current=true;setFloor(q.floor);
+    }}>{q.name}</button>)}</nav>
+    <div aria-live="off">{p.name} · {p.status} · {p.reason} · {p.floor+1}F</div>
+    <nav>{needs.map(k=><button key={k} onClick={()=>sim.direct(p.id,k)}>{k} {Math.round(p.levels[k])}</button>)}
+      <button onClick={()=>sim.direct(p.id,p.hold?"自主":"接管")}>{p.hold?"恢复自主":"接管"}</button></nav>
+    <small>本地模拟 · 点击需求安排活动。接管会停止自主行动。生活进度按地块尺寸保存在此浏览器，与真实员工和任务无关。{saveMessage}</small>
+    <details><summary>生活记录 · {sim.log.length}</summary>{sim.log.map((s,i)=><div key={i}>{s}</div>)}</details>
+  </>;
+}

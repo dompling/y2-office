@@ -1,3 +1,4 @@
+import {LifePanel} from "../life/LifePanel";
 import {grovePlan} from "./studio";
 import type {WorldApi} from "./Sync";
 import type {Asset} from "../domain/assets";
@@ -33,6 +34,15 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
   const [start,setStart]=useState<Point>();
   const [yaw,setYaw]=useState(0),[error,setError]=useState("");
   const [action,setAction]=useState("靠近椅子正面");
+  const [living,setLiving]=useState<ReturnType<typeof prepareBuilding>>();
+  function enterLife(){
+    try{
+      const prepared=session.prepare()!;
+      const building=prepareBuilding(snapshot.blueprint,prepared.preview);
+      if(!prepared.commit())throw Error("草稿已变更");
+      setError("");setLiving(building);
+    }catch(e){setError(message(e));}
+  }
   const [library,setLibrary]=useState(false);
   const [piece,setPiece]=useState<Asset>();
   const [moving,setMoving]=useState("");
@@ -112,6 +122,7 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
     }catch(e){setError(message(e));}
   }
   function exit(){
+    if(living){setLiving(undefined);return;}
     if(library){setLibrary(false);return;}
     if(archive){setArchive(false);return;}
     if(walking){setWalking(false);return;}
@@ -138,7 +149,7 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
       .y2-workshop svg,.y2-workshop canvas{min-height:150px;flex:1;width:100%;height:0;
         border-radius:12px;touch-action:none;background:#e6ede3}
     `}</style>
-    {library?<Library assets={plan.assets} close={()=>setLibrary(false)} choose={a=>{
+    {living?<LifePanel preview={living} close={()=>setLiving(undefined)}/>:library?<Library assets={plan.assets} close={()=>setLibrary(false)} choose={a=>{
       setPiece(a);setMoving("");setLibrary(false);setStart(undefined);setSelected("");setError("");setStairMode(false);
     }}/>:archive?<ArchivePanel api={api} plan={plan} close={()=>setArchive(false)}
       restore={blueprint=>{edit([{type:"restore",level:"L0",blueprint}]);switchLevel(0);setArchive(false);}}/>:
@@ -146,6 +157,7 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
       <button onClick={()=>setConfirmExit(false)}>继续建造</button>
       <button onClick={onExit}>清空并退出</button></header>:<>
     <header><strong style={{marginRight:"auto"}}>{plan.name} · {walking?"漫游":"自由建造"}</strong>
+      {!walking&&<button onClick={enterLife}>居民生活</button>}
       {!walking&&<button className="primary" onClick={()=>{setError("");setWalking(true);}}>进屋体验</button>}
       <button onClick={exit}>{walking?"返回编辑":"退出"}</button></header>
     {walking?<><canvas tabIndex={-1} ref={canvas} aria-label="第一人称漫游"/>

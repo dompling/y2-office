@@ -81,6 +81,18 @@ if(process.env.Y2_SYNC_ONLY==="1"){
   await page.getByLabel("导入蓝图文件").setInputFiles(file);await page.getByText(/24 m²/).waitFor();
   console.log("conflict + append + restore + JSON PASS");await page.close();continue;
 }
+if(process.env.Y2_LIFE_ONLY==="1"){
+  await press("森间模板");await press("居民生活");
+  await page.locator("svg circle").first().waitFor();
+  await press("接管");await page.locator('div[aria-live="off"]').filter({hasText:/安静 · 接管/}).waitFor();
+  await press("恢复自主");await press("12×");
+  await page.getByText(/生活记录 · [1-9]/).waitFor({timeout:20000});
+  await press("暂停");await press("2F");await press("保存生活");
+  await page.getByText(/需求和时间已存本机/).waitFor();
+  await press("返回建造");await press("居民生活");
+  await page.locator("details summary").click();await page.getByText(/恢复生活进度/).waitFor();
+  console.log("seven residents + takeover + resume PASS");await page.close();continue;
+}
 if(process.env.Y2_STUDIO_ONLY==="1"){
   await press("森间模板");await page.getByText(/3 间 · 180/).waitFor();
   assert.equal(await page.getByText("办公椅",{exact:true}).count(),6);
