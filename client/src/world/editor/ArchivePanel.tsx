@@ -1,3 +1,4 @@
+import {workshop} from "./room";
 import {Sync,type WorldApi} from "./Sync";
 import {useEffect,useState} from "react";
 import type {Blueprint} from "../domain/blueprint";
@@ -37,12 +38,24 @@ export function ArchivePanel({plan,restore,close,api,localKey}:{localKey:string;
       <button disabled={busy} onClick={()=>run(false)}>刷新版本列表</button>
       <button disabled={busy} onClick={close}>返回画布</button>
     </nav>
+    <details>
+      <summary>切换本机世界</summary>
+      <p>先保存当前草稿。新建与复制会建立独立的生活档案，保存新版本后出现在这里。</p>
+      <nav>
+        <button disabled={busy} onClick={()=>restore(workshop().read().blueprint)}>新建空地</button>
+        <button disabled={busy} onClick={()=>restore(restorePlot(plan))}>复制建筑到新世界</button>
+        {rows.filter((r,i)=>!r.localKey||rows.findIndex(t=>t.localKey===r.localKey)===i).map(r=>
+          <button key={r.version} disabled={busy} onClick={()=>{
+            try{restore(restorePlot(r.blueprint),r.localKey??"legacy-"+r.version);}catch{setError("世界损坏或不兼容");}
+          }}>打开 {r.name} #{r.version}</button>)}
+      </nav>
+    </details>
     {busy&&<p>正在读写…</p>}
     {error&&<p role="alert" style={{color:"#a73924"}}>{error}</p>}
     {result&&<p role="status">{result}</p>}
     <Sync plan={plan} api={api} restore={restore}/>
     <p>恢复只替换当前草稿，可以撤销。确认后再保存为新版本。</p>
-    {rows.map(row=><nav key={row.version} style={{padding:"8px 0",borderTop:"1px solid #cfdbcf"}}>
+    {rows.slice(0,30).map(row=><nav key={row.version} style={{padding:"8px 0",borderTop:"1px solid #cfdbcf"}}>
       <strong style={{marginRight:"auto"}}>#{row.version} · {typeof row.name==="string"?row.name:"未知"}</strong>
       <small>{new Date(Number(row.created)).toLocaleString()}</small>
       <button disabled={busy} onClick={()=>{

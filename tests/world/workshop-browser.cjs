@@ -5,6 +5,7 @@ const {buildSync}=require('esbuild');
 const app=buildSync({stdin:{resolveDir:process.cwd(),loader:"tsx",contents:`
 import {createRoot} from "react-dom/client";
 import {useState} from "react";
+import {GuestView} from "./client/src/world/editor/Sharing";
 import {WorkshopButton,WorkshopEntry,canBuildHere} from "./client/src/world/editor/entry";
 function Host(){
   const [open,setOpen]=useState(false);
@@ -12,8 +13,9 @@ function Host(){
   const [switching,setSwitching]=useState(false);
   window.switchMap=setSwitching;
   const allowed=canBuildHere({owner,active:true,switching,playable:true,paused:false,dialogue:false,webglError:false});
-  const api=window.localWorldRead?{readPrivateBlueprint:window.localWorldRead,appendPrivateBlueprint:window.localWorldWrite}:undefined;
+  const api=window.localWorldRead?{readPrivateBlueprint:window.localWorldRead,appendPrivateBlueprint:window.localWorldWrite,inspectWorldAccess:window.inspectAccess,setWorldAccess:window.changeAccess,visitWorld:window.visit}:undefined;
   return <><button onClick={()=>setOwner(true)}>主人</button>
+    {api&&!open&&<GuestView api={api}/>}
     <WorkshopButton allowed={allowed} onOpen={()=>setOpen(true)}/>
     <WorkshopEntry api={api} allowed={allowed} open={open} setOpen={setOpen}/></>;
 }
@@ -37,11 +39,17 @@ if(process.env.Y2_SYNC_ONLY==="1"){
     return resolved.url.includes("/server/src/world/")?{...resolved,format:"module-typescript"}:resolved;
   }});
   const {saveWorld,readWorld}=await import("../../server/src/world/revisions.ts");
+  const {visit,changeAccess}=await import("../../server/src/world/sharing.ts");
   hooks.deregister();
   const rows=new Map();
   const db={get:async k=>rows.get(k),latest:async()=>[...rows.values()].at(-1),
     insert:async(k,v)=>{if(rows.has(k))return false;rows.set(k,v);return true;}};
   await page.exposeFunction("localWorldRead",r=>readWorld(db,r.version));
+  let grant={epoch:0,version:0};
+  const access={current:async()=>grant,append:async g=>{grant=g;return true;},read:async v=>(await readWorld(db,v)).content};
+  await page.exposeFunction("inspectAccess",access.current);
+  await page.exposeFunction("changeAccess",r=>changeAccess(access,{isOwner:true},r.base,r.version));
+  await page.exposeFunction("visit",async()=>({drawing:await visit(access)}));
   let race=true;
   await page.exposeFunction("localWorldWrite",async r=>{
     if(race){race=false;await saveWorld(db,{...r,requestId:"0:writer-2"});}
@@ -79,7 +87,33 @@ if(process.env.Y2_SYNC_ONLY==="1"){
   await press("本机蓝图");await page.getByLabel("导入蓝图文件").setInputFiles({name:"bad.json",mimeType:"application/json",buffer:Buffer.from("{}")});
   await page.getByText(/当前草稿保留/).waitFor();
   await page.getByLabel("导入蓝图文件").setInputFiles(file);await page.getByText(/24 m²/).waitFor();
-  console.log("conflict + append + restore + JSON PASS");await page.close();continue;
+  await press("本机蓝图");await press("刷新云端基线");
+  await page.getByText(/私有分享 ·/).click();await press("查询权限");await press("确认分享 v3 给多啦A");
+  await page.getByText("已授权 v3").waitFor();
+  await page.evaluate(()=>window.switchMap(true));await press("查看受邀平面图");
+  await page.getByLabel("1F 只读平面图").waitFor();await press("关闭平面图");
+  await page.evaluate(()=>window.switchMap(false));await press(label);
+  await press("本机蓝图");await press("刷新云端基线");
+  await page.getByText(/私有分享 ·/).click();await press("查询权限");await press("撤销访问");
+  await page.getByText("未授权").waitFor();
+  await page.evaluate(()=>window.switchMap(true));await press("查看受邀平面图");
+  await page.getByText(/暂无可用的共享/).waitFor();
+  console.log("conflict + append + restore + JSON + visit + revoke PASS");await page.close();continue;
+}
+if(process.env.Y2_WORLDS_ONLY==="1"){
+  await press("示例书房");await press("本机蓝图");
+  await page.getByLabel("蓝图名").fill("松林");await press("保存新版本");
+  await page.getByText("已保存版本 1").waitFor();
+  await page.getByText("切换本机世界").click();await press("新建空地");
+  await press("本机蓝图");await page.getByLabel("蓝图名").fill("海边");await press("保存新版本");
+  await page.getByText("已保存版本 2").waitFor();
+  await page.getByText("切换本机世界").click();await press("打开 松林 #1");
+  await page.getByText(/24 m²/).waitFor();
+  await press("本机蓝图");await page.getByText("切换本机世界").click();await press("复制建筑到新世界");
+  await press("本机蓝图");await page.getByLabel("蓝图名").fill("林间");await press("保存新版本");
+  await page.getByText("已保存版本 3").waitFor();await page.getByText("切换本机世界").click();
+  assert.equal(await page.getByRole("button",{name:/打开 .* #/}).count(),3);
+  console.log("create + switch + copy PASS");await page.close();continue;
 }
 if(process.env.Y2_PROPOSE_ONLY==="1"){
   await press("示例书房");await press("摆放提案");await press("预览提案");

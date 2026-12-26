@@ -17,8 +17,13 @@ type Save={localKey:string;expected:number;name:string;plan:Blueprint};
 export function historyOnDevice(save?:Save):Promise<Revision[]>{
   return new Promise((resolve,reject)=>{
     let blocked=false;
-    const request=indexedDB.open("y2-workshop-v1:"+location.pathname,1);
-    request.onupgradeneeded=()=>request.result.createObjectStore("snapshots",{keyPath:"version"});
+    const request=indexedDB.open("y2-workshop-v1:"+location.pathname,2);
+    request.onupgradeneeded=()=>{
+      const db=request.result;
+      const store=db.objectStoreNames.contains("snapshots")?request.transaction!.objectStore("snapshots"):
+        db.createObjectStore("snapshots",{keyPath:"version"});
+      store.createIndex("world","localKey");
+    };
     request.onerror=()=>reject(request.error);
     request.onblocked=()=>{blocked=true;reject(Error("请先关闭其他蓝图页面"));};
     request.onsuccess=()=>{
@@ -36,11 +41,25 @@ export function historyOnDevice(save?:Save):Promise<Revision[]>{
           if(current&&rows.length<30){
             rows.push(current.value);current.continue();return;
           }
+          // Include the last revision of every older world, without loading all models.
+          const index=store.index("world");
+          const seen=new Set(rows.map(r=>r.localKey));
+          const worlds=index.openKeyCursor(null,"nextunique");
+          worlds.onsuccess=()=>{
+            const cursor=worlds.result;
+            if(!cursor)return;
+            const name=String(cursor.key);
+            if(!seen.has(name)){
+              const newest=index.openCursor(name,"prev");
+              newest.onsuccess=()=>{if(newest.result)rows.push(newest.result.value);};
+            }
+            cursor.continue();
+          };
           if(!save)return;
           try{
             const row=nextRevision(rows[0]?.version??0,save.expected,save.name,save.plan);
             row.localKey=save.localKey;
-            store.add(row);rows=[row,...rows.slice(0,29)];
+            store.add(row);rows=[row,...rows];
           }catch(e){reason=e;tx.abort();}
         };
       }catch(e){reject(e);}

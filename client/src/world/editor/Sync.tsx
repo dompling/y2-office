@@ -1,9 +1,10 @@
+import {Sharing,type SharingApi} from "./Sharing";
 import {useRef,useState} from "react";
 import type {Blueprint} from "../domain/blueprint";
 import {privateDraft} from "../../../../server/src/world/validate";
 import type {Request} from "../../../../server/src/world/revisions";
 
-export type WorldApi={
+export type WorldApi=SharingApi & {
   readPrivateBlueprint:(args:{version:number})=>Promise<{version:number;content:string;created:number}>;
   appendPrivateBlueprint:(args:Request)=>Promise<{version:number;status:"saved"|"replayed"|"conflict"}>;
 };
@@ -73,6 +74,7 @@ export function Sync({plan,api,restore}:{plan:Blueprint;api?:WorldApi;restore:(p
           onClick={()=>write(target)}>将旧版另存为最新</button>
       </>}
     </nav>}
+    {api&&!!base&&<Sharing api={api} target={target}/> }
     <p aria-live="polite">{busy?"正在处理…":message}</p>
     <small>导出含本机导入的模型。云端仅接受不含本机模型的草稿，保存不会发布场景。</small>
   </section>;
