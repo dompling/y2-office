@@ -555,7 +555,6 @@ export const lumenStationMap: OfficeMapPlugin = {
       "r": 0.72
     }
   ],
-  "sceneActivities": { entry:"greet", core:"point", rocket:"photo", control:"point", lab:"point", lounge:"chat", gate:"greet" },
   "zones": [
     {
       "id": "entry",

@@ -2,6 +2,7 @@ import {deferCoveredStartupDraw,showStartup,finishStartup,describeAsset,StartupP
 import { beginLounger,advanceLounger,requestLoungerExit,sampleLounger,validateLoungerPlan,LOUNGER_CLIPS,type LoungerPlan,type LoungerState,type LoungerClip,type LoungerPhase } from "./engine/loungerMotion";
 import { supportedStationAction } from "./engine/stationPose";
 import { resolveSceneActivity, SCENE_ACTIVITY_CLIP } from "./engine/sceneActivity";
+import { sceneActivitiesForMap } from "./maps/sceneActivities.config";
 import { exclusiveStation, stationsConflict } from "./engine/stationOccupancy";
 import type { AutonomyCommand, AutonomyMap, AutonomyReceipt, AutonomyScene } from "./AutonomyPanel";
 // Y2 事务所 scene engine — game-style, map-plugin driven.
@@ -2637,7 +2638,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         // for (sip at cafe, photo at lookout, greet at entry...) instead
         // of idling. Real seat/work actions keep their own clips.
         if (a.action === "stand" && status !== "offline") {
-          const act = resolveSceneActivity(mapPlugin.sceneActivities, st.zone);
+          const act = resolveSceneActivity(sceneActivitiesForMap(mapPlugin.id), st.zone);
           a.actionClip = SCENE_ACTIVITY_CLIP[act];
           a.actionUntil = performance.now() + Math.min(a.hold, 6) * 1000;
           if (act === "chat") a.chatUntil = performance.now() + Math.min(a.hold, 6) * 1000;

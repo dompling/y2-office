@@ -247,11 +247,7 @@ export interface OfficeMapPlugin {
   circles: MapCircleCollider[];
   stair?: MapStair;
   zones: MapZone[];
-  /** Scene activities people can do, keyed by zone id. Characters
-   * arriving at a stand station in that zone perform the configured
-   * activity clip. New maps declare their own; unlisted zones fall
-   * back to zone-name semantics in engine/sceneActivity. */
-  sceneActivities?: Record<string, "sip"|"photo"|"chat"|"greet"|"cheer"|"point">;
+  /** Scene activities live in ./sceneActivities.config.ts keyed by map id. */
   hotspots: MapHotspot[];
   /**
    * Node-name substrings hidden in god view (roof / exterior shell /

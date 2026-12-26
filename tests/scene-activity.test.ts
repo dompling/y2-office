@@ -11,3 +11,11 @@ test("scene zones map to activities on every map",()=>{
   expect(sceneActivityForZone("hammock")).toBe("chat");
   expect(sceneActivityForZone("unknown-new-map-zone")).toBe("chat");
 });
+import {SCENE_ACTIVITIES,sceneActivitiesForMap} from "../client/src/maps/sceneActivities.config";
+test("config file covers all maps and zones",()=>{
+  expect(Object.keys(SCENE_ACTIVITIES).sort()).toEqual(["lumen-station","qingyu-island","y2-office"]);
+  expect(sceneActivitiesForMap("qingyu-island")?.cafe).toBe("sip");
+  expect(sceneActivitiesForMap("lumen-station")?.rocket).toBe("photo");
+  expect(sceneActivitiesForMap("y2-office")?.coffee).toBe("sip");
+  expect(sceneActivitiesForMap("future-map")).toBeUndefined();
+});
