@@ -8,7 +8,7 @@ import type {WorldApi} from "./Sync";
 import type {Asset} from "../domain/assets";
 import {PolyApiContext} from "../furniture/PolyStore";
 import {Library} from "../furniture/Library";
-import {assetName,dimensions,pickItem} from "../furniture/catalog";
+import {assetName,catalog,dimensions,pickItem} from "../furniture/catalog";
 import {useEffect,useLayoutEffect,useMemo,useRef,useState} from "react";
 import {uses,type Point} from "../domain/blueprint";
 import type {Command} from "../domain/draft";
@@ -16,6 +16,10 @@ import {rectangle,adjust,selectPart,assignUse,draw,outline,sample,segment,worksh
 import {copyStorey,prepareBuilding} from "./storeys";
 import {ArchivePanel} from "./ArchivePanel";
 import {mountWalk} from "./view";
+import {createPortal} from "react-dom";
+import {BuildSurface} from "./BuildSurface";
+import {buildRoom} from "./roomBuilder";
+import {inside} from "./topology";
 
 const tools={wall:"画墙",door:"装门",window:"开窗",chair:"放椅",adjust:"调整",use:"用途",erase:"拆除"};
 const instructions={
@@ -29,13 +33,21 @@ const instructions={
 };
 const message=(e:unknown)=>e instanceof Error?e.message:"无法更新草稿";
 export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
-  const modal=useRef<HTMLDialogElement>(null),canvas=useRef<HTMLCanvasElement>(null);
+  const screen=useRef<HTMLElement>(null),canvas=useRef<HTMLCanvasElement>(null);
+  const [planar,setPlanar]=useState(false),[orbit,setOrbit]=useState(false),[palette,setPalette]=useState(false);
+  // Some touch engines suppress the compatibility click after a captured
+  // canvas drag. A short, stationary toolbar tap must still select its tool.
+  // Never turn a scrolling/dragging gesture into a command, and de-dupe the
+  // compatibility click if the engine does deliver it.
+  const toolbarTap=useRef<{id:number;x:number;y:number;button:HTMLButtonElement}|undefined>(undefined);
+  const touchClick=useRef<{button:HTMLButtonElement;x:number;y:number;until:number}|undefined>(undefined);
+  const pendingTap=useRef<{button:HTMLButtonElement;timer:number}|undefined>(undefined);
   const [session]=useState(workshop);
   const [snapshot,setSnapshot]=useState(()=>session.read());
   const [tool,setTool]=useState<Tool>("wall");
   const [selected,setSelected]=useState("");
   const [use,setUse]=useState<typeof uses[number]>("客厅");
-  const [box,quick]=useState(false),[step,snap]=useState(250),[repeat,stamp]=useState(false);
+  const [box,quick]=useState(true),[step,snap]=useState(250),[repeat,stamp]=useState(false);
   const [start,setStart]=useState<Point>();
   const [yaw,setYaw]=useState(0),[error,setError]=useState("");
   const [action,setAction]=useState("靠近椅子正面");
@@ -83,12 +95,19 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
     try{edit(adjust(l,selected,{length,height}));}catch(e){setError(message(e));}
   }
   const room=useMemo(()=>{try{return outline(l);}catch{return null;}},[l]);
-  useEffect(()=>{
-    const d=modal.current!;
-    d.showModal();
-    const reset=()=>keys.current.clear();
-    window.addEventListener("blur",reset);
-    return ()=>{window.removeEventListener("blur",reset);d.close();};
+  // A top-level Space mode, not a dialog. Escape the HUD's stacking context
+  // and keep the previous scene mounted (its existing buildingOpen pause flag).
+  useLayoutEffect(()=>{
+    const root=screen.current!;
+    const previous=document.activeElement instanceof HTMLElement?document.activeElement:undefined;
+    const siblings=[...document.body.children].filter((el):el is HTMLElement=>el instanceof HTMLElement&&el!==root&&!el.inert);
+    const overflow=document.body.style.overflow;
+    siblings.forEach(el=>{el.inert=true;});
+    document.body.style.overflow="hidden";root.focus({preventScroll:true});
+    const reset=()=>keys.current.clear();window.addEventListener("blur",reset);
+    return ()=>{window.removeEventListener("blur",reset);siblings.forEach(el=>{el.inert=false;});
+      document.body.style.overflow=overflow;if(pendingTap.current)window.clearTimeout(pendingTap.current.timer);
+      pendingTap.current=undefined;previous?.focus({preventScroll:true});};
   },[]);
   useEffect(()=>{
     if(!walking)return;
@@ -137,7 +156,7 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
       if(stairMode)return placeStair(to);
       if(box){
         if(!start&&!dragged){setStart(at);setError("");return;}
-        edit(rectangle(l,at,to));quick(false);setTool("door");return;
+        edit(planar?rectangle(l,at,to):buildRoom(plan,l,at,to));quick(false);setTool(planar?"door":"adjust");return;
       }
       if(tool==="adjust"){
         const id=selectPart(l,at);
@@ -151,6 +170,11 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
       }
       if(tool==="use"){edit(assignUse(l,to,use));return;}
       if(tool==="wall"&&!start&&!dragged){setStart(at);setError("");return;}
+      if(!planar&&tool==="chair"){
+        if(!room||!inside(room.points,to[0]/1000,to[1]/1000))throw Error("请把椅子放在房间里");
+        const asset=plan.assets.find(a=>a.id==="demo-chair")!;
+        placement(plan,l,room.points,{asset,id:"",yaw},to);
+      }
       const next=edit(draw(l,tool,to,at,yaw));
       if(tool==="wall"){
         try{outline(next);setTool("door");}catch{setStart(to);}
@@ -161,9 +185,9 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
       setError(message(e));
     }
   }
-  // Removing a contextual button can leave the modal without a keyboard target.
+  // Removing a contextual button can leave the screen without a keyboard target.
   useLayoutEffect(()=>{
-    if(modal.current?.open&&document.activeElement===document.body)modal.current.focus({preventScroll:true});
+    if(screen.current&&document.activeElement===document.body)screen.current.focus({preventScroll:true});
   });
   function exit(){
     if(renovating){renovate(false);return;}
@@ -177,11 +201,57 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
     if(!upper&&!l.walls.length&&!l.items.length)onExit();
     else setConfirmExit(!confirmExit);
   }
-  return <PolyApiContext.Provider value={api}><dialog ref={modal} aria-label="自由建造" className="y2-workshop"
-    onCancel={e=>{e.preventDefault();exit();}}
+  const toolbarTouch=!walking&&!archive&&!library&&!living&&!renovating&&!proposing&&!confirmExit;
+  const direct=!planar&&!group.open&&toolbarTouch;
+  function chooseAsset(asset:Asset){
+    cancel();setPiece(asset);setYaw(0);setPalette(false);
+  }
+  function togglePlan(){
+    cancel();setPalette(false);setOrbit(false);setPlanar(!planar);setTool(planar?"adjust":"wall");
+    if(planar&&!l.walls.length)quick(true);
+  }
+  return createPortal(<PolyApiContext.Provider value={api}><main ref={screen} tabIndex={-1} aria-label="自由建造"
+    data-testid="world-build-screen" className={"y2-workshop"+(direct?" world-build-full":"")}
+    onPointerDownCapture={e=>{
+      if(!toolbarTouch||e.pointerType!=="touch")return;
+      touchClick.current=undefined;
+      const button=(e.target as Element).closest("button");
+      if(button instanceof HTMLButtonElement&&!button.disabled)toolbarTap.current={id:e.pointerId,x:e.clientX,y:e.clientY,button};
+      else toolbarTap.current=undefined;
+    }}
+    onPointerMoveCapture={e=>{const tap=toolbarTap.current;if(tap?.id===e.pointerId&&Math.hypot(e.clientX-tap.x,e.clientY-tap.y)>8)toolbarTap.current=undefined;}}
+    onPointerCancelCapture={()=>{toolbarTap.current=undefined;}}
+    onPointerUpCapture={e=>{
+      const tap=toolbarTap.current;toolbarTap.current=undefined;
+      if(!toolbarTouch||e.pointerType!=="touch"||!tap||tap.id!==e.pointerId||tap.button.disabled||
+         Math.hypot(e.clientX-tap.x,e.clientY-tap.y)>8||document.elementFromPoint(e.clientX,e.clientY)?.closest("button")!==tap.button)return;
+      // Preserve ordinary trusted browser clicks. Only synthesize an activation
+      // when a complete stationary touch has no compatibility click.
+      if(pendingTap.current)window.clearTimeout(pendingTap.current.timer);
+      const x=e.clientX,y=e.clientY;
+      pendingTap.current={button:tap.button,timer:window.setTimeout(()=>{
+        pendingTap.current=undefined;
+        if(!tap.button.isConnected||tap.button.disabled)return;
+        touchClick.current={button:tap.button,x,y,until:performance.now()+600};tap.button.click();
+      },75)};
+    }}
+    onClickCapture={e=>{
+      const native=e.nativeEvent as MouseEvent&{pointerType?:string;sourceCapabilities?:{firesTouchEvents:boolean}};
+      if(pendingTap.current?.button.contains(e.target as Node)){
+        window.clearTimeout(pendingTap.current.timer);pendingTap.current=undefined;
+      }
+      const recent=touchClick.current;
+      if(recent&&performance.now()<recent.until&&native.isTrusted&&e.detail>0&&
+         (native.pointerType==="touch"||native.sourceCapabilities?.firesTouchEvents)&&
+         (recent.button.contains(e.target as Node)||Math.hypot(e.clientX-recent.x,e.clientY-recent.y)<12)){
+        e.preventDefault();e.stopPropagation();touchClick.current=undefined;
+      }
+    }}
+    onPointerDown={e=>e.stopPropagation()} onPointerUp={e=>e.stopPropagation()} onWheel={e=>e.stopPropagation()}
     onKeyDown={e=>{
       e.stopPropagation();
       const k=e.key.toLowerCase();
+      if(k==="escape"){e.preventDefault();exit();return;}
       if(!walking&&!archive&&!library&&!living&&!renovating&&!proposing&&!confirmExit&&
         !(e.target instanceof HTMLInputElement||e.target instanceof HTMLSelectElement||e.target instanceof HTMLTextAreaElement)){
         if(group.open&&!e.metaKey&&!e.ctrlKey&&!e.altKey&&group.nudge(e.key)){e.preventDefault();return;}
@@ -192,10 +262,35 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
       if(walking&&["w","a","s","d","e"].includes(k)){e.preventDefault();if(!e.repeat)keys.current.add(k);}
     }} onKeyUp={e=>{e.stopPropagation();if(e.key.toLowerCase()!=="e")keys.current.delete(e.key.toLowerCase());}}>
     <style>{`
-      .y2-workshop[open]{margin:auto;width:min(94vw,920px);height:94dvh;max-height:94dvh;
-        background:#f7f6ef;color:#203937;border:0;border-radius:18px;display:flex;flex-direction:column;
-        padding:12px;gap:9px;font:14px/1.45 system-ui;pointer-events:auto;overflow:auto}
-      .y2-workshop::backdrop{background:#0c2529cc}
+      .y2-workshop{position:fixed;inset:0;z-index:100000;box-sizing:border-box;width:100%;height:100dvh;
+        max-width:none;max-height:none;margin:0;background:#f7f6ef;color:#203937;border:0;border-radius:0;
+        display:flex;flex-direction:column;padding:max(8px,env(safe-area-inset-top)) max(8px,env(safe-area-inset-right))
+        max(8px,env(safe-area-inset-bottom)) max(8px,env(safe-area-inset-left));gap:8px;
+        font:14px/1.45 system-ui;pointer-events:auto;overflow:auto;outline:none;isolation:isolate;overscroll-behavior:contain;}
+      .y2-workshop.world-build-full{overflow:hidden;background:#badbdc;}
+      .world-build-full>header,.world-build-full>.world-build-tools,.world-build-full>.world-build-caption{z-index:2;position:relative;}
+      .world-build-full>header{background:#fbfaf2ed;padding:7px 9px;border-radius:12px;max-width:fit-content;box-shadow:0 3px 15px #20393724;}
+      .world-build-full>.world-build-stage{position:absolute;inset:0;z-index:0;}
+      .world-build-full>.world-build-stage>canvas{display:block;width:100%;height:100%;border-radius:0;min-height:0;touch-action:none;}
+      .world-build-full>.world-build-tools{margin-top:auto;align-self:center;width:min(100%,820px);max-height:38dvh;overflow:auto;background:#fbfaf2ed;
+        padding:8px;box-sizing:border-box;border-radius:14px;box-shadow:0 4px 24px #20393730;display:grid;gap:5px;overscroll-behavior:contain;}
+      .world-build-full>.world-build-caption{background:#fbfaf2ed;border-radius:10px;padding:4px 9px;align-self:center;max-width:100%;}
+      .world-build-reset{position:absolute;right:max(10px,env(safe-area-inset-right));top:max(84px,calc(env(safe-area-inset-top) + 76px));}
+      .world-build-ghost{position:absolute;top:25%;left:50%;transform:translateX(-50%);background:#fffbeeeb;color:#174842;
+        font-weight:700;padding:4px 9px;border-radius:8px;pointer-events:none;white-space:nowrap;max-width:92%;white-space:normal;}
+      .world-build-full details{padding:4px;background:#eaece0;border-radius:7px;}
+      .world-build-full summary{cursor:pointer;font-weight:700;padding:4px;}
+      .world-build-full .furniture-palette{flex-wrap:nowrap;overflow-x:auto;padding:3px 0;scrollbar-width:thin}
+      .world-build-full .furniture-palette button{flex:none;}
+      .world-build-full .material-strip{display:flex;gap:8px;align-items:center;flex-wrap:wrap;}
+      .world-build-full .material-strip select{max-width:145px;background:#f3f7ed;border:1px solid #839b8d;border-radius:9px;padding:7px;color:#203937;}
+      @media(max-width:600px){
+        .world-build-full>.world-build-tools{max-height:36dvh;padding:5px;border-radius:10px;gap:4px;}
+        .world-build-full>header{width:100%;max-width:none;box-sizing:border-box;}
+        .world-build-full>header strong{font-size:12px;}
+        .world-build-full>.world-build-caption{font-size:11px;line-height:1.35;}
+        .world-build-full .build-tools{flex-wrap:nowrap;overflow-x:auto;}
+      }
       .y2-workshop header,.y2-workshop nav{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
       .y2-workshop button{background:#e1e9df;color:#174842;padding:9px 12px;border-radius:11px;
         font-weight:650;touch-action:none;user-select:none}
@@ -205,6 +300,19 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
       @media(max-width:600px){
         .y2-workshop .build-tools{flex-wrap:wrap;gap:4px}
         .y2-workshop .build-tools button{flex:1 0 auto;padding:7px 9px;min-height:40px}
+      }
+      .y2-workshop.world-build-full .build-tools{flex-wrap:nowrap;overflow-x:auto;}
+      .y2-workshop.world-build-full .build-tools button{flex:none;touch-action:manipulation;}
+      @media(min-width:801px){
+        .world-build-full>.world-build-tools{position:absolute;left:max(8px,env(safe-area-inset-left));top:74px;bottom:auto;
+          margin-top:0;align-self:auto;width:min(25vw,340px);max-height:calc(100dvh - 126px);}
+        .y2-workshop.world-build-full .build-tools{flex-wrap:wrap;overflow:visible;}
+        .world-build-full>.world-build-caption{margin-top:auto;}
+      }
+      @media(max-width:600px){
+        .y2-workshop.world-build-full>header strong{flex-basis:100%;font-size:12px;}
+        .y2-workshop.world-build-full>header button{flex:1;font-size:12px;padding:8px 6px;min-height:42px;}
+        .world-build-reset{top:max(114px,calc(env(safe-area-inset-top) + 106px));}
       }
       .y2-workshop button:disabled{opacity:.55}
       .y2-workshop svg,.y2-workshop canvas{min-height:150px;flex:1;width:100%;height:0;
@@ -221,11 +329,12 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
       confirmExit?<header><strong>退出会丢弃未保存的更改，保留本机版本</strong>
       <button onClick={()=>setConfirmExit(false)}>继续建造</button>
       <button onClick={onExit}>清空并退出</button></header>:<>
-    <header><strong style={{marginRight:"auto"}}>{plan.name} · {walking?"漫游":"自由建造"}</strong>
+    <header><strong style={{marginRight:"auto"}}>{plan.name} · {walking?"漫游":direct?"全屏建造":"自由建造"}</strong>
       {group.open&&<><button onClick={()=>history("undo")}>撤销</button><button onClick={()=>history("redo")}>重做</button></>}
       {!walking&&!group.open&&<button onClick={enterLife}>居民生活</button>}
       {!walking&&!group.open&&<button className="primary" onClick={()=>{setError("");setWalking(true);}}>进屋体验</button>}
-      <button onClick={exit}>{walking?"返回编辑":group.open?"返回":"退出"}</button></header>
+      {!walking&&!group.open&&<button onClick={togglePlan}>{planar?"三维建造":"二维平面图"}</button>}
+      <button onClick={()=>walking||group.open?exit():(!upper&&!l.walls.length&&!l.items.length?onExit():setConfirmExit(true))}>{walking?"返回编辑":group.open?"返回":"退出"}</button></header>
     {walking?<><canvas tabIndex={-1} ref={canvas} aria-label="第一人称漫游"/>
       <nav>{([["a","左转"],["w","前进"],["s","后退"],["d","右转"]] as const).map(([key,title])=>
         <button key={key} onPointerDown={e=>{e.currentTarget.setPointerCapture(e.pointerId);keys.current.add(key);}}
@@ -234,12 +343,22 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
         <button className="primary" disabled={action==="靠近椅子正面"||action==="楼梯通行中"} onClick={()=>keys.current.add("e")}>{action}</button>
       </nav><small>点椅子自动入座 · 拖动画面环顾 · 按住屏幕按钮或 WASD 移动 · E 交互 · 靠近梯口上下楼</small>
     </>:<>
-      {group.open?group.controls:<>
-      <nav>
+      <div className="world-build-tools">{group.open?group.controls:<>
+      {direct&&<nav className="build-tools" aria-label="三维快捷工具">
+        <button aria-pressed={orbit} onClick={()=>{cancel();setOrbit(!orbit);}}>{orbit?"结束镜头操作":"镜头"}</button>
+        <button aria-pressed={palette} onClick={()=>{setOrbit(false);setPalette(!palette);}}>家具</button>
+        {!upper&&!l.walls.length&&!l.items.length&&<button onClick={()=>{edit([{type:"restore",level:"L0",blueprint:grovePlan()}]);switchLevel(0);setTool("adjust");setOrbit(false);}}>森间模板</button>}
+        {!upper&&!l.walls.length&&!l.items.length&&<button onClick={()=>{edit(sample());switchLevel(0);setTool("adjust");}}>示例书房</button>}
+        <button onClick={()=>history("undo")}>撤销</button><button onClick={()=>history("redo")}>重做</button>
+      </nav>}
+      {direct&&palette&&<nav className="furniture-palette" aria-label="现有本地家具">
+        {catalog.map(v=><button key={v.asset.id} onClick={()=>chooseAsset(v.asset)}>{v.name}</button>)}
+      </nav>}
+      <details open={!direct?true:undefined}><summary>{direct?"楼层、蓝图及更多工具":"高级工具"}</summary><nav>
         <button disabled={!room} onClick={()=>{clearPiece();renovate(true);}}>三维装修</button>
         <button disabled={!room} onClick={()=>setProposing(true)}>摆放提案</button>
         <button onClick={()=>setLibrary(true)}>免费家具</button>
-        <button disabled={!l.items.length} onClick={()=>{cancel();group.reset(true);}}>多选家具</button>
+        <button disabled={!l.items.length} onClick={()=>{cancel();setPlanar(true);group.reset(true);}}>多选家具</button>
         <button onClick={()=>setArchive(true)}>本机蓝图</button>
         <button aria-pressed={floor===0} onClick={()=>switchLevel(0)}>一层</button>
         {upper?<><button aria-pressed={floor===1} onClick={()=>switchLevel(1)}>二层</button>
@@ -248,17 +367,17 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
             {stair&&<button onClick={()=>edit([{type:"stair",level:"L0",stair:null}])}>拆除楼梯</button>}</>}
           {floor===1&&<button onClick={()=>{edit([{type:"upper",level:"L0",floor:null}]);switchLevel(0);}}>移除二层和楼梯</button>}
         </>:<button disabled={!room} onClick={addFloor}>复制到二层</button>}
-      </nav>
+      </nav></details>
       <nav className="build-tools">
-        {!l.walls.length&&<button aria-pressed={box} onClick={()=>{cancel();quick(true);}}>矩形房间</button>}
+        {(direct||!l.walls.length)&&<button aria-pressed={box} onClick={()=>{cancel();setOrbit(false);quick(true);}}>矩形房间</button>}
         {(Object.keys(tools) as Tool[]).map(k=><button key={k} aria-pressed={!piece&&mode===k}
-        onClick={()=>{clearPiece();quick(false);setStairMode(false);setTool(k);setSelected("");setStart(undefined);setError("");}}>{tools[k]}</button>)}
+        onClick={()=>{clearPiece();setOrbit(false);quick(false);setStairMode(false);setTool(k);setSelected("");setStart(undefined);setError("");}}>{tools[k]}</button>)}
 
-        <button onClick={()=>history("undo")}>撤销</button><button onClick={()=>history("redo")}>重做</button>
-        {!upper&&!l.walls.length&&!l.items.length&&<button onClick={()=>{
+        {!direct&&<><button onClick={()=>history("undo")}>撤销</button><button onClick={()=>history("redo")}>重做</button></>}
+        {!direct&&!upper&&!l.walls.length&&!l.items.length&&<button onClick={()=>{
           edit([{type:"restore",level:"L0",blueprint:grovePlan()}]);switchLevel(0);setTool("adjust");
         }}>森间模板</button>}
-        {!upper&&!l.walls.length&&!l.items.length&&<button onClick={()=>{edit(sample());switchLevel(0);setTool("erase");}}>示例书房</button>}
+        {!direct&&!upper&&!l.walls.length&&!l.items.length&&<button onClick={()=>{edit(sample());switchLevel(0);setTool("erase");}}>示例书房</button>}
       </nav>
       {(piece||mode==="chair"||start||box)&&<nav className="build-tools">
         <button onClick={cancel}>取消操作</button>
@@ -278,9 +397,19 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
         {cut&&<><button onClick={()=>resize(size,cut.height-100)}>降低</button>
           <span>高 {cut.height/1000} m</span><button onClick={()=>resize(size,cut.height+100)}>加高</button></>}
       </nav>}
-      <div role="status">{error?<span role="alert" style={{color:"#a73924"}}>{error}</span>:piece?(moving?"移动":"摆放")+assetName(piece)+" · 点选空位或拖到目标，红框不能放":box?"拖出房间或点选两个对角，松手后自动切换装门":stairMode?"点击楼梯中心，两层均需预留 5 × 1.1 米，箭头指向上层":instructions[tool]}</div>
-      </>}
-      <PlanSurface group={group.open?group:undefined} key={width+"/"+depth} tool={[snapshot.revision,floor,mode,group.action,start?.join(),piece?.id,moving,yaw,step].join("/")}
+      {direct&&room&&<div className="material-strip">
+        <label>地板 <select aria-label="切换地板材质" value={l.floorFinish??"oak"} onChange={e=>{try{edit([{type:"finish",level:l.id,finish:e.target.value}]);}catch(e){setError(message(e));}}}>
+          {["oak","walnut","stone","terracotta","slate"].map((v,i)=><option key={v} value={v}>{["浅橡木","胡桃木","浅石灰","陶土砖","青石砖"][i]}</option>)}
+        </select></label>
+        <label>墙色 <select aria-label="切换墙面颜色" value={l.wallpaper?.color??"#f4dfbc"} onChange={e=>{try{edit([{type:"wallpaper",level:l.id,value:{pattern:l.wallpaper?.pattern??"plain",color:e.target.value}}]);}catch(e){setError(message(e));}}}>
+          {["#f4dfbc","#5184ae","#e4e6da","#b4513c"].map((v,i)=><option key={v} value={v}>{["奶油","雾蓝","浅灰","陶红"][i]}</option>)}
+        </select></label>
+      </div>}
+      <div role="status">{error?<span role="alert" style={{color:"#a73924"}}>{error}</span>:piece?(moving?"移动":"摆放")+assetName(piece)+" · 点选空位或拖到目标，红框不能放":box?(direct?"直接拖出房间 · 可贴着旧墙扩建，自动共享墙及开门":"拖出房间或点选两个对角，松手后自动切换装门"):stairMode?"点击楼梯中心，两层均需预留 5 × 1.1 米，箭头指向上层":instructions[tool]}</div>
+      </>}</div>
+      {direct?<BuildSurface plan={plan} revision={snapshot.revision} l={l} floor={floor} mode={mode as Exclude<typeof mode,"batch">}
+        start={start} active={active} orbit={orbit} step={step} choose={choose} finish={finish} onError={setError}
+        resetKey={[mode,start?.join(),active?.id,active?.asset.id,yaw,orbit,step].join("/")}/>:<PlanSurface group={group.open?group:undefined} key={width+"/"+depth} tool={[snapshot.revision,floor,mode,group.action,start?.join(),piece?.id,moving,yaw,step].join("/")}
         plan={plan} l={l} loop={room?.points} mode={mode} start={start} active={active}
         step={step} finish={finish} choose={choose}>
         <defs><pattern id="plot-grid" width="500" height="500" patternUnits="userSpaceOnUse">
@@ -322,9 +451,9 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
         {floor===0&&<text x={plan.spawn.at[0]} y={plan.spawn.at[1]} textAnchor="middle" fontSize="280" fill="#155e53">▲ 起点</text>}
         {start&&<circle cx={start[0]} cy={start[1]} r="140" fill="#dc622f"/>}
         {group.open&&group.overlay}
-      </PlanSurface>
-      <small>{room?room.rooms.length+" 间 · "+room.area+" m²（墙中线）":width/1000+" × "+depth/1000+" 米"} · 每格 0.5 米 · 双指或滚轮缩放，点百分比复位 · 橙门蓝窗 · 请手动保存到本机</small>
+      </PlanSurface>}
+      <small className="world-build-caption">{room?room.rooms.length+" 间 · "+room.area+" m²（墙中线）":width/1000+" × "+depth/1000+" 米"} · 每格 0.5 米 · {direct?"右拖环绕 · 双指平移/缩放":"双指或滚轮缩放，点百分比复位"} · 橙门蓝窗 · 请手动保存到本机</small>
     </>}
     </>}
-  </dialog></PolyApiContext.Provider>;
+  </main></PolyApiContext.Provider>,document.body);
 }

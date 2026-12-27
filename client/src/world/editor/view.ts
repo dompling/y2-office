@@ -36,8 +36,9 @@ export function buildScene({parcel,flight,outlines}:Preview,points:Point[]){
     mesh.name=roof?"roof":"deck";scene.add(mesh);
   }
   const loops=outlines??[points];
-  loops.forEach((loop,i)=>slab(loop,i*3));
-  slab(loops[loops.length-1]!,loops.length*3,true);
+  loops.forEach((loop,i)=>{if(loop.length>=3)slab(loop,i*3);});
+  const roofLoop=loops[loops.length-1];
+  if(roofLoop&&roofLoop.length>=3)slab(roofLoop,loops.length*3,true);
   if(flight){
     const east=flight.axis==="x";
     for(let i=0;i<18;i++){
@@ -58,7 +59,7 @@ export function buildScene({parcel,flight,outlines}:Preview,points:Point[]){
     const wall=box(scene,(s.x0+s.x1)/2,(s.bottom+s.top)/2,(s.z0+s.z1)/2,
       s.x1-s.x0,s.top-s.bottom,s.z1-s.z0,s.x1-s.x0>.12?0xfff1d6:0xdce5d9);
     wall.material=papers[s.floor]??wall.material;
-    wall.userData.floor=s.floor;
+    wall.userData.floor=s.floor;wall.userData.wall=s.id;
     wall.name="wall";
   }
   const models=new Map<string,ReturnType<typeof createPiece>>();

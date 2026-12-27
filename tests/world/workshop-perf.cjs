@@ -42,7 +42,7 @@ async function bundle(options) {
       return {loader: kind === "decor" ? "tsx" : "ts", contents: instrument(fs.readFileSync(file, "utf8"), kind)};
     });
   }};
-  const result = await require("esbuild").build({...options, plugins: [plugin]});
+  const result = await require("esbuild").build({...options, plugins: [...(options.plugins??[]),plugin]});
   assert.equal(seen.size, 2, "missing workshop probe");
   return result.outputFiles[0].text;
 }
@@ -200,8 +200,8 @@ async function measure(page, app, config, profile, out, game) {
   if (game) {
     const [w,h] = profile.isMobile ? [340,300] : [900,360];
     await page.addScriptTag({content: app});
-    await page.addStyleTag({content: 'dialog canvas{width:'+w+'px!important;height:'+h+'px!important;min-height:'+h+'px!important;flex:none!important}'});
-    for (const label of ["主人","自由建造 · 试验","森间模板","居民生活","1F"]) await press(label);
+    await page.addStyleTag({content: '.y2-workshop canvas{width:'+w+'px!important;height:'+h+'px!important;min-height:'+h+'px!important;flex:none!important}'});
+    for (const label of ["主人","自由建造 · 试验","二维平面图","森间模板","居民生活","1F"]) await press(label);
     out.canvas = await page.locator('canvas[data-scene="home"][data-floor="1"]').evaluate(c => {
       const gl = c.getContext("webgl2") || c.getContext("webgl");
       const ext = gl.getExtension("WEBGL_debug_renderer_info");
@@ -250,7 +250,7 @@ async function run(chromium, options) {
   const app = await bundle(options);
   let browser;
   try {
-    browser = await chromium.launch({channel:"chrome", headless:!config.headed});
+    browser = await chromium.launch({...(process.env.CHROME?{executablePath:process.env.CHROME,args:["--no-sandbox","--use-gl=angle","--use-angle=swiftshader","--enable-unsafe-swiftshader"]}:{channel:"chrome"}), headless:!config.headed});
     report.host.chrome = browser.version();
     for (let n = 1; n <= config.rounds; n++) {
       for (const mobile of [false,true]) {

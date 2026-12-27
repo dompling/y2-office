@@ -1,7 +1,7 @@
 const {chromium}=require('playwright-core'), assert=require('node:assert/strict');
-const {buildSync}=require('esbuild');
+const {build}=require('esbuild');
 // Run in a scratch checkout with React, Three.js, esbuild and playwright-core.
-// The test shell supplies only host state. Button, gate and dialog are production code.
+// The test shell supplies only host state. Button, gate and fullscreen mode are production code.
 const options={stdin:{resolveDir:process.cwd(),loader:"tsx",contents:`
 import {createRoot} from "react-dom/client";
 import {useState} from "react";
@@ -20,11 +20,11 @@ function Host(){
     <WorkshopEntry api={api} allowed={allowed} open={open} setOpen={setOpen}/></>;
 }
 createRoot(document.getElementById("root")).render(<Host/>);
-`},jsx:'automatic',jsxImportSource:'react',bundle:true,write:false};
+`},jsx:'automatic',jsxImportSource:'react',bundle:true,write:false,plugins:[require("./browser-fields.cjs")]};
 (async()=>{
 if(process.env.Y2_PERF_ONLY==="1")return require("./workshop-perf.cjs").run(chromium,options);
-const app=buildSync(options).outputFiles[0].text;
-const browser=await chromium.launch({channel:"chrome",headless:process.env.Y2_HEADED!=="1"});
+const app=(await build(options)).outputFiles[0].text;
+const browser=await chromium.launch({...(process.env.CHROME?{executablePath:process.env.CHROME,args:["--no-sandbox","--use-gl=angle","--use-angle=swiftshader","--enable-unsafe-swiftshader"]}:{channel:"chrome"}),headless:process.env.Y2_HEADED!=="1"});
 try{
 console.log(browser.version());
 for(const mobile of [false,true]){
@@ -69,7 +69,14 @@ if(process.env.Y2_SYNC_ONLY==="1"){
   });
 }
 await page.addScriptTag({content:app});
-const press=async name=>{const b=page.getByRole("button",{name,exact:true});await (mobile?b.tap():b.click())};
+const press=async name=>{
+  const b=page.getByRole("button",{name,exact:true});await (mobile?b.tap():b.click());
+  if(mobile)await page.waitForTimeout(90);
+  if(name==="自由建造 · 试验"){
+    const plan=page.getByRole("button",{name:"二维平面图",exact:true});await (mobile?plan.tap():plan.click());
+    await page.getByRole("button",{name:"三维建造",exact:true}).waitFor();if(mobile)await page.waitForTimeout(90);
+  }
+};
 async function grid(x,y){
 const p=await page.locator('svg').evaluate((svg,[x,y])=>{const p=new DOMPoint(x*500,y*500).matrixTransform(svg.getScreenCTM());return [p.x,p.y]},[x,y]);
 if(mobile) await page.touchscreen.tap(...p);else await page.mouse.click(...p);
@@ -80,12 +87,12 @@ assert.equal(await page.getByText(label).count(),0);
 await press("主人");await press(label);
 await page.locator("svg").waitFor();
 await page.evaluate(()=>window.switchMap(true));
-await page.locator("dialog").waitFor({state:"detached"});
+await page.getByTestId("world-build-screen").waitFor({state:"detached"});
 assert.equal(await page.getByText(label).count(),0);
 await page.evaluate(()=>window.switchMap(false));
 await press(label);
 await page.locator("svg").waitFor();
-console.log(mobile?'mobile':'pc',await page.locator('dialog').evaluate(d=>[d.clientWidth,d.scrollWidth,d.clientHeight,d.scrollHeight]));
+console.log(mobile?'mobile':'pc',await page.getByTestId('world-build-screen').evaluate(d=>[d.clientWidth,d.scrollWidth,d.clientHeight,d.scrollHeight]));
 if(process.env.Y2_GROUP_ONLY==="1"){
   page.setDefaultTimeout(18000);
   const svg=page.getByLabel("建造平面图");
@@ -505,7 +512,7 @@ if(mobile){const r=await forward.boundingBox();const cdp=await page.context().ne
 else{await page.keyboard.down('w');await page.getByText("坐下",{exact:true}).waitFor({timeout:8000});await page.keyboard.up('w')}
 await press("坐下");await page.getByText('起身',{exact:true}).waitFor();await press("起身");await page.getByText('坐下',{exact:true}).waitFor();
 await press("返回编辑");await press("重做");await press("进屋体验");await page.getByText(/无法进屋/).waitFor();
-await press('退出');await press('继续建造');await press('退出');await press('清空并退出');await page.locator("dialog").waitFor({state:"detached"});console.log('partitions PASS');
+await press('退出');await press('继续建造');await press('退出');await press('清空并退出');await page.getByTestId("world-build-screen").waitFor({state:"detached"});console.log('partitions PASS');
 await press(label);
 for(const p of [[2,0],[14,0],[14,11],[2,11],[2,0]])await grid(...p);
 await grid(8,11);await press("复制到二层");

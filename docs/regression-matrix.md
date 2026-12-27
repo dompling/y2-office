@@ -151,3 +151,6 @@ MODE=world 实际7模型原生点击场景人物而非DOM测试键，验证显�
 - 运行 bun test tests/texture-pipeline-audit.test.mjs 和 node scripts/texture-pipeline-audit.mjs audit client/src/assets。真实交付GLB与独立图片报告MIME/尺寸/hash/channel/source index/budget/原-压缩差异，不自动补图或修改资产。
 - staged manifest preflight 默认 activationReady=false；伪造hash、不合规DFD色域/normal/ORM通道、截断/重叠范围、错MIME/source index、可选扩展没有PNG/JPEG fallback、未知字段/路径越界/跨语义复用均拒绝。合成KTX2头部仅测试结构，不冒称转码。
 - 激活KTX2须单独真实GPU/Muse双端验证、实际模板/贴图/decoder权限、失败fallback和资源/性能；不允许改CSP绕过、不降低既有合并门槛。详见 docs/texture-pipeline.md。
+
+### Y2 World · 全屏建造新增回归
+基线 `b36da25` 的建造仍是弹窗限制空间；新版独立候选以 [WORLD-UI-001、WORLD-BUILD-001、WORLD-UI-002](world/25-fullscreen-building.md#回归-id-与可执行入口) 约束全屏实际画布、两房共墙真实门/导航、触屏工具短点及捏合取消、旧二维房间建造历史。每轮改入口、镜头、手势、蓝图需重新执行相关 World 单元及 PC/手机实际浏览器场景；正式SDK/真机不因软件WebGL通过而自动判绿。商店暂停期间不运行商店及混合商店测试。
