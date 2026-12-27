@@ -80,6 +80,62 @@ await page.evaluate(()=>window.switchMap(false));
 await press(label);
 await page.locator("svg").waitFor();
 console.log(mobile?'mobile':'pc',await page.locator('dialog').evaluate(d=>[d.clientWidth,d.scrollWidth,d.clientHeight,d.scrollHeight]));
+if(process.env.Y2_CONSTRUCT_ONLY==="1"){
+  page.setDefaultTimeout(18000);
+  const svg=page.getByLabel("建造平面图");
+  const box=()=>svg.evaluate(s=>[s.viewBox.baseVal.x,s.viewBox.baseVal.width]);
+  await press("示例书房");await press("调整");
+  await press("免费家具");await press("琴叶盆栽");await press("选好去摆放");
+  await svg.scrollIntoViewIfNeeded();
+  const r=await svg.boundingBox(),cx=r.x+r.width/2,cy=r.y+r.height/2;
+  if(mobile){
+    const session=await page.context().newCDPSession(page);
+    const send=(type,touchPoints)=>session.send("Input.dispatchTouchEvent",{type,touchPoints});
+    const points=d=>[{id:1,x:cx-d,y:cy},{id:2,x:cx+d,y:cy}];
+    await send("touchStart",points(38));await send("touchMove",points(77));await send("touchEnd",[]);
+  }else{
+    await page.mouse.move(cx,cy);await page.mouse.wheel(0,-90);
+  }
+  await page.waitForFunction(()=>document.querySelector("svg").viewBox.baseVal.width<8399);
+  const zoomed=await box();
+  assert.equal(await svg.getByText("琴叶盆栽").count(),0);
+  await press("平移");
+  await page.mouse.move(cx,cy);await page.mouse.down();await page.mouse.move(cx+34,cy,{steps:4});await page.mouse.up();
+  assert.ok((await box())[0]<zoomed[0]);
+  await press("视图复位");assert.deepEqual(await box(),[-200,8400]);
+  await press("取消操作");
+  await page.evaluate(()=>{
+    const listen=HTMLCanvasElement.prototype.addEventListener;
+    window.rendererStarts=0;
+    HTMLCanvasElement.prototype.addEventListener=function(type,...args){
+      if(type==="webglcontextlost"&&this.getAttribute("aria-label")==="拖动家具")window.rendererStarts++;
+      return listen.call(this,type,...args);
+    };
+  });
+  await press("三维装修");
+  const c=page.getByLabel("拖动家具");
+  async function ground(x,z){
+    await c.scrollIntoViewIfNeeded();
+    const b=await c.boundingBox(),unit=Math.min(b.width/9,b.height/8);
+    const coords=[b.x+b.width/2+(x-4)*unit,b.y+b.height/2+(z-3.5)*unit*.928477];
+    await (mobile?page.touchscreen.tap(...coords):page.mouse.click(...coords));
+  }
+  await press("建隔墙");await ground(5.5,1);await page.getByText(/橙点为起点/).waitFor();
+  await ground(5.5,5);await page.getByText("待建 · 带门隔墙").waitFor();
+  await page.screenshot({path:mobile?"divider-mobile.png":"divider-desktop.png"});
+  await press("放弃预览");
+  await ground(5.5,1);await ground(5.5,5);await press("应用装修");
+  await press("拆隔墙");await ground(5.5,2);await press("应用装修");
+  await press("撤销装修");
+  assert.equal(await page.evaluate(()=>window.rendererStarts),1);
+  await press("添加家具");await press("琴叶盆栽");await press("选好去摆放");
+  await ground(2,2);await press("应用装修");await press("返回建造");
+  await page.getByText(/2 间 · 24/).waitFor();
+  await svg.getByText("琴叶盆栽").waitFor();
+  await press("撤销");assert.equal(await svg.getByText("琴叶盆栽").count(),0);
+  console.log("zoom, pan, no phantom placement, divider preview, removal, undo, 3D placement PASS");
+  await page.close();continue;
+}
 if(process.env.Y2_BUILD_ONLY==="1"){
   page.setDefaultTimeout(15000);
   const svg=page.getByLabel("建造平面图"),touch=mobile?await page.context().newCDPSession(page):null;

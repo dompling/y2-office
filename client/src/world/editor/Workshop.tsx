@@ -266,7 +266,7 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
           <span>高 {cut.height/1000} m</span><button onClick={()=>resize(size,cut.height+100)}>加高</button></>}
       </nav>}
       <div role="status">{error?<span role="alert" style={{color:"#a73924"}}>{error}</span>:piece?(moving?"移动":"摆放")+assetName(piece)+" · 点选空位或拖到目标，红框不能放":box?"拖出房间或点选两个对角，松手后自动切换装门":stairMode?"点击楼梯中心，两层均需预留 5 × 1.1 米，箭头指向上层":instructions[tool]}</div>
-      <PlanSurface key={[snapshot.revision,floor,mode,start?.join(),piece?.id,moving,yaw,step].join("/")}
+      <PlanSurface key={width+"/"+depth} tool={[snapshot.revision,floor,mode,start?.join(),piece?.id,moving,yaw,step].join("/")}
         plan={plan} l={l} loop={room?.points} mode={mode} start={start} active={active}
         step={step} finish={finish} choose={choose}>
         <defs><pattern id="plot-grid" width="500" height="500" patternUnits="userSpaceOnUse">
@@ -308,7 +308,7 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
         {floor===0&&<text x={plan.spawn.at[0]} y={plan.spawn.at[1]} textAnchor="middle" fontSize="280" fill="#155e53">▲ 起点</text>}
         {start&&<circle cx={start[0]} cy={start[1]} r="140" fill="#dc622f"/>}
       </PlanSurface>
-      <small>{room?room.rooms.length+" 间 · "+room.area+" m²（墙中线）":width/1000+" × "+depth/1000+" 米"} · 每格 0.5 米 · 橙门蓝窗 · 请手动保存到本机</small>
+      <small>{room?room.rooms.length+" 间 · "+room.area+" m²（墙中线）":width/1000+" × "+depth/1000+" 米"} · 每格 0.5 米 · 双指或滚轮缩放，点百分比复位 · 橙门蓝窗 · 请手动保存到本机</small>
     </>}
     </>}
   </dialog>;
