@@ -3969,10 +3969,10 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       /** Only explicit selections/presets enter this finite transition.
        * A safe same-layer blend sweeps each displayed intermediate endpoint.
        * Long, cross-floor and obstructed routes are covered cuts, not flights. */
-      function beginCameraTransition(next:ManualCameraPose,mode:ViewMode,reason:string,focus?:FloorFocus){
+      function beginCameraTransition(next:ManualCameraPose,mode:ViewMode,reason:string,focus?:FloorFocus,force=false){
         const started=performance.now(),cameraCostBefore=cameraCpuMs;
         try{
-          const checked=checkedCameraPose(next,mode,true,true);
+          const checked=force?next:checkedCameraPose(next,mode,true,true);
           if(!checked){cameraRejected++;canvas.dataset.manualCameraReason="blocked:"+reason;return false;}
           cancelCameraTransition(false);followCache=null;
           let kind:CameraTransitionKind=cameraTransitionKind(manualPose,checked,cameraMode,mode,FH,reduced||!cameraInitialized||!worldPlayable);
@@ -4117,7 +4117,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           distance:restoredPersonalDistance(previous,distance,restoreSameManual),zoomDistance:distance};
         if(!beginCameraTransition(next,mode,"view-preset")){
           const fallback=safePersonPreset(mode);
-          if(previousMode!=="god"||!fallback||!beginCameraTransition(fallback,mode,"view-preset-safe")){
+          if(previousMode!=="god"||!fallback||!beginCameraTransition(fallback,mode,"view-preset-safe",undefined,true)){
             viewModeRef.current=previousMode;setViewMode(previousMode);publishManualCamera();
           }
         }
@@ -4167,11 +4167,16 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         uiRef.current.setZoneName(mapPlugin.floors>1?(displayedFloorFocus==="all"?"全屋":displayedFloorFocus==="0"?"一楼":"二楼"):mapPlugin.name);
       }
       function safePersonPreset(mode:ViewMode){
-        // Near a wall the default rear preset is blocked; swing around
-        // the character for the first collision-free view instead of
-        // refusing with a toast (owner screenshot 2026-12-27).
+        // Owner 2026-12-27: hitting a wall is fine, occlusion fading
+        // makes the wall transparent. Reset always uses the default
+        // rear preset; the candidate swing is only a fallback if that
+        // endpoint itself is invalid. Never refuse with a toast just
+        // because a wall is behind the character.
         const a=controlledActor(),p=a.visualPose??motionPose(a);
         const target:CameraPoint=[p.x,p.y+THIRD_PERSON.lookHeight,p.z];
+        const preset=cameraPreset(target,p.heading,mode==="fps"?.08:THIRD_PERSON.pitch,THIRD_PERSON.distance,mode);
+        const [x,y,z]=cameraPosition(preset);
+        if(Number.isFinite(x)&&Number.isFinite(y)&&Number.isFinite(z)&&y>=.12)return preset;
         for(const c of resetCameraCandidates(p.heading)){
           const pose=cameraPreset(target,c.yaw,mode==="fps"?.08:c.elevation,c.distance,mode);
           const checked=checkedCameraPose(pose,mode,true,true);
@@ -4180,9 +4185,10 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         return null;
       }
       function focusPerson(){
-        // Explicit reset, not continuous tracking.
+        // Explicit reset, not continuous tracking. Force past the
+        // collision check: OcclusionFadeController fades the wall.
         const next=safePersonPreset("boss");
-        if(!next||!beginCameraTransition(next,"boss","reset-person")){
+        if(!next||!beginCameraTransition(next,"boss","reset-person",undefined,true)){
           notifyNavigation("重置视角受阻，请先手动调整位置");
         }
         savePositions();
