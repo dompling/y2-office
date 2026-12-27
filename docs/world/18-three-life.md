@@ -37,4 +37,4 @@
 - [角色与拾取](../../client/src/world/life/actors.ts)以自制程序化关节和实例化网格表现七位居民，不使用外部角色资源。步伐随移动距离变化，楼梯按已有行走高度插值。接管仍为暂停自主行为。切换建造需退出生活，再进入按新建筑重新规划，尚未实现边走边装修。独立床位、完整就寝流程、进食接触精度、人与人动态避让、跨模式连续位置和高精细骨骼动作待做。
 - [云端回归](../../tests/world/three-life.test.mjs)通过 105 项中的 6 项新增检查，涵盖楼层剖面、楼梯与座位、外出隐藏、合批拾取、整张沙发互斥、用餐道具。运行 node --experimental-transform-types --test tests/world/*.test.mjs tests/{studio-layout,dispatch-policy}.test.mjs。
 - Y2 Mac Chrome 159，1366×850 与 390×844 触控模拟，独立组件严格类型检查通过。运行 Y2_THREE_ONLY=1 node tests/world/workshop-browser.cjs。两组通过视图、切层、接管、模拟上下文丢失回退、重开与跟随小睡。截图为隔离组件画布，经缩放和 JPEG 转换。所截一楼样本绘制调用由初版 215 降至 96，包含剖面和合批调整。未测帧时间分位、GPU 内存和真实移动硬件，不能据此通过性能门槛。
-- 当前状态为草稿。W15–W20 仅规划。未接正式 SDK 或真实员工，未合并、未发布。
+- 当前状态为草稿。[W15–W20 首批记录](19-expansion.md)另列。未接正式 SDK 或真实员工，未合并、未发布。
