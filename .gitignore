@@ -27,3 +27,8 @@ audits/
 # 系统文件
 .DS_Store
 .bun-cache/
+
+# TypeScript incremental state (see tsconfig.base.json and both project configs)
+/.tsbuildinfo
+/client/.tsbuildinfo.client
+/server/.tsbuildinfo.server
