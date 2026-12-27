@@ -1,7 +1,7 @@
 import {useState} from "react";
 import {deviceModel,suggest} from "./decision";
 import type {Life} from "./actors";
-export function Advisor({sim,id}:{sim:Life;id:number}){
+export function Advisor({sim,id,refresh}:{sim:Life;id:number;refresh:()=>void}){
   const [idea,set]=useState<Awaited<ReturnType<typeof suggest>>>(),[busy,wait]=useState(false);
   const p=sim.people[id]!;
   return <details>
@@ -15,7 +15,7 @@ export function Advisor({sim,id}:{sim:Life;id:number}){
       {idea&&<>
         <span>{idea.source} · 补充{idea.need}</span>
         <button disabled={!!p.trip||p.hold||p.status==="楼梯"} onClick={()=>{
-          if(!p.trip&&!p.hold&&p.status!=="楼梯")sim.direct(id,idea.need);
+          if(!p.trip&&!p.hold&&p.status!=="楼梯"){sim.direct(id,idea.need);refresh();}
           set(undefined);
         }}>安排活动</button>
         <button onClick={()=>set(undefined)}>忽略建议</button>

@@ -18,9 +18,25 @@ export function finishDeck(scene:T.Scene,{parcel}:Preview){
     const finishName=parcel.levels[floor]?.finish;
     const tones=finishName==="walnut"?["#956748","#a47a58","#aa805c","#9d7554"]:
       finishName==="stone"?["#c5c7c4","#d2d4cf","#d9d9d3","#cdceca"]:["#eed5af","#ebcda4","#f0d7b2","#ecd1ac"];
-    for(let j=0;j<d*4;j++)for(let i=0;i<w/1.8+1;i++){
+    const stone=finishName==="stone",sx=stone ? .75:1.8,sz=stone ? .75:.25;
+    for(let j=0;j<d/sz;j++)for(let i=0;i<w/sx+1;i++){
+      const x=i*sx-(stone?0:(j%3)*.6),z=j*sz;
       ctx.fillStyle=tones[(i*7+j*5+i*j)%4]!;
-      ctx.fillRect(i*1.8-(j%3)*.6,j*.25,1.79,.241);
+      ctx.fillRect(x,z,sx-.012,sz-.012);
+      ctx.fillStyle="#fff8ed55";ctx.fillRect(x,z,sx-.012,.016);
+      if(!stone){
+        ctx.fillStyle="#61381a16";
+        ctx.fillRect(x+.14+((j*13+i*7)%9)*.09,z+.065,.73,.017);
+        ctx.fillRect(x+.23,z+.18,.45+(j%5)*.11,.015);
+      }
+    }
+    for(const wall of parcel.solids){
+      if(wall.kind!=="wall"||wall.floor!==floor||wall.bottom>floor*3+.05)continue;
+      ctx.fillStyle="#482a1609";
+      for(let k=1;k<=6;k++){
+        const pad=k*.037;
+        ctx.fillRect(wall.x0-pad,wall.z0-pad,wall.x1-wall.x0+2*pad,wall.z1-wall.z0+2*pad);
+      }
     }
     const pieces=parcel.furniture.filter(f=>f.floor===floor);
     for(const {asset,at:[x,,z],yaw} of pieces){
@@ -33,6 +49,9 @@ export function finishDeck(scene:T.Scene,{parcel}:Preview){
       if(asset.id==="loungesofa")ctx.translate(0,.55);
       ctx.fillStyle=lounge?"#598e83":"#9cbbb0";
       ctx.fillRect(-width/2,-depth/2,width,depth);
+      ctx.fillStyle="#f9e5b945";
+      for(let u=.35;u<width-.3;u+=.21)for(const side of [-1,1])
+        ctx.fillRect(u-width/2,side*(depth/2-.32)-.04,.09,.08);
       ctx.lineWidth=.045;ctx.strokeStyle="#eee1bf";
       for(const t of [.1,.19])ctx.strokeRect(t-width/2,t-depth/2,width-2*t,depth-2*t);
       ctx.restore();

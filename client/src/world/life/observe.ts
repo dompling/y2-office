@@ -16,18 +16,20 @@ export function observe(canvas:HTMLCanvasElement,v:Preview,sim:Life,lens:Lens,se
   world.scene.add(cast.display);
   const light=daylight(world.scene,v);
   let town:ReturnType<typeof district>|undefined;
-  let last="",width=0,height=0,frame=0,previous=-1;
+  let ratio=0,last="",width=0,height=0,frame=0,previous=-1;
   function draw(){
     frame=requestAnimationFrame(draw);
     if(document.hidden)return;
     const {floor,focus,zoom,angle}=lens;
     const cw=canvas.clientWidth||1,ch=canvas.clientHeight||1;
     const target=sim.people[focus]!;
-    const stamp=[lens.community,sim.pet.simple,sim.time(),floor,focus,zoom,angle,cw,ch,target.status,sim.log[0]].join("/");
+    const look=target.profile.look;
+    const stamp=[look?.hair,look?.face,look?.coat,lens.community,sim.pet.simple,sim.time(),floor,focus,zoom,angle,cw,ch,target.status,sim.log[0]].join("/");
     if(stamp===last)return;
     last=stamp;
-    if(width!==cw||height!==ch){
-      width=cw;height=ch;renderer.setPixelRatio(Math.min(devicePixelRatio,1.5));renderer.setSize(width,height,false);
+    const scale=Math.min(devicePixelRatio,sim.pet.simple?1:1.5);
+    if(width!==cw||height!==ch||ratio!==scale){
+      width=cw;height=ch;ratio=scale;renderer.setPixelRatio(scale);renderer.setSize(width,height,false);
     }
     if(lens.community){
       town??=district(sim);

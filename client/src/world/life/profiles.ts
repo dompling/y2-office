@@ -1,8 +1,22 @@
 export const jobs=["自由职业","设计师","工程师","研究员","店员"] as const;
 export const likes=["安静","热闹","咖啡"] as const;
-export type Profile={job:typeof jobs[number];likes:typeof likes[number];notes:string[];experience:number};
-export function profile(data?:Profile):Profile{
+export const styles={
+  hair:["短发","丸子头","齐耳发","侧分"],
+  face:["圆脸","鹅蛋脸","宽脸"],
+  coat:["朱红","松绿","蜂蜜","靛蓝","藤紫","湖蓝","陶土"]
+} as const;
+export type Look=Record<keyof typeof styles,number>;
+export function appearance(id:number,data?:Look):Look{
+  function read(k:keyof Look){
+    const n=data?.[k],count=styles[k].length;
+    return n!==undefined&&Number.isInteger(n)&&n>=0&&n<count?n:id%count;
+  }
+  return {hair:read("hair"),face:read("face"),coat:read("coat")};
+}
+export type Profile={look?:Look;job:typeof jobs[number];likes:typeof likes[number];notes:string[];experience:number};
+export function profile(data?:Profile,id=0):Profile{
   return {
+    ...(data?.look?{look:appearance(id,data.look)}:{}),
     job:data&&jobs.includes(data.job)?data.job:jobs[0],
     likes:data&&likes.includes(data.likes)?data.likes:likes[0],
     notes:Array.isArray(data?.notes)?data.notes.filter(v=>typeof v==="string").slice(0,10).map(v=>v.slice(0,80)):[],

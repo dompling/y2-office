@@ -56,7 +56,13 @@ if(process.env.Y2_SYNC_ONLY==="1"){
     return saveWorld(db,r);
   });
 }
-await page.addScriptTag({content:app});
+const perf=process.env.Y2_PERF_ONLY==="1";
+const marker="renderer.render(world.scene, camera);";
+if(perf)assert.ok(app.includes(marker));
+await page.addScriptTag({content:perf?app.replace(marker,marker+`
+  const {render,memory}=renderer.info;
+  window.sample?.(render.calls,render.triangles,memory.geometries,memory.textures);
+`):app});
 const press=async name=>{const b=page.getByRole("button",{name,exact:true});await (mobile?b.tap():b.click())};
 async function grid(x,y){
 const p=await page.locator('svg').evaluate((svg,[x,y])=>{const p=new DOMPoint(x*500,y*500).matrixTransform(svg.getScreenCTM());return [p.x,p.y]},[x,y]);
@@ -74,6 +80,35 @@ await page.evaluate(()=>window.switchMap(false));
 await press(label);
 await page.locator("svg").waitFor();
 console.log(mobile?'mobile':'pc',await page.locator('dialog').evaluate(d=>[d.clientWidth,d.scrollWidth,d.clientHeight,d.scrollHeight]));
+if(perf){
+  page.setDefaultTimeout(30000);
+  const [w,h]=mobile?[340,300]:[900,360];
+  await page.addStyleTag({content:`dialog canvas{width:${w}px!important;height:${h}px!important;min-height:${h}px!important;flex:none!important}`});
+  await press("森间模板");await press("居民生活");await press("1F");
+  const view=page.locator("canvas[data-floor]");
+  await view.waitFor();
+  console.log("renderer",await view.evaluate(c=>{const gl=c.getContext("webgl2"),ext=gl.getExtension("WEBGL_debug_renderer_info");return ext?gl.getParameter(ext.UNMASKED_RENDERER_WEBGL):"unknown"}));
+  const result=await view.evaluate(c=>new Promise(resolve=>{
+    const dt=[],peak=[0,0,0,0];let last,n=0;
+    window.sample=(...counts)=>{
+      const now=performance.now();
+      if(n++>=20){
+        dt.push(now-last);
+        counts.forEach((x,i)=>peak[i]=Math.max(peak[i],x));
+      }
+      last=now;
+      if(dt.length===120){
+        delete window.sample;
+        dt.sort((a,b)=>a-b);
+        resolve({pixels:[c.width,c.height],peak,ms:[59,113,118].map(i=>+dt[i].toFixed(2))});
+      }
+    };
+  }),null,{timeout:90000});
+  console.log("perf",JSON.stringify(result));
+  await press("暂停");
+  await view.screenshot({path:mobile?"mobile.png":"scene.png"});
+  await page.close();continue;
+}
 if(process.env.Y2_DECOR_ONLY==="1"){
   await press("森间模板");await press("免费家具");await press("单人床");await press("选好去摆放");
   await grid(4,20);await press("三维装修");
@@ -180,6 +215,13 @@ if(process.env.Y2_THREE_ONLY==="1"){
   assert.ok(Number(await view.getAttribute("data-calls"))>0);
   await press("Hana");await press("跟近");
   await page.locator('canvas[data-focus="Hana"]').waitFor();
+  const snapshot=()=>view.screenshot({timeout:20000});
+  const original=await snapshot();
+  await page.getByText(/Hana 的游戏档案/).click();
+  await page.getByLabel("衣色",{exact:true}).selectOption("4");
+  
+  await page.getByText(/Hana 的游戏档案/).click();
+  assert.ok(!original.equals(await snapshot()),"paused wardrobe should redraw");
   await press("接管");await press("平面图");await page.getByLabel("居民平面图").waitFor();
   await press("三维观察");await view.waitFor();
   await page.locator('div[aria-live="off"]').filter({hasText:/Hana · 接管/}).waitFor();
@@ -223,12 +265,19 @@ if(process.env.Y2_LIFE_ONLY==="1"){
   await page.getByText(/安静 的游戏档案/).click();
   await page.getByLabel("职业",{exact:true}).selectOption("工程师");
   await page.getByLabel("偏好",{exact:true}).selectOption("咖啡");
+  await page.getByLabel("发型",{exact:true}).selectOption("3");
+  await page.getByLabel("脸型",{exact:true}).selectOption("2");
+  await page.getByLabel("衣色",{exact:true}).selectOption("5");
   await page.getByLabel("游戏记忆").fill("看过星空");await press("记录记忆");
   await press("更正");await page.getByLabel("游戏记忆").fill("屋顶上看星空");await press("保存更正");
   await press("返回建造");await press("本机蓝图");await press("保存新版本");await page.getByText("已保存版本 1").waitFor();
   await page.reload();await page.addScriptTag({content:app});await press("主人");await press(label);
   await press("本机蓝图");await press("恢复版本 1");await press("居民生活");
   await page.getByText(/安静 的游戏档案 · 工程师/).click();
+  for(const [key,val] of [["发型","3"],["脸型","2"],["衣色","5"]])
+    assert.equal(await page.getByLabel(key,{exact:true}).inputValue(),val);
+  await press("恢复造型");
+  assert.equal(await page.getByLabel("发型",{exact:true}).inputValue(),"0");
   await page.getByText("屋顶上看星空",{exact:true}).waitFor();await press("删除记忆");
   assert.equal(await page.getByText("屋顶上看星空",{exact:true}).count(),0);
   console.log("seven residents + takeover + resume + profiles PASS");await page.close();continue;

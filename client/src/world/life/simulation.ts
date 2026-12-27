@@ -61,7 +61,7 @@ export function life(v:Preview,save?:LifeSave,clock=Date.now()){
     const away=Math.max(0,Math.min(120,(clock-save.updated)/60000));
     minutes=save.minutes+away;
     relationships=bonds(people.length,save.relationships);
-    for(const p of people)p.profile=profile(save.people[p.id]!.profile);
+    for(const p of people)p.profile=profile(save.people[p.id]!.profile,p.id);
     for(const p of people)for(const k of needs)p.levels[k]=clamp(save.people[p.id]!.levels[k]-away*.09);
     log.push("恢复生活进度 · 离线补算 "+Math.floor(away)+" 分钟");
   }
@@ -278,7 +278,7 @@ export function life(v:Preview,save?:LifeSave,clock=Date.now()){
       p.reason=request;event(p,request);
     },
     snapshot(updated=Date.now()):LifeSave{
-      return {version:1,minutes,updated,pet:{...pet},book:ledger(book),relationships:relationships.map(row=>row.slice()),people:people.map(p=>({levels:{...p.levels},profile:profile(p.profile)}))};
+      return {version:1,minutes,updated,pet:{...pet},book:ledger(book),relationships:relationships.map(row=>row.slice()),people:people.map(p=>({levels:{...p.levels},profile:profile(p.profile,p.id)}))};
     },
     reservations:()=>leases.count(),
     close(){closed=true;for(const p of people)release(p);leases.close();},

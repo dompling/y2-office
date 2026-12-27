@@ -107,3 +107,35 @@ test("meal props appear after seating and disappear on interruption",()=>{
   assert.equal(model.getObjectByName("bowl").visible,false);
   sim.close();cast.dispose();
 });
+
+test("wardrobe swaps in place, sanitizes local saves and stays within the cast budget",()=>{
+  const v=house(),sim=life(v),cast=actors(sim),p=sim.people[0];
+  cast.update(0,0);
+  const batch=cast.batch,initial=batch.instanceColor.array.slice(),n=batch.count;
+  assert.equal(new Set(sim.people.map(p=>batch.instanceColor.getX(Array.from({length:n},(_,i)=>i).find(i=>cast.owner(i)===p.id)))).size,7);
+  p.profile.look={coat:3,hair:2,face:1};
+  cast.update(0,0);
+  assert.equal(cast.batch,batch);
+  assert.notDeepEqual(batch.instanceColor.array,initial);
+  assert.equal(batch.count,n+1);
+  assert.ok(batch.count*batch.geometry.index.count/3<=7*16*168);
+  const snapshot=sim.snapshot(),restored=life(v,snapshot);
+  assert.deepEqual(restored.people[0].profile.look,p.profile.look);
+  snapshot.people[1].profile.look={hair:-1,coat:19,face:"1"};
+  const other=life(v,snapshot);
+  assert.deepEqual(other.people[1].profile.look,{hair:1,face:1,coat:1});
+  delete p.profile.look;cast.update(0,0);
+  assert.deepEqual(batch.instanceColor.array.slice(0,3*n),initial.slice(0,3*n));
+  cast.dispose();sim.close();restored.close();other.close();
+});
+
+test("turn interpolation holds while paused and approaches a new heading over time",()=>{
+  const sim=life(house()),cast=actors(sim),p=sim.people[0],root=cast.group.children[0];
+  cast.update(0,0);sim.tick(.05);
+  p.at=[root.position.x+1,root.position.z];p.path=[p.at];p.status="寻路";p.waiting=undefined;
+  cast.update(0,0);const angle=root.rotation.y;
+  assert.ok(angle>0&&angle<Math.PI/2);
+  cast.update(0,0);assert.equal(root.rotation.y,angle);
+  sim.tick(.05);cast.update(0,0);assert.ok(root.rotation.y>angle);
+  cast.dispose();sim.close();
+});
