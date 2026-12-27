@@ -3925,14 +3925,17 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       function cameraEndpointAllowed(pose:ManualCameraPose,mode:ViewMode=cameraMode){
         const [x,y,z]=cameraPosition(pose);
         if(!Number.isFinite(x)||!Number.isFinite(y)||!Number.isFinite(z)||y<.12)return false;
-        if(mode==="god"||mapPlugin.walkArea)return true;
+        // Owner 2026-12-27: camera may sit outside/behind a wall;
+        // occlusion fading makes the wall transparent. Rejecting the
+        // endpoint trapped rotation entirely once outside the bounds.
+        if(mode==="god"||mapPlugin.walkArea||followsMode(mode))return true;
         return x>bnd.x0+.08&&x<bnd.x1-.08&&z>bnd.z0+.08&&z<bnd.z1-.08&&y<mapPlugin.floors*FH-.04;
       }
       function checkedCameraPose(next:ManualCameraPose,mode:ViewMode,allowShorten:boolean,explicitPlacement:boolean){
         const safe=safeCameraDistance(next,mode);
         if(allowShorten&&safe<next.distance)next={...next,distance:safe};
         if(safe<next.distance-.01||next.distance<.14||!cameraEndpointAllowed(next,mode))return null;
-        if(mode!=="god"&&!explicitPlacement){
+        if(mode!=="god"&&!explicitPlacement&&!followsMode(mode)){
           // Sweep the actual displayed endpoint, never a hidden destination.
           const from=new THREE.Vector3(...cameraPosition(manualPose)),delta=new THREE.Vector3(...cameraPosition(next)).sub(from);
           const length=delta.length();

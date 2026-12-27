@@ -87,7 +87,7 @@ export const y2OfficeMap: OfficeMapPlugin = {
   bodyRadius: 0.2,
   wallClearance:.46,
   cameraOcclusion:{
-    nodeNameIncludes:["Envelope","04_STAIR"],materialNameIncludes:["F11 / interior safety glass"],clearance:.12,
+    nodeNameIncludes:["Envelope","04_STAIR"],materialNameIncludes:["F11 / interior safety glass","Wall_Core","F01 / Travertine","F08 / honey ash","F19 / pale plaster","F07 / walnut edge"],clearance:.12,
     // The east stair opening exposed a real 0.20m band between the
     // otherwise solid wall ending at y3.60 and the upper wall at y3.80.
     // Overlap 1cm each side; keep legitimate north/west windows intact.
