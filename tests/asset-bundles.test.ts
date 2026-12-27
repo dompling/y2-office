@@ -25,8 +25,8 @@ function doc(resource:AssetResource){
   assert.equal(buf.readUInt32LE(8),buf.length);
   return JSON.parse(buf.subarray(20,20+buf.readUInt32LE(12)).toString());
 }
-test("three actual model bundles expose all required node addresses using Three name sanitation",()=>{
-  assert.equal(MAP_PLUGINS.length,3,JSON.stringify(mapDiagnostics));assert.deepEqual(mapDiagnostics,[]);
+test("four actual model bundles expose all required node addresses using Three name sanitation",()=>{
+  assert.equal(MAP_PLUGINS.length,4,JSON.stringify(mapDiagnostics));assert.deepEqual(mapDiagnostics,[]);
   for(const map of MAP_PLUGINS){
     const d=doc(map.modelAsset),nodes=d.nodes.map((n:any)=>{const o=new THREE.Object3D();
       o.name=THREE.PropertyBinding.sanitizeNodeName(n.name??"");return o;});
@@ -94,7 +94,7 @@ test("office map art profile matches original PBR names and never changes model 
   const office=MAP_PLUGINS.find(m=>m.id==="y2-office")!;
   const profile=office.artDirection!;
   assert.ok(profile);assert.equal(validateMapArtDirection(profile),null);
-  assert.ok(MAP_PLUGINS.filter(m=>m!==office).every(m=>m.artDirection===undefined));
+  assert.ok(MAP_PLUGINS.filter(m=>m!==office&&m.id!=="y2-office-v2").every(m=>m.artDirection===undefined));
   const d=doc(office.modelAsset),root=new THREE.Group(),geometry=new THREE.BoxGeometry(),t=new THREE.Texture();
   const mats=d.materials.map((m:any)=>{
     const p=m.pbrMetallicRoughness??{};
@@ -160,7 +160,7 @@ test("office map art profile matches original PBR names and never changes model 
   const hud=mapHudPalette(profile);
   assert.equal(hud.button,"#405875");
   assert.equal(hud.active,"#e5b19e");
-  assert.ok(MAP_PLUGINS.filter(m=>m!==office).every(m=>mapHudPalette(m.artDirection)===DEFAULT_MAP_HUD_PALETTE));
+  assert.ok(MAP_PLUGINS.filter(m=>m!==office&&m.id!=="y2-office-v2").every(m=>mapHudPalette(m.artDirection)===DEFAULT_MAP_HUD_PALETTE));
   assert.equal(validateMapArtDirection({...profile,hudPalette:{...hud,button:"green"}}),"Invalid map HUD palette");
   // Contrast of icon, selected icon and informational text against their surfaces.
   const lum=(hex:string)=>{

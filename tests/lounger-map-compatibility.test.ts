@@ -10,8 +10,8 @@ const station=qingyuIslandMap.interactionStations!.find(s=>s.lounger)!;
 const changedStation=(patch:Partial<MapStation>):OfficeMapPlugin=>({
   ...qingyuIslandMap,interactionStations:qingyuIslandMap.interactionStations!.map(s=>s.id===station.id?{...s,...patch}:s),
 });
-test("all three actual map plugins register; only four calibrated island loungers are authorized",()=>{
-  assert.equal(MAP_PLUGINS.length,3,JSON.stringify(mapDiagnostics));assert.deepEqual(mapDiagnostics,[]);
+test("all four actual map plugins register; only four calibrated island loungers are authorized",()=>{
+  assert.equal(MAP_PLUGINS.length,4,JSON.stringify(mapDiagnostics));assert.deepEqual(mapDiagnostics,[]);
   const chairs=qingyuIslandMap.interactionStations!.filter(s=>s.lounger);
   assert.deepEqual(chairs.map(s=>s.id),[0,1,2,3].map(n=>"island-lounger-"+n));
   for(const s of chairs)assert.deepEqual([...s.loungerRoleIds!].sort(),rolePlugins.map(r=>r.id).sort());

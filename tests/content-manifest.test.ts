@@ -25,7 +25,7 @@ const compressed=fs.readFileSync(new URL(original.url,import.meta.url)),decoded=
 const response=(b:Buffer)=>new Response(b as BodyInit);
 test("compiled v1 maps remain compatible and v2 data-only sample mounts actual authorized model with immutable hash and lease",async()=>{
  const r=registry(),before=r.list().length;
- assert.equal(MAP_PLUGINS.length,3);assert.deepEqual(mapDiagnostics,[]);
+ assert.equal(MAP_PLUGINS.length,4);assert.deepEqual(mapDiagnostics,[]);
  assert.equal(createHash("sha256").update(decoded).digest("hex"),sample.assets[0]!.sha256);
  const [p]=pack(r);assert.ok(p?.model);
  assert.equal(p.plugin.contentContract?.schemaVersion,2);assert.equal(r.get(p.plugin.id),p.plugin);
