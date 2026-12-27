@@ -1,3 +1,4 @@
+import {Advisor} from "./Advisor";
 import {observe} from "./observe";
 import {sky} from "./environment";
 import {Neighborhood} from "./Neighborhood";
@@ -21,11 +22,12 @@ export function LifePanel({preview,close,localKey}:{localKey:string;preview:Prev
   const p=sim.people[focus]!;
   const [three,show]=useState(true),[zoom,magnify]=useState(1),[warning,warn]=useState("");
   const canvas=useRef<HTMLCanvasElement>(null);
-  const lens=useRef({floor,focus,zoom,angle:.34});
+  const [community,travel]=useState(false);
+  const lens=useRef({community,floor,focus,zoom,angle:.34});
   function select(id:number){
     setFocus(id);follow.current=true;setFloor(sim.people[id]!.floor);
   }
-  useEffect(()=>{Object.assign(lens.current,{floor,focus,zoom});},[floor,focus,zoom]);
+  useEffect(()=>{Object.assign(lens.current,{floor,focus,zoom,community});},[floor,focus,zoom,community]);
   useEffect(()=>{
     if(!three||!canvas.current)return;
     function fallback(){show(false);warn("三维显示不可用，已切回平面图");}
@@ -66,7 +68,8 @@ export function LifePanel({preview,close,localKey}:{localKey:string;preview:Prev
     <nav>{[0,1,4,12].map(s=><button key={s} aria-pressed={speed===s} onClick={()=>setSpeed(s)}>{s?s+"×":"暂停"}</button>)}
       {parcel.levels.map((l,i)=><button key={l.id} aria-pressed={floor===i} onClick={()=>{setFloor(i);follow.current=false;}}>{i+1}F</button>)}
       <button onClick={()=>{warn("");show(!three);}}>{three?"平面图":"三维观察"}</button>
-      {three&&<button onClick={()=>{select(focus);magnify(zoom===1?2:1);}}>{zoom===1?"跟近":"全景"}</button>}
+      {three&&<button onClick={()=>travel(!community)}>{community?"观察住宅":"街区全景"}</button>}
+      {three&&!community&&<button onClick={()=>{select(focus);magnify(zoom===1?2:1);}}>{zoom===1?"跟近":"全景"}</button>}
       <button onClick={save}>保存生活</button></nav>
     <nav>
       <span>{env.season}季 · {env.night?"夜晚":"白天"} · {env.weather}</span>
@@ -75,8 +78,9 @@ export function LifePanel({preview,close,localKey}:{localKey:string;preview:Prev
       <button onClick={()=>{note(sim.play(focus));save();render(n=>n+1);}}>陪小橘玩球</button>
       <small>亲密 {sim.pet.bond} · {petNote||"先接管居民，每游戏小时可玩一次"}</small>
     </nav>
+    {three&&community&&<small>左侧住宅 · 右上研究所 · 右下商街。圆点代表外出居民，展开社区安排值班。</small>}
     {warning&&<small role="status">{warning}</small>}
-    {three?<canvas ref={canvas} aria-label="三维居民 · 拖动旋转，点击选人" style={{minHeight:"min(40dvh,360px)"}}/>:<svg style={{background:sim.pet.simple?undefined:env.color}} viewBox={`0 0 ${w} ${d}`} aria-label="居民平面图">
+    {three?<canvas ref={canvas} aria-label={community?"三维社区":"三维居民 · 拖动旋转，点击选人"} style={{minHeight:"min(40dvh,360px)"}}/>:<svg style={{background:sim.pet.simple?undefined:env.color}} viewBox={`0 0 ${w} ${d}`} aria-label="居民平面图">
       {!sim.pet.simple&&<>
         <circle cx={w-.72} cy=".7" r=".42" fill={env.night?"#eeeede":"#ffdb79"}/>
         {(env.weather==="雨"||env.weather==="雪")&&Array.from({length:64},(_,i)=>
@@ -102,6 +106,7 @@ export function LifePanel({preview,close,localKey}:{localKey:string;preview:Prev
       <button onClick={()=>sim.direct(p.id,"小睡")}>小睡</button>
       <button onClick={()=>sim.direct(p.id,p.hold?"自主":"接管")}>{p.hold?"恢复自主":"接管"}</button></nav>
     <small>本地模拟 · 点击需求安排活动。接管会停止自主行动。生活进度随本机世界独立保存，与真实员工和任务无关。{saveMessage}</small>
+    <Advisor key={"advice"+focus} sim={sim} id={focus}/>
     <Neighborhood key={"trip"+focus} sim={sim} id={focus} save={()=>{save();render(n=>n+1);}}/>
     <ResidentCard key={focus} sim={sim} id={focus} save={()=>{save();render(n=>n+1);}}/>
     <details><summary>生活记录 · {sim.log.length}</summary>{sim.log.map((s,i)=><div key={i}>{s}</div>)}</details>

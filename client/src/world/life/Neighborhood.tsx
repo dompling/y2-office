@@ -8,7 +8,7 @@ export function Neighborhood({sim,id,save}:{sim:ReturnType<typeof life>;id:numbe
   const y=t?.to==="研究所"?85:34;
   return <details>
     <summary>社区 · {sim.book.balance} 枚游戏币</summary>
-    <small>住宅和两个工作地点用道路示意。每人每日最多一次值班收入和一次餐食支出，不涉及真实支付。</small>
+    <small>参观可自由选择目的地，不结算工资。每人每日最多一次值班收入和一次餐食支出，不涉及真实支付。</small>
     <svg viewBox="0 0 300 120" aria-label="社区通勤路线" style={{height:150,minHeight:120}}>
       <path d="M42 58H135V34H218M135 58V85H218" fill="none" stroke="#c7ab86" strokeWidth="8"/>
       <rect x="10" y="37" width="70" height="42" rx="8" fill="#558274"/>
@@ -21,6 +21,8 @@ export function Neighborhood({sim,id,save}:{sim:ReturnType<typeof life>;id:numbe
     </svg>
     <p>{p.name} · {t?t.to+" · "+t.phase:"本地"} · {msg}</p>
     <nav>
+      {(["商街","研究所"] as const).map(to=><button key={to} disabled={!!t}
+        onClick={()=>{setMsg(sim.commute(id,to));save();}}>参观{to}</button>)}
       <button disabled={!!t} onClick={()=>{setMsg(sim.commute(id));save();}}>出门值班</button>
       <button disabled={!!t} onClick={()=>{setMsg(sim.buyMeal(id));save();}}>购买餐食</button>
     </nav>

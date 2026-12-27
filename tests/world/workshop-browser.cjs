@@ -74,9 +74,38 @@ await page.evaluate(()=>window.switchMap(false));
 await press(label);
 await page.locator("svg").waitFor();
 console.log(mobile?'mobile':'pc',await page.locator('dialog').evaluate(d=>[d.clientWidth,d.scrollWidth,d.clientHeight,d.scrollHeight]));
+if(process.env.Y2_DECOR_ONLY==="1"){
+  await press("森间模板");await press("免费家具");await press("单人床");await press("选好去摆放");
+  await grid(4,20);await press("三维装修");
+  const c=page.getByLabel("拖动家具");await c.waitFor();
+  const rect=await c.boundingBox(),unit=Math.min(rect.width/17,rect.height/15);
+  const x=rect.x+rect.width/2-4*unit,y=rect.y+rect.height/2-4.5*unit*.9285-.75*unit*.3714;
+  if(mobile){
+    const session=await page.context().newCDPSession(page);
+    for(const [type,dx] of [["touchStart",0],["touchMove",-.5],["touchEnd",0]])
+      await session.send("Input.dispatchTouchEvent",{type,touchPoints:type==="touchEnd"?[]:[{x:x+dx*unit,y}]});
+  }else{
+    await page.mouse.move(x,y);await page.mouse.down();await page.mouse.move(x-unit*.5,y,{steps:5});await page.mouse.up();
+  }
+  await press("应用装修");await press("撤销装修");await press("浅石灰");await press("放弃预览");await press("胡桃木");await press("应用装修");
+  await press("撤销装修");await press("浅石灰");await press("应用装修");await press("返回建造");
+  await press("居民生活");await press("暂停");await press("小睡");await press("4×");
+  await page.locator('div[aria-live="off"]').filter({hasText:/安静 · 睡眠 · 上床睡觉/}).waitFor({timeout:24000});
+  await press("暂停");await press("街区全景");await page.locator('canvas[data-scene="community"]').waitFor();
+  await page.getByText(/社区 · 40/).click();await press("参观研究所");await press("4×");
+  await page.getByText(/安静 · 研究所 · 参观/).waitFor({timeout:24000});await press("暂停");
+  await page.getByText(/社区 · 40/).click();
+  await press("观察住宅");await page.locator('canvas[data-scene="home"]').waitFor();
+  await page.getByText("居民活动建议").click();await press("获取建议");
+  await page.getByText(/本地规则 · 补充|设备模型 · 补充/).waitFor({timeout:9000});console.log(await page.getByText(/本地规则 · 补充|设备模型 · 补充/).textContent());await press("忽略建议");
+  console.log("drag, cancel, finish, undo, sleep, district, advice PASS");await page.close();continue;
+}
 if(process.env.Y2_SYNC_ONLY==="1"){
   await press("示例书房");await press("本机蓝图");await press("刷新云端基线");await press("保存到云端");
-  await page.getByText(/云端已更新到 v1/).waitFor();await press("刷新云端基线");await press("保存到云端");
+  await page.getByText(/云端已更新到 v1/).waitFor();
+  await press("对比最新云档");await page.getByText(/云档 v1 · 仅本机 0 件/).waitFor();
+  assert.equal(await page.getByRole("button",{name:"保存到云端"}).count(),0);
+  await press("刷新云端基线");await press("保存到云端");
   await page.getByText(/云端已保存 v2/).waitFor();
   await page.getByLabel("云端修订").fill("1");await press("将旧版另存为最新");
   await page.getByText(/云端已保存 v3/).waitFor();

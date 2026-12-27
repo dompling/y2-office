@@ -14,7 +14,28 @@ export function createPiece(asset:Asset){
     const block=new T.Mesh(geo,material);
     block.position.set(x,y,z);group.add(block);
   }
-  if(asset.source==="studio"){
+  if(asset.source==="studio"&&(asset.id==="day-bed"||asset.id==="bedside-lamp")){
+    material.vertexColors=true;
+    function part(color:number,x:number,y:number,z:number,width:number,height:number,depth:number){
+      panel(x,y,z,width,height,depth);
+      const g=geometries[geometries.length-1]!,c=new T.Color(color);
+      const tint=new T.BufferAttribute(new Float32Array(g.getAttribute("position").count*3),3);
+      for(let i=0;i<tint.count;i++)tint.setXYZ(i,c.r,c.g,c.b);
+      g.setAttribute("color",tint);
+    }
+    if(asset.id==="day-bed"){
+      part(0x83553e,0,.25,0,2.1,.14,1.05);
+      for(const a of [-.94,.94])for(const b of [-.42,.42])part(0x684637,a,.09,b,.11,.18,.11);
+      part(0xad7650,-1,.56,0,.1,.48,1.05);
+      part(0xfff4dc,0,.39,0,1.9,.14,1);
+      part(0xfff7ef,-.69,.505,0,.4,.09,.77);
+      part(0x538e88,.31,.465,0,1.27,.018,1.01);
+    }else{
+      part(0x574738,0,.035,0,.34,.07,.34);
+      part(0xb88953,0,.25,0,.065,.4,.065);
+      part(0xffdea1,0,.525,0,.4,.25,.4);
+    }
+  }else if(asset.source==="studio"){
     const chair=asset.id==="work-chair",surface=chair ? .45 : h;
     material.color.setHex(chair?0x366e60:0xc29266);
     panel(0,surface-.035,0,w,.07,d);

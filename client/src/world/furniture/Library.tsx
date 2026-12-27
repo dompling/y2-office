@@ -1,3 +1,4 @@
+import {studioSizes} from "../../../../server/src/world/dimensions";
 import {kitSeats} from "../runtime/seats";
 import {useEffect,useRef,useState} from "react";
 import * as T from "three";
@@ -46,7 +47,11 @@ export function Library({choose,close,assets}:{choose:(asset:Asset)=>void;close:
   const [current,setCurrent]=useState<Asset>(catalog[0]!.asset);
   const [dimensions,setDimensions]=useState([900,1800,350,5,24]);
   const valid=current.source!=="shelf"||validShelf(current);
-  const options=[...catalog,...assets.filter(a=>a.source==="local"||a.source==="shelf").map(a=>({asset:a,name:assetName(a)}))];
+  const builtins=["day-bed","bedside-lamp"].map(id=>{
+    const asset:Asset={id,source:"studio",version:1,size:studioSizes[id]!};
+    return {asset,name:assetName(asset)};
+  });
+  const options=[...builtins,...catalog,...assets.filter(a=>a.source==="local"||a.source==="shelf").map(a=>({asset:a,name:assetName(a)}))];
   return <section aria-label="家具目录" style={{overflow:"auto"}}>
     <header><strong style={{marginRight:"auto"}}>免费家具 · {options.length} 件</strong>
       <button onClick={close}>返回画布</button></header>
@@ -76,7 +81,7 @@ export function Library({choose,close,assets}:{choose:(asset:Asset)=>void;close:
     <nav style={{marginTop:12}}>
       {valid?<Thumbnail asset={current}/>:<p role="alert">请检查尺寸和层板间距，每格净高至少 100 毫米。</p>}
       <div><strong>{assetName(current)} · {current.size.join(" × ")} mm</strong>
-        <p>{current.source==="kenney"?"Kenney · Furniture Kit · CC0 1.0":current.source==="local"?"本机静态模型 · 请确认使用权":"自制书柜"} · {kitSeats(current.id).length?kitSeats(current.id).length+" 个坐位":"仅陈设"}</p>
+        <p>{current.source==="kenney"?"Kenney · Furniture Kit · CC0 1.0":current.source==="local"?"本机静态模型 · 请确认使用权":current.source==="studio"?"Y2 原创":"自制书柜"} · {current.id==="day-bed"?"可睡眠":current.id==="bedside-lamp"?"夜间照明":kitSeats(current.id).length?kitSeats(current.id).length+" 个坐位":"仅陈设"}</p>
         <button disabled={!valid} className="primary" onClick={()=>choose(current)}>选好去摆放</button></div>
     </nav>
     <small>模型放入房间后随蓝图保存。导入仅保留形状和尺寸，不保留材质及动画。</small>

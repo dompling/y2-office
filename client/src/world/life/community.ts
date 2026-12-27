@@ -1,5 +1,5 @@
 export type Ledger={balance:number;paid:number[];meals:number[];events:string[]};
-export type Trip={to:"商街"|"研究所";day:number;phase:"出门"|"通勤"|"值班"|"返程";remaining:number};
+export type Trip={visit?:boolean;to:"商街"|"研究所";day:number;phase:"出门"|"通勤"|"值班"|"参观"|"返程";remaining:number};
 export function ledger(source?:Ledger):Ledger{
   const days=(xs?:number[])=>Array.from({length:7},(_,i)=>{
     const d=xs?.[i];return typeof d==="number"&&Number.isSafeInteger(d)&&d>=0?d:-1;

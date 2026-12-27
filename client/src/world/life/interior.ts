@@ -14,8 +14,10 @@ export function finishDeck(scene:T.Scene,{parcel}:Preview){
     const ctx=tile.getContext("2d");
     if(!ctx)continue;
     ctx.scale(64,64);
-    ctx.fillStyle="#ba956f";ctx.fillRect(0,0,w,d);
-    const tones=["#eed5af","#ebcda4","#f0d7b2","#ecd1ac"];
+    ctx.fillStyle=parcel.levels[floor]?.finish==="stone"?"#afb5b6":"#ba956f";ctx.fillRect(0,0,w,d);
+    const finishName=parcel.levels[floor]?.finish;
+    const tones=finishName==="walnut"?["#956748","#a47a58","#aa805c","#9d7554"]:
+      finishName==="stone"?["#c5c7c4","#d2d4cf","#d9d9d3","#cdceca"]:["#eed5af","#ebcda4","#f0d7b2","#ecd1ac"];
     for(let j=0;j<d*4;j++)for(let i=0;i<w/1.8+1;i++){
       ctx.fillStyle=tones[(i*7+j*5+i*j)%4]!;
       ctx.fillRect(i*1.8-(j%3)*.6,j*.25,1.79,.241);

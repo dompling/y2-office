@@ -63,7 +63,7 @@ export function compileParcel(snapshot:{revision:number;blueprint:unknown}) {
   });
   const floor=levels.findIndex(l=>l.id===plan.spawn.level);
   return {revision:snapshot.revision,solids,slots,furniture,
-    levels:levels.map(l=>({id:l.id,y:l.elevation/1000})),
+    levels:levels.map(l=>({id:l.id,y:l.elevation/1000,finish:l.floorFinish})),
     bounds:{x0:0,z0:0,x1:plan.footprint.width/1000,z1:plan.footprint.depth/1000},
     spawn:{floor,at:localToWorld(plan.spawn.at,0,levels[floor]!.elevation,[0,0,0])}};
 }

@@ -1,3 +1,4 @@
+import {Renovate} from "./RenovationPanel";
 import {ProposalPanel} from "./ProposalPanel";
 import {LifePanel} from "../life/LifePanel";
 import {grovePlan} from "./studio";
@@ -44,6 +45,7 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
       setError("");setLiving(building);
     }catch(e){setError(message(e));}
   }
+  const [renovating,renovate]=useState(false);
   const [proposing,setProposing]=useState(false);
   const [library,setLibrary]=useState(false);
   const [piece,setPiece]=useState<Asset>();
@@ -124,6 +126,7 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
     }catch(e){setError(message(e));}
   }
   function exit(){
+    if(renovating){renovate(false);return;}
     if(living){setLiving(undefined);return;}
     if(proposing){setProposing(false);return;}
     if(library){setLibrary(false);return;}
@@ -152,7 +155,7 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
       .y2-workshop svg,.y2-workshop canvas{min-height:150px;flex:1;width:100%;height:0;
         border-radius:12px;touch-action:none;background:#e6ede3}
     `}</style>
-    {proposing?<ProposalPanel base={snapshot} close={()=>setProposing(false)} apply={proposal=>{
+    {renovating?<Renovate base={snapshot} initial={floor} apply={edit} close={()=>renovate(false)}/>:proposing?<ProposalPanel base={snapshot} close={()=>setProposing(false)} apply={proposal=>{
       const next=session.edit(proposal,proposal.commands);
       setSnapshot(next);switchLevel(proposal.floor);setProposing(false);
     }}/>:living?<LifePanel localKey={session.localKey()} preview={living} close={()=>setLiving(undefined)}/>:library?<Library assets={plan.assets} close={()=>setLibrary(false)} choose={a=>{
@@ -175,6 +178,7 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
       </nav><small>点椅子自动入座 · 拖动画面环顾 · 按住屏幕按钮或 WASD 移动 · E 交互 · 靠近梯口上下楼</small>
     </>:<>
       <nav>
+        <button disabled={!room} onClick={()=>{clearPiece();renovate(true);}}>三维装修</button>
         <button disabled={!room} onClick={()=>setProposing(true)}>摆放提案</button>
         <button onClick={()=>setLibrary(true)}>免费家具</button>
         <button onClick={()=>setArchive(true)}>本机蓝图</button>

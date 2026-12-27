@@ -1,4 +1,4 @@
-import {useState} from "react";
+import {useEffect,useRef,useState} from "react";
 import type {Grant,drawing} from "../../../../server/src/world/sharing";
 
 const members=["多啦A","Hana","Ziggy","恒恒的 Muse"] as const;
@@ -38,10 +38,23 @@ export function Sharing({api,target}:{api:SharingApi;target:number}){
 }
 export function GuestView({api}:{api:Pick<SharingApi,"visitWorld">}){
   const [view,set]=useState<ReturnType<typeof drawing>>(),[status,note]=useState("");
+  const generation=useRef(0);
+  useEffect(()=>{
+    function hide(){
+      if(document.hidden){generation.current++;set(undefined);note("");}
+    }
+    document.addEventListener("visibilitychange",hide);
+    return ()=>{generation.current++;document.removeEventListener("visibilitychange",hide);};
+  },[]);
   async function open(){
+    const ticket=++generation.current;
     note("读取中");
-    try{set(JSON.parse((await api.visitWorld({})).drawing));note("");}
-    catch{set(undefined);note("暂无可用的共享平面图");}
+    try{
+      const result=await api.visitWorld({});
+      if(ticket!==generation.current||document.hidden)return;
+      set(JSON.parse(result.drawing));note("");
+    }
+    catch{if(ticket===generation.current){set(undefined);note("暂无可用的共享平面图");}}
   }
   return <div>
     <button disabled={status==="读取中"} onClick={()=>view?set(undefined):open()}>

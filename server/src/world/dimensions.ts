@@ -14,5 +14,6 @@ export const dimensions:Record<string,string>={
   "benchcushion": "1220,510,500"
 };
 export const studioSizes:Record<string,[number,number,number]>={
+  "day-bed":[2100,800,1050],"bedside-lamp":[400,650,400],
   "team-table":[3600,750,800],"forum-table":[3900,750,1600],"work-chair":[500,850,500],
 };

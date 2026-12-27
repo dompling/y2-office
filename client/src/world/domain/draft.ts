@@ -1,6 +1,7 @@
 import {parseBlueprint,PlanError,type Blueprint,type Level,type Point,type Wall,type Item,type Opening} from "./blueprint";
 
 export type Command={level:string}&(
+  | {type:"finish";finish:string}
   | {type:"asset";asset:Blueprint["assets"][number]}
   | {type:"upper";floor:Level|null}
   | {type:"stair";stair:Blueprint["stair"]|null}
@@ -19,6 +20,7 @@ function apply(data:Blueprint,c:Command){
   const level=data.levels.find(l=>l.id===c.level);
   if(!level)throw new PlanError(c.level,"楼层不存在");
   switch(c.type){
+    case "finish":level.floorFinish=c.finish;break;
     case "asset":data.assets.push(c.asset);break;
     case "restore":{
       const plan=parseBlueprint(c.blueprint);

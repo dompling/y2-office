@@ -9,7 +9,7 @@ import {route} from "../runtime/route";
 export const names=["安静","多啦A","Hana","Ziggy","恒恒","Gemini","大宝"];
 export const needs=["精力","饱腹","社交"] as const;
 export type Need=typeof needs[number];
-type Status="空闲"|"寻路"|"楼梯"|"休息"|"睡眠"|"用餐"|"交谈"|"工作"|"接管"|"通勤"|"值班";
+type Status="空闲"|"寻路"|"楼梯"|"休息"|"睡眠"|"用餐"|"交谈"|"工作"|"接管"|"通勤"|"参观"|"值班";
 type Claim=NonNullable<ReturnType<ReturnType<typeof seating>["reserve"]>>;
 type Person={
   nap?:Claim;requestNap?:boolean;trip?:Trip;profile:Profile;id:number;name:string;at:Point;floor:number;status:Status;reason:string;
@@ -83,11 +83,12 @@ export function life(v:Preview,save?:LifeSave,clock=Date.now()){
     const candidates=parcel.slots.filter(s=>leases.available(s,elapsed*1000)&&desired(s));
     const pair=(s:Seat)=>s.id==="left"||s.id==="right"?parcel.slots.find(other=>
       other!==s&&other.item===s.item&&other.floor===s.floor&&leases.available(other,elapsed*1000)):undefined;
-    const cost=(s:Seat)=>(sleep&&pair(s)?-100:0)+Math.hypot(s.approach[0]-p.at[0],s.approach[2]-p.at[1])+(s.floor===p.floor?0:5);
+    const cost=(s:Seat)=>(sleep&&s.id==="bed"?-200:sleep&&pair(s)?-100:0)+Math.hypot(s.approach[0]-p.at[0],s.approach[2]-p.at[1])+(s.floor===p.floor?0:5);
     candidates.sort((a,b)=>cost(a)-cost(b));
     for(const s of candidates){
       const other=sleep?pair(s):undefined;
-      if(p.requestNap&&!other)continue;
+      if(p.requestNap&&!other&&s.id!=="bed")continue;
+      if(s.id==="bed"&&goal!=="精力")continue;
       const cross=s.floor!==p.floor;
       if(cross&&!flight)continue;
       const dest=xz(s.approach);
@@ -107,7 +108,7 @@ export function life(v:Preview,save?:LifeSave,clock=Date.now()){
       p.reason=work?"工作时段":(p.manual?"玩家安排":"优先补充")+goal;
       p.manual=null;return;
     }
-    p.reason=p.requestNap?"需要可达的空双人沙发":goal+" · 暂无可达空位";p.remaining=3;
+    p.reason=p.requestNap?"需要可达的空床或双人沙发":goal+" · 暂无可达空位";p.remaining=3;
   }
   function step(p:Person,dt:number){
     for(const k of needs)p.levels[k]=clamp(p.levels[k]-dt*(k==="饱腹" ? .22 : .16));
@@ -117,7 +118,12 @@ export function life(v:Preview,save?:LifeSave,clock=Date.now()){
     if(trip&&trip.phase!=="出门"){
       trip.remaining=Math.max(0,trip.remaining-dt);
       if(trip.remaining===0){
-        if(trip.phase==="通勤"){trip.phase="值班";p.status="值班";trip.remaining=24;event(p,"到达"+trip.to);}
+        if(trip.phase==="通勤"){
+          trip.phase=trip.visit?"参观":"值班";p.status=trip.phase;
+          trip.remaining=trip.visit?12:24;event(p,"到达"+trip.to);
+        }else if(trip.phase==="参观"){
+          trip.phase="返程";trip.remaining=6;p.status="通勤";event(p,"参观结束");
+        }
         else if(trip.phase==="值班"){
           if(settle(book,p.id,trip.day,"shift")){p.profile.experience++;event(p,"完成值班 +30");}
           trip.phase="返程";trip.remaining=6;p.status="通勤";
@@ -153,6 +159,9 @@ export function life(v:Preview,save?:LifeSave,clock=Date.now()){
       if(!p.claim||!p.target||!leases.sit(p.claim,elapsed*1000)){release(p);return;}
       if(p.nap&&!leases.sit(p.nap,elapsed*1000)){release(p);return;}
       p.at=xz(p.target.support);
+      if(p.target.id==="bed"){
+        p.status="睡眠";p.reason="上床睡觉";p.remaining=24;event(p,p.reason);return;
+      }
       if(p.nap){
         const [x,z]=xz(p.nap.seat.support);
         p.at=[(p.at[0]+x)/2,(p.at[1]+z)/2];
@@ -177,17 +186,17 @@ export function life(v:Preview,save?:LifeSave,clock=Date.now()){
   }
   return {
     book,
-    commute(id:number){
+    commute(id:number,visit?:Trip["to"]){
       const p=people[id],day=Math.floor(minutes/1440);
       if(!p||closed||p.trip||p.status==="楼梯")return "暂不可出发";
-      if(book.paid[id]!>=day)return "今天已值班";
+      if(!visit&&book.paid[id]!>=day)return "今天已值班";
       const at=p.claim?.occupied?xz(p.claim.seat.approach):p.at;
       const first=route(at,p.floor?flight!.high:start,free(p.floor));
       const second=p.floor?route(flight!.low,start,free(0)):null;
       if(!first||p.floor&&!second)return "出口不可达";
       p.hold=false;release(p);p.path=first;p.next=second;p.manual=null;
-      const to=p.profile.job==="研究员"||p.profile.job==="工程师"?"研究所":"商街";
-      p.trip={to,day,phase:"出门",remaining:0};p.status="寻路";p.reason="前往"+to;
+      const to=visit??(p.profile.job==="研究员"||p.profile.job==="工程师"?"研究所":"商街");
+      p.trip={to,day,visit:!!visit,phase:"出门",remaining:0};p.status="寻路";p.reason="前往"+to;
       return "已安排";
     },
     buyMeal(id:number){
