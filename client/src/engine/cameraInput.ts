@@ -229,3 +229,26 @@ export function zoomManualCamera(p:ManualCameraPose,factor:number,mode:ManualCam
   if(p.distance<limits.min&&factor>1)distance=p.distance;
   return {...p,distance,zoomDistance:zoomLimit(distance,limits,limits.min)};
 }
+
+/** Reset-view candidates when the default rear preset is blocked by a
+ * wall or furniture (owner screenshot 2026-12-27: character near a wall
+ * only got a "reset blocked" toast). Ordered least-disruptive first:
+ * same heading closer/higher, then swing around the character. The
+ * caller picks the first candidate its collision check accepts, so
+ * reset finds a usable view instead of refusing. */
+export function resetCameraCandidates(heading:number):{yaw:number;elevation:number;distance:number}[] {
+  const out:{yaw:number;elevation:number;distance:number}[]=[];
+  const offsets=[0,30,-30,60,-60,90,-90,120,-120,150,-150,180];
+  for(const deg of offsets){
+    const yaw=heading+deg*Math.PI/180;
+    if(deg===0){
+      out.push({yaw,elevation:THIRD_PERSON.pitch,distance:THIRD_PERSON.distance});
+      out.push({yaw,elevation:.72,distance:3.4});
+      out.push({yaw,elevation:.95,distance:2.2});
+    }else{
+      out.push({yaw,elevation:THIRD_PERSON.pitch,distance:THIRD_PERSON.distance});
+      out.push({yaw,elevation:.72,distance:3.0});
+    }
+  }
+  return out;
+}

@@ -66,7 +66,7 @@ import { decodeEmbeddedTexture,disposeDecodedTexture,parseEmbeddedGltf } from ".
 import { qualityProfile, QUALITY_LABEL, readRenderQuality, saveRenderQuality, slowManualFrames, textureAnisotropy, readNativeAA, alphaCoverageAllowed, aaDisplaySampling, hasNativeMsaa, knownNoMsaa, type RenderQuality } from "./plugins/quality";
 import { MapPackIndex } from "./plugins/mapPack";
 import {cameraTransitionKind,cameraBlendSeconds,blendCameraPose,cameraFadeStep,cameraTransitionDt,restoredPersonalDistance,type CameraTransitionKind} from "./engine/cameraTransition";
-import {initialCameraMode, relativeMotion, THIRD_PERSON, thirdPersonMovementYaw, godElevation, godFitDistance, isTap, viewFov, manualViewFov, CAMERA_ZOOM, zoomLimit, wheelZoom, classifyGesture, cameraPosition, cameraDirection, cameraElevation, indoorCameraLimit, cameraZoomLimits, panManualCamera, orbitManualCamera, zoomManualCamera, scaleZoom, restoreManualCamera, savedManualCamera, type ManualCameraPose, type SavedManualCamera, type CameraPoint } from "./engine/cameraInput";
+import {initialCameraMode, relativeMotion, THIRD_PERSON, thirdPersonMovementYaw, godElevation, godFitDistance, isTap, viewFov, manualViewFov, CAMERA_ZOOM, zoomLimit, wheelZoom, classifyGesture, cameraPosition, cameraDirection, cameraElevation, indoorCameraLimit, cameraZoomLimits, panManualCamera, orbitManualCamera, resetCameraCandidates, zoomManualCamera, scaleZoom, restoreManualCamera, savedManualCamera, type ManualCameraPose, type SavedManualCamera, type CameraPoint } from "./engine/cameraInput";
 import {OfficeDisplays} from "./engine/officeDisplays";
 import { furnishStudio } from "./engine/studioFurniture";
 import { studioDecor } from "./engine/studioDecor";
@@ -4116,9 +4116,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           elevation:cameraElevation(previousMode==="god"&&lastPersonalPose&&lastPersonalMode===mode?previous.elevation:mode==="fps"?.08:THIRD_PERSON.pitch,mode),
           distance:restoredPersonalDistance(previous,distance,restoreSameManual),zoomDistance:distance};
         if(!beginCameraTransition(next,mode,"view-preset")){
-          const a=controlledActor(),p=a.visualPose??motionPose(a);
-          const fallback=cameraPreset([p.x,p.y+THIRD_PERSON.lookHeight,p.z],p.heading,mode==="fps"?.08:THIRD_PERSON.pitch,distance,mode);
-          if(previousMode!=="god"||!beginCameraTransition(fallback,mode,"view-preset-safe")){
+          const fallback=safePersonPreset(mode);
+          if(previousMode!=="god"||!fallback||!beginCameraTransition(fallback,mode,"view-preset-safe")){
             viewModeRef.current=previousMode;setViewMode(previousMode);publishManualCamera();
           }
         }
@@ -4167,12 +4166,23 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         savePositions();
         uiRef.current.setZoneName(mapPlugin.floors>1?(displayedFloorFocus==="all"?"全屋":displayedFloorFocus==="0"?"一楼":"二楼"):mapPlugin.name);
       }
-      function focusPerson(){
-        // Explicit reset, not continuous tracking. Reset the user's
-        // previous angle and zoom to the default safe rear preset once.
+      function safePersonPreset(mode:ViewMode){
+        // Near a wall the default rear preset is blocked; swing around
+        // the character for the first collision-free view instead of
+        // refusing with a toast (owner screenshot 2026-12-27).
         const a=controlledActor(),p=a.visualPose??motionPose(a);
-        const next=cameraPreset([p.x,p.y+THIRD_PERSON.lookHeight,p.z],p.heading,THIRD_PERSON.pitch,THIRD_PERSON.distance,"boss");
-        if(!beginCameraTransition(next,"boss","reset-person")){
+        const target:CameraPoint=[p.x,p.y+THIRD_PERSON.lookHeight,p.z];
+        for(const c of resetCameraCandidates(p.heading)){
+          const pose=cameraPreset(target,c.yaw,mode==="fps"?.08:c.elevation,c.distance,mode);
+          const checked=checkedCameraPose(pose,mode,true,true);
+          if(checked&&checked.distance>=1.1)return checked;
+        }
+        return null;
+      }
+      function focusPerson(){
+        // Explicit reset, not continuous tracking.
+        const next=safePersonPreset("boss");
+        if(!next||!beginCameraTransition(next,"boss","reset-person")){
           notifyNavigation("重置视角受阻，请先手动调整位置");
         }
         savePositions();
