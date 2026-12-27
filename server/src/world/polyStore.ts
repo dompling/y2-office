@@ -54,7 +54,7 @@ export function polyStore(key:()=>string|undefined=()=>typeof process==="undefin
     const token=key()?.trim();if(!token)return bad("Poly Pizza 实时商店未配置。内置家具仍可使用，无在线搜索结果。");
     if(typeof fetcher!=="function")return bad("当前服务端不支持访问 Poly Pizza；仍可使用内置家具。");
     const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),12000);
-    let reader:ReadableStreamDefaultReader<Uint8Array>|undefined;
+    let reader:ReturnType<NonNullable<Response["body"]>["getReader"]>|undefined;
     try{
       let res:Response;
       try{res=await fetcher(u,{method:"GET",headers:{"X-Auth-Token":token},redirect:"manual",signal:ctrl.signal});}
@@ -65,11 +65,11 @@ export function polyStore(key:()=>string|undefined=()=>typeof process==="undefin
       const tooBig=()=>bad(limit===POLY_BYTES?"模型超过 2 MiB 下载上限":"官方响应超过允许大小");
       if(length&&(!/^\d+$/.test(length)||Number(length)>limit)){ctrl.abort();return tooBig();}
       if(!res.body)return bad("官方响应为空");
-      reader=res.body.getReader();let storage=new Uint8Array(Math.min(limit,Math.max(4096,Number(length)||0))),bytes=0;
+      const stream=res.body.getReader();reader=stream;let storage=new Uint8Array(Math.min(limit,Math.max(4096,Number(length)||0))),bytes=0;
       for(;;){
-        let chunk;try{chunk=await reader.read();}catch{return bad(ctrl.signal.aborted?"Poly Pizza 请求超时，请重试":"下载中断，请重试");}
+        let chunk;try{chunk=await stream.read();}catch{return bad(ctrl.signal.aborted?"Poly Pizza 请求超时，请重试":"下载中断，请重试");}
         if(chunk.done)break;
-        bytes+=chunk.value.length;if(bytes>limit){ctrl.abort();await reader.cancel().catch(()=>{});return tooBig();}
+        bytes+=chunk.value.length;if(bytes>limit){ctrl.abort();await stream.cancel().catch(()=>{});return tooBig();}
         if(bytes>storage.length){const grown=new Uint8Array(Math.min(limit,Math.max(storage.length*2,bytes)));grown.set(storage);storage=grown;}
         storage.set(chunk.value,bytes-chunk.value.length);
       }
