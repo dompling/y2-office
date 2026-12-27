@@ -2,7 +2,7 @@ const {chromium}=require('playwright-core'), assert=require('node:assert/strict'
 const {buildSync}=require('esbuild');
 // Run in a scratch checkout with React, Three.js, esbuild and playwright-core.
 // The test shell supplies only host state. Button, gate and dialog are production code.
-const app=buildSync({stdin:{resolveDir:process.cwd(),loader:"tsx",contents:`
+const options={stdin:{resolveDir:process.cwd(),loader:"tsx",contents:`
 import {createRoot} from "react-dom/client";
 import {useState} from "react";
 import {GuestView} from "./client/src/world/editor/Sharing";
@@ -20,9 +20,11 @@ function Host(){
     <WorkshopEntry api={api} allowed={allowed} open={open} setOpen={setOpen}/></>;
 }
 createRoot(document.getElementById("root")).render(<Host/>);
-`},jsx:'automatic',jsxImportSource:'react',bundle:true,write:false}).outputFiles[0].text;
+`},jsx:'automatic',jsxImportSource:'react',bundle:true,write:false};
 (async()=>{
-const browser=await chromium.launch({channel:"chrome",headless:true});
+if(process.env.Y2_PERF_ONLY==="1")return require("./workshop-perf.cjs").run(chromium,options);
+const app=buildSync(options).outputFiles[0].text;
+const browser=await chromium.launch({channel:"chrome",headless:process.env.Y2_HEADED!=="1"});
 try{
 console.log(browser.version());
 for(const mobile of [false,true]){
@@ -50,19 +52,23 @@ if(process.env.Y2_SYNC_ONLY==="1"){
   await page.exposeFunction("inspectAccess",access.current);
   await page.exposeFunction("changeAccess",r=>changeAccess(access,{isOwner:true},r.base,r.version));
   await page.exposeFunction("visit",async()=>({drawing:await visit(access)}));
-  let race=true;
+  let race=true,dropAck=true;
+  await page.exposeFunction("revisionCount",()=>rows.size);
   await page.exposeFunction("localWorldWrite",async r=>{
-    if(race){race=false;await saveWorld(db,{...r,requestId:"0:writer-2"});}
-    return saveWorld(db,r);
+    if(race){
+      race=false;
+      const rival=JSON.parse(r.content),floor=rival.levels[0];
+      floor.wallpaper={pattern:"panel",color:"#5184ae"};
+      floor.floorFinish="slate";
+      floor.items[0].tint="#b4513c";
+      await saveWorld(db,{...r,content:JSON.stringify(rival),requestId:"0:writer-2"});
+    }
+    const result=await saveWorld(db,r);
+    if(dropAck&&result.status==="saved"){dropAck=false;throw Error("模拟响应中断");}
+    return result;
   });
 }
-const perf=process.env.Y2_PERF_ONLY==="1";
-const marker="renderer.render(world.scene, camera);";
-if(perf)assert.ok(app.includes(marker));
-await page.addScriptTag({content:perf?app.replace(marker,marker+`
-  const {render,memory}=renderer.info;
-  window.sample?.(render.calls,render.triangles,memory.geometries,memory.textures);
-`):app});
+await page.addScriptTag({content:app});
 const press=async name=>{const b=page.getByRole("button",{name,exact:true});await (mobile?b.tap():b.click())};
 async function grid(x,y){
 const p=await page.locator('svg').evaluate((svg,[x,y])=>{const p=new DOMPoint(x*500,y*500).matrixTransform(svg.getScreenCTM());return [p.x,p.y]},[x,y]);
@@ -80,6 +86,74 @@ await page.evaluate(()=>window.switchMap(false));
 await press(label);
 await page.locator("svg").waitFor();
 console.log(mobile?'mobile':'pc',await page.locator('dialog').evaluate(d=>[d.clientWidth,d.scrollWidth,d.clientHeight,d.scrollHeight]));
+if(process.env.Y2_GROUP_ONLY==="1"){
+  page.setDefaultTimeout(18000);
+  const svg=page.getByLabel("建造平面图");
+  const chairs=svg.locator('rect[rx="70"]');
+  await press("示例书房");await press("放椅");await grid(10,5);
+  assert.equal(await chairs.count(),2);
+  await press("多选家具");await grid(8,5);
+  await page.getByText("已选 1 件").waitFor();
+  await svg.scrollIntoViewIfNeeded();
+  const [a,b]=await svg.evaluate(s=>[[7,4],[11,6]].map(([x,z])=>{
+    const p=new DOMPoint(x*500,z*500).matrixTransform(s.getScreenCTM());return {x:p.x,y:p.y};
+  }));
+  if(mobile){
+    const cdp=await page.context().newCDPSession(page);
+    for(const [type,p] of [["touchStart",a],["touchMove",b],["touchEnd",null]])
+      await cdp.send("Input.dispatchTouchEvent",{type,touchPoints:p?[p]:[]});
+  }else{
+    await page.mouse.move(a.x,a.y);await page.mouse.down();await page.mouse.move(b.x,b.y,{steps:4});await page.mouse.up();
+  }
+  await page.getByText("已选 2 件").waitFor();
+  await press("复制布局");await grid(10,5);
+  await page.getByRole("alert").filter({hasText:"重叠"}).waitFor();
+  assert.ok(await page.getByRole("button",{name:"确认复制"}).isDisabled());
+  assert.equal(await chairs.count(),2);
+  await press("重置偏移");
+  assert.equal(await page.getByRole("alert").count(),0);
+  assert.ok(await page.getByRole("button",{name:"确认复制"}).isDisabled());
+  await grid(4,5);
+  if(mobile)await press("向右微调");else await page.keyboard.press("ArrowRight");
+  await page.getByText(/左1.75 米/).waitFor();
+  await press("向左微调");await page.getByText(/左2 米/).waitFor();
+  await page.screenshot({path:mobile?"group-mobile.png":"group-desktop.png"});
+  await press("确认复制");assert.equal(await chairs.count(),4);
+  await press("整组移动");
+  await press("向下微调");await press("向上微调");
+  assert.ok(await page.getByRole("button",{name:"确认移动"}).isDisabled());
+  assert.equal(await page.getByRole("alert").count(),0);
+  await grid(4,7);await press("确认移动");
+  await press("选整间");await grid(8,7);await page.getByText("已选 4 件").waitFor();
+  await press("家具改色");await press("陶红");await press("应用颜色");await press("完成多选");
+  assert.equal(await svg.locator('rect[fill="#b4513c"]').count(),4);
+  await press("撤销");assert.equal(await svg.locator('rect[fill="#b4513c"]').count(),0);
+  await press("重做");
+  await press("三维装修");await press("青石砖");await press("应用装修");
+  await press("墙纸与配色");await press("雾蓝");await press("护墙板");await press("预览材质");
+  await page.getByText("本层墙面 · 护墙板").waitFor();
+  await press("放弃预览");
+  for(const name of ["雾蓝","护墙板"])assert.equal(await page.getByRole("button",{name,exact:true}).getAttribute("aria-pressed"),"true");
+  await press("预览材质");await press("应用装修");
+  const c=page.getByLabel("拖动家具");await c.scrollIntoViewIfNeeded();
+  const rect=await c.boundingBox(),unit=Math.min(rect.width/9,rect.height/8);
+  const args=[rect.x+rect.width/2,rect.y+rect.height/2-unit*(.9285+.45*.3714)];
+  if(mobile)await page.touchscreen.tap(...args);else await page.mouse.click(...args);
+  await press("墙纸与配色");await press("蜂蜜");await press("预览材质");
+  await page.getByText(/测试椅 · 家具改色/).waitFor();
+  await page.screenshot({path:mobile?"palette-mobile.png":"palette-desktop.png"});
+  await press("应用装修");await press("返回建造");
+  async function check(){
+    assert.equal(await svg.locator('line[stroke="#5184ae"]').count(),4);
+    assert.equal(await svg.locator('rect[fill="#e3a344"]').count(),1);
+    assert.equal(await svg.locator('rect[fill="#b4513c"]').count(),3);
+  }
+  await check();await press("本机蓝图");await press("保存新版本");await page.getByText("已保存版本 1").waitFor();
+  await page.reload();await page.addScriptTag({content:app});await press("主人");await press(label);
+  await press("本机蓝图");await press("恢复版本 1");await svg.waitFor();await check();
+  console.log("selection, marquee, blocked copy, move, room tint, undo, wallpaper, per-chair preview, reload PASS");
+  await page.close();continue;
+}
 if(process.env.Y2_CONSTRUCT_ONLY==="1"){
   page.setDefaultTimeout(18000);
   const svg=page.getByLabel("建造平面图");
@@ -186,35 +260,6 @@ if(process.env.Y2_BUILD_ONLY==="1"){
   console.log("rectangle, drag, cancel, collision, rotate, copy, repeat, shortcuts and wall snap PASS");
   await page.close();continue;
 }
-if(perf){
-  page.setDefaultTimeout(30000);
-  const [w,h]=mobile?[340,300]:[900,360];
-  await page.addStyleTag({content:`dialog canvas{width:${w}px!important;height:${h}px!important;min-height:${h}px!important;flex:none!important}`});
-  await press("森间模板");await press("居民生活");await press("1F");
-  const view=page.locator("canvas[data-floor]");
-  await view.waitFor();
-  console.log("renderer",await view.evaluate(c=>{const gl=c.getContext("webgl2"),ext=gl.getExtension("WEBGL_debug_renderer_info");return ext?gl.getParameter(ext.UNMASKED_RENDERER_WEBGL):"unknown"}));
-  const result=await view.evaluate(c=>new Promise(resolve=>{
-    const dt=[],peak=[0,0,0,0];let last,n=0;
-    window.sample=(...counts)=>{
-      const now=performance.now();
-      if(n++>=20){
-        dt.push(now-last);
-        counts.forEach((x,i)=>peak[i]=Math.max(peak[i],x));
-      }
-      last=now;
-      if(dt.length===120){
-        delete window.sample;
-        dt.sort((a,b)=>a-b);
-        resolve({pixels:[c.width,c.height],peak,ms:[59,113,118].map(i=>+dt[i].toFixed(2))});
-      }
-    };
-  }),null,{timeout:90000});
-  console.log("perf",JSON.stringify(result));
-  await press("暂停");
-  await view.screenshot({path:mobile?"mobile.png":"scene.png"});
-  await page.close();continue;
-}
 if(process.env.Y2_DECOR_ONLY==="1"){
   await press("森间模板");await press("免费家具");await press("单人床");await press("选好去摆放");
   await grid(4,20);await press("三维装修");
@@ -253,15 +298,28 @@ if(process.env.Y2_DECOR_ONLY==="1"){
 if(process.env.Y2_SYNC_ONLY==="1"){
   await press("示例书房");await press("本机蓝图");await press("刷新云端基线");await press("保存到云端");
   await page.getByText(/云端已更新到 v1/).waitFor();
+  const diff=page.getByRole("region",{name:"云档差异"});
+  for(const text of ["1 层墙纸不同","1 层地板不同",/颜色不同/])await diff.getByText(text).waitFor();
+  assert.equal(await page.evaluate(()=>window.revisionCount()),1);
+  await press("保存新版本");await page.getByText("已保存版本 1").waitFor();
   await press("对比最新云档");await page.getByText(/云档 v1 · 仅本机 0 件/).waitFor();
   assert.equal(await page.getByRole("button",{name:"保存到云端"}).count(),0);
   await press("刷新云端基线");await press("保存到云端");
-  await page.getByText(/云端已保存 v2/).waitFor();
+  await page.getByRole("button",{name:"重试原请求"}).waitFor();
+  assert.equal(await page.evaluate(()=>window.revisionCount()),2);
+  await press("重试原请求");
+  await page.getByText(/原请求保存为 v2，未重复写入/).waitFor();
+  assert.equal(await page.evaluate(()=>window.revisionCount()),2);
+  await press("对比最新云档");await diff.getByText("布局与装修一致").waitFor();
+  await press("刷新云端基线");
   await page.getByLabel("云端修订").fill("1");await press("将旧版另存为最新");
   await page.getByText(/云端已保存 v3/).waitFor();
   const [download]=await Promise.all([page.waitForEvent("download"),press("导出 JSON")]);
   const file=await download.path();
-  assert.equal(JSON.parse(require("node:fs").readFileSync(file,"utf8")).levels[0].walls.length,4);
+  const kept=JSON.parse(require("node:fs").readFileSync(file,"utf8")).levels[0];
+  assert.equal(kept.walls.length,4);
+  assert.equal(kept.wallpaper,undefined);assert.equal(kept.items[0].tint,undefined);
+  assert.equal(await page.evaluate(()=>window.revisionCount()),3);
   await press("载入到画布");await page.getByText(/24 m²/).waitFor();
   await press("本机蓝图");await page.getByLabel("导入蓝图文件").setInputFiles({name:"bad.json",mimeType:"application/json",buffer:Buffer.from("{}")});
   await page.getByText(/当前草稿保留/).waitFor();
@@ -277,7 +335,7 @@ if(process.env.Y2_SYNC_ONLY==="1"){
   await page.getByText("未授权").waitFor();
   await page.evaluate(()=>window.switchMap(true));await press("查看受邀平面图");
   await page.getByText(/暂无可用的共享/).waitFor();
-  console.log("conflict + append + restore + JSON + visit + revoke PASS");await page.close();continue;
+  console.log("conflict diff + local backup + lost ACK + replay + restore + JSON + visit + revoke PASS");await page.close();continue;
 }
 if(process.env.Y2_WORLDS_ONLY==="1"){
   await press("示例书房");await press("本机蓝图");

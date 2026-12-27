@@ -17,8 +17,10 @@ export function finishDeck(scene:T.Scene,{parcel}:Preview){
     ctx.fillStyle=parcel.levels[floor]?.finish==="stone"?"#afb5b6":"#ba956f";ctx.fillRect(0,0,w,d);
     const finishName=parcel.levels[floor]?.finish;
     const tones=finishName==="walnut"?["#956748","#a47a58","#aa805c","#9d7554"]:
+      finishName==="terracotta"?["#d99872","#d18a65","#ce825f","#df9c78"]:
+      finishName==="slate"?["#67777b","#738183","#657579","#718084"]:
       finishName==="stone"?["#c5c7c4","#d2d4cf","#d9d9d3","#cdceca"]:["#eed5af","#ebcda4","#f0d7b2","#ecd1ac"];
-    const stone=finishName==="stone",sx=stone ? .75:1.8,sz=stone ? .75:.25;
+    const stone=finishName==="stone"||finishName==="terracotta"||finishName==="slate",sx=stone ? .75:1.8,sz=stone ? .75:.25;
     for(let j=0;j<d/sz;j++)for(let i=0;i<w/sx+1;i++){
       const x=i*sx-(stone?0:(j%3)*.6),z=j*sz;
       ctx.fillStyle=tones[(i*7+j*5+i*j)%4]!;

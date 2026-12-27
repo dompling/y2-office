@@ -1,6 +1,8 @@
 import {parseBlueprint,PlanError,type Blueprint,type Level,type Point,type Wall,type Item,type Opening} from "./blueprint";
 
 export type Command={level:string}&(
+  | {type:"wallpaper";value:Level["wallpaper"]|null}
+  | {type:"tint";ids:string[];color:string|null}
   | {type:"finish";finish:string}
   | {type:"asset";asset:Blueprint["assets"][number]}
   | {type:"upper";floor:Level|null}
@@ -20,6 +22,20 @@ function apply(data:Blueprint,c:Command){
   const level=data.levels.find(l=>l.id===c.level);
   if(!level)throw new PlanError(c.level,"楼层不存在");
   switch(c.type){
+    case "wallpaper":
+      if(c.value===null)delete level.wallpaper;
+      else if(c.value)level.wallpaper=c.value;
+      else throw new PlanError(c.level,"墙面设置无效");
+      break;
+    case "tint":{
+      const ids=new Set(c.ids);
+      if(!ids.size||ids.size!==c.ids.length)throw new PlanError(c.level,"请重新选择家具");
+      for(const item of level.items)if(ids.delete(item.id)){
+        if(c.color===null)delete item.tint;else item.tint=c.color;
+      }
+      if(ids.size)throw new PlanError(c.level,"家具已变更");
+      break;
+    }
     case "finish":level.floorFinish=c.finish;break;
     case "asset":data.assets.push(c.asset);break;
     case "restore":{

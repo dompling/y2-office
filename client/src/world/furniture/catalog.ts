@@ -24,8 +24,8 @@ export function dimensions(asset:Asset,yaw:number):Point{
   const [w,,d]=asset.size;
   return yaw%180?[d,w]:[w,d];
 }
-export function fits(l:Level,assets:Asset[],item:Item){
-  const size=(i:Item)=>dimensions(assets.find(a=>a.id===i.asset)!,i.yaw);
+export function fits(l:Level,assets:Asset[],item:Item,sizes?:ReadonlyMap<string,Point>){
+  const size=(i:Item)=>sizes?.get(i.id)??dimensions(assets.find(a=>a.id===i.asset)!,i.yaw);
   const [w,d]=size(item),[x,z]=item.at;
   for(const other of l.items){
     if(other.id===item.id)continue;

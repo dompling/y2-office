@@ -1,3 +1,4 @@
+import {useGroup} from "./useGroup";
 import {PlanSurface,placement,type Placement} from "./PlanSurface";
 import {Renovate} from "./RenovationPanel";
 import {ProposalPanel} from "./ProposalPanel";
@@ -50,8 +51,9 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
   const [proposing,setProposing]=useState(false);
   const [library,setLibrary]=useState(false);
   const [piece,setPiece]=useState<Asset>();
+  const [copyTint,copyColor]=useState<string>();
   const [moving,setMoving]=useState("");
-  function clearPiece(){setPiece(undefined);setMoving("");stamp(false);}
+  function clearPiece(){copyColor(undefined);setPiece(undefined);setMoving("");stamp(false);}
   const [archive,setArchive]=useState(false);
   const [confirmExit,setConfirmExit]=useState(false);
   const [walking,setWalking]=useState(false);
@@ -107,7 +109,8 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
     if(!next.blueprint.levels[1]&&index)switchLevel(0);
     return next.blueprint.levels[floor]??next.blueprint.levels[0]!;
   }
-  const mode=stairMode?"stairs":box?"room":tool;
+  const group=useGroup(plan,l,room,snapshot.revision,edit);
+  const mode=group.open?"batch":stairMode?"stairs":box?"room":tool;
   const active=piece?{asset:piece,id:moving,yaw}:undefined;
   function choose(p:Placement){
     setSelected("");setMoving(p.id);setPiece(p.asset);setYaw(p.yaw);setError("");stamp(false);
@@ -116,13 +119,17 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
     clearPiece();setSelected("");setStart(undefined);setError("");quick(false);setStairMode(false);setTool("adjust");
   }
   function history(op:"undo"|"redo"){
-    cancel();edit(op);
+    group.reset();cancel();edit(op);
   }
   function finish(at:Point,to:Point,dragged:boolean,p?:Placement){
     try{
       if(p){
         const old=l.items.find(i=>i.id===p.id);
-        if(old?.at.join()!==to.join()||old.yaw!==p.yaw)edit(placement(plan,l,room?.points,p,to));
+        if(old?.at.join()!==to.join()||old.yaw!==p.yaw){
+          const changes=placement(plan,l,room?.points,p,to);
+          for(const c of changes)if(c.type==="place"&&copyTint)c.item.tint=copyTint;
+          edit(changes);
+        }
         if(!repeat||p.id)cancel();
         return;
       }
@@ -164,6 +171,7 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
     if(library){setLibrary(false);return;}
     if(archive){setArchive(false);return;}
     if(walking){setWalking(false);return;}
+    if(group.open){group.back();return;}
     if(piece||start||box||stairMode||selected){cancel();return;}
     if(!upper&&!l.walls.length&&!l.items.length)onExit();
     else setConfirmExit(!confirmExit);
@@ -175,6 +183,7 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
       const k=e.key.toLowerCase();
       if(!walking&&!archive&&!library&&!living&&!renovating&&!proposing&&!confirmExit&&
         !(e.target instanceof HTMLInputElement||e.target instanceof HTMLSelectElement||e.target instanceof HTMLTextAreaElement)){
+        if(group.open&&!e.metaKey&&!e.ctrlKey&&!e.altKey&&group.nudge(e.key)){e.preventDefault();return;}
         if((e.metaKey||e.ctrlKey)&&(k==="z"||k==="y")){
           e.preventDefault();history(k==="y"||e.shiftKey?"redo":"undo");
         }else if(k==="r"&&!e.altKey&&!e.ctrlKey&&!e.metaKey&&!e.repeat&&(piece||tool==="chair"))setYaw((yaw+90)%360);
@@ -205,16 +214,17 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
       setSnapshot(next);switchLevel(proposal.floor);setProposing(false);
     }}/>:living?<LifePanel base={snapshot} editing={renovating} toggle={renovate}
       apply={(op,next)=>{edit(op);setLiving(next);}} localKey={session.localKey()} preview={living} close={()=>setLiving(undefined)}/>:library?<Library assets={plan.assets} close={()=>setLibrary(false)} choose={a=>{
-      quick(false);stamp(false);setTool("adjust");setYaw(0);setPiece(a);setMoving("");setLibrary(false);setStart(undefined);setSelected("");setError("");setStairMode(false);
+      quick(false);stamp(false);copyColor(undefined);setTool("adjust");setYaw(0);setPiece(a);setMoving("");setLibrary(false);setStart(undefined);setSelected("");setError("");setStairMode(false);
     }}/>:archive?<ArchivePanel localKey={session.localKey()} api={api} plan={plan} close={()=>setArchive(false)}
       restore={(blueprint,localKey)=>{edit([{type:"restore",level:"L0",blueprint,localKey}]);switchLevel(0);setArchive(false);}}/>:
       confirmExit?<header><strong>退出会丢弃未保存的更改，保留本机版本</strong>
       <button onClick={()=>setConfirmExit(false)}>继续建造</button>
       <button onClick={onExit}>清空并退出</button></header>:<>
     <header><strong style={{marginRight:"auto"}}>{plan.name} · {walking?"漫游":"自由建造"}</strong>
-      {!walking&&<button onClick={enterLife}>居民生活</button>}
-      {!walking&&<button className="primary" onClick={()=>{setError("");setWalking(true);}}>进屋体验</button>}
-      <button onClick={exit}>{walking?"返回编辑":"退出"}</button></header>
+      {group.open&&<><button onClick={()=>history("undo")}>撤销</button><button onClick={()=>history("redo")}>重做</button></>}
+      {!walking&&!group.open&&<button onClick={enterLife}>居民生活</button>}
+      {!walking&&!group.open&&<button className="primary" onClick={()=>{setError("");setWalking(true);}}>进屋体验</button>}
+      <button onClick={exit}>{walking?"返回编辑":group.open?"返回":"退出"}</button></header>
     {walking?<><canvas tabIndex={-1} ref={canvas} aria-label="第一人称漫游"/>
       <nav>{([["a","左转"],["w","前进"],["s","后退"],["d","右转"]] as const).map(([key,title])=>
         <button key={key} onPointerDown={e=>{e.currentTarget.setPointerCapture(e.pointerId);keys.current.add(key);}}
@@ -223,10 +233,12 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
         <button className="primary" disabled={action==="靠近椅子正面"||action==="楼梯通行中"} onClick={()=>keys.current.add("e")}>{action}</button>
       </nav><small>点椅子自动入座 · 拖动画面环顾 · 按住屏幕按钮或 WASD 移动 · E 交互 · 靠近梯口上下楼</small>
     </>:<>
+      {group.open?group.controls:<>
       <nav>
         <button disabled={!room} onClick={()=>{clearPiece();renovate(true);}}>三维装修</button>
         <button disabled={!room} onClick={()=>setProposing(true)}>摆放提案</button>
         <button onClick={()=>setLibrary(true)}>免费家具</button>
+        <button disabled={!l.items.length} onClick={()=>{cancel();group.reset(true);}}>多选家具</button>
         <button onClick={()=>setArchive(true)}>本机蓝图</button>
         <button aria-pressed={floor===0} onClick={()=>switchLevel(0)}>一层</button>
         {upper?<><button aria-pressed={floor===1} onClick={()=>switchLevel(1)}>二层</button>
@@ -253,7 +265,7 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
         {piece&&<button onClick={()=>snap(step===250?500:250)}>吸附 {step/10} 厘米</button>}
         {piece&&moving&&<>
           <button onClick={()=>{const item=l.items.find(i=>i.id===moving)!;finish(item.at,item.at,false,{asset:piece,id:moving,yaw:item.yaw===yaw?(yaw+90)%360:yaw});}}>{l.items.find(i=>i.id===moving)?.yaw===yaw?"原地转 90°":"原地应用方向"}</button>
-          {piece.id!=="demo-chair"&&<button onClick={()=>{setMoving("");setError("");}}>复制家具</button>}
+          {piece.id!=="demo-chair"&&<button onClick={()=>{copyColor(l.items.find(i=>i.id===moving)?.tint);setMoving("");setError("");}}>复制家具</button>}
         </>}
         {piece&&!moving&&<button aria-pressed={repeat} onClick={()=>stamp(!repeat)}>连续摆放</button>}
       </nav>}
@@ -266,7 +278,8 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
           <span>高 {cut.height/1000} m</span><button onClick={()=>resize(size,cut.height+100)}>加高</button></>}
       </nav>}
       <div role="status">{error?<span role="alert" style={{color:"#a73924"}}>{error}</span>:piece?(moving?"移动":"摆放")+assetName(piece)+" · 点选空位或拖到目标，红框不能放":box?"拖出房间或点选两个对角，松手后自动切换装门":stairMode?"点击楼梯中心，两层均需预留 5 × 1.1 米，箭头指向上层":instructions[tool]}</div>
-      <PlanSurface key={width+"/"+depth} tool={[snapshot.revision,floor,mode,start?.join(),piece?.id,moving,yaw,step].join("/")}
+      </>}
+      <PlanSurface group={group.open?group:undefined} key={width+"/"+depth} tool={[snapshot.revision,floor,mode,group.action,start?.join(),piece?.id,moving,yaw,step].join("/")}
         plan={plan} l={l} loop={room?.points} mode={mode} start={start} active={active}
         step={step} finish={finish} choose={choose}>
         <defs><pattern id="plot-grid" width="500" height="500" patternUnits="userSpaceOnUse">
@@ -277,7 +290,7 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
         <rect width={width} height={depth} fill="url(#plot-grid)" stroke="#92ad9d" strokeWidth="14"/>
         {l.walls.map(w=>{
           const {a,b,at,length}=segment(l,w),[x,z]=at(length/2);
-          return <g key={w.id}><line x1={a[0]} y1={a[1]} x2={b[0]} y2={b[1]} stroke={selected===w.id?"#c63d76":"#233c3c"} strokeWidth={w.thickness} strokeLinecap="square"/>
+          return <g key={w.id}><line x1={a[0]} y1={a[1]} x2={b[0]} y2={b[1]} stroke={selected===w.id?"#c63d76":l.wallpaper?.color??"#233c3c"} strokeWidth={w.thickness} strokeLinecap="square"/>
             <text x={x+110} y={z-140} fontSize="220" fill="#334d48">{length/1000}m</text></g>;
         })}
         {l.openings.map(o=>{
@@ -291,12 +304,12 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
           const asset=plan.assets.find(a=>a.id===i.asset)!;
           const [w,d]=dimensions(asset,i.yaw);
           return <g key={i.id} transform={`translate(${i.at.join(" ")})`}>
-            <rect x={-w/2} y={-d/2} width={w} height={d} rx="40" fill={moving===i.id?"#ad5c7c":"#926442"}/>
-            <text textAnchor="middle" y="60" fontSize="170" fill="#fff">{assetName(asset)}</text>
+            <rect x={-w/2} y={-d/2} width={w} height={d} rx="40" fill={moving===i.id?"#ad5c7c":i.tint??"#926442"}/>
+            <text textAnchor="middle" y="60" fontSize="170" fill="#fff" paintOrder="stroke" stroke="#24332d" strokeWidth="22">{assetName(asset)}</text>
           </g>;
         })}
         {l.items.filter(i=>i.asset==="demo-chair").map(i=><g key={i.id} transform={`translate(${i.at.join(" ")}) rotate(${-i.yaw})`}>
-          <rect x="-250" y="-250" width="500" height="500" rx="70" fill={moving===i.id?"#ad5c7c":"#197a73"}/>
+          <rect x="-250" y="-250" width="500" height="500" rx="70" fill={moving===i.id?"#ad5c7c":i.tint??"#197a73"}/>
           <path d="M-200 -180H200" stroke="#e8fffa" strokeWidth="55"/><circle cy="800" r="90" fill="#197a73"/>
         </g>)}
         {stair&&<g transform={`translate(${stair.at.join(" ")}) rotate(${stair.axis==="x"?0:-90})`}>
@@ -307,6 +320,7 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
         </g>}
         {floor===0&&<text x={plan.spawn.at[0]} y={plan.spawn.at[1]} textAnchor="middle" fontSize="280" fill="#155e53">▲ 起点</text>}
         {start&&<circle cx={start[0]} cy={start[1]} r="140" fill="#dc622f"/>}
+        {group.open&&group.overlay}
       </PlanSurface>
       <small>{room?room.rooms.length+" 间 · "+room.area+" m²（墙中线）":width/1000+" × "+depth/1000+" 米"} · 每格 0.5 米 · 双指或滚轮缩放，点百分比复位 · 橙门蓝窗 · 请手动保存到本机</small>
     </>}

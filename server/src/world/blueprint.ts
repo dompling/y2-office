@@ -8,9 +8,14 @@ export interface Opening {
   offset:number; width:number; height:number; sill:number;
 }
 export interface Slot { id:string; verb:"sit"; local:Vec3; approach:Vec3 }
-export interface Item { id:string; asset:string; version:number; at:Point; yaw:number; slots:Slot[] }
+export type Wallpaper={color:string;pattern:"plain"|"stripe"|"panel"};
+function paint(v:unknown,path:string){
+  need(typeof v==="string"&&/^#[0-9a-fA-F]{6}$/.test(v),path,"需要六位十六进制色值");
+}
+export interface Item { tint?:string; id:string; asset:string; version:number; at:Point; yaw:number; slots:Slot[] }
 export const uses=["客厅","卧室","厨房","办公室","卫浴","餐厅","咖啡区","会议室","书房"] as const;
 export interface Level {
+  wallpaper?:Wallpaper;
   uses?:{at:Point;use:typeof uses[number]}[];
   id:string; elevation:number; height:number; vertices:Record<string,Point>;
   walls:Wall[]; openings:Opening[]; floorFinish:string; items:Item[];
@@ -113,7 +118,12 @@ export function parseBlueprint(value:unknown):Blueprint {
   const spans:[number,number][]=[];
   for(const l of levels.values()){
     const hasUses=Object.hasOwn(l,"uses");
-    fields(l,l.id,"id elevation height vertices walls openings floorFinish items"+(hasUses?" uses":""));
+    fields(l,l.id,"id elevation height vertices walls openings floorFinish items"+(hasUses?" uses":"")+(Object.hasOwn(l,"wallpaper")?" wallpaper":""));
+    if(Object.hasOwn(l,"wallpaper")){
+      const paper=l.wallpaper!;
+      fields(paper,l.id,"color pattern");paint(paper.color,l.id);
+      need(["plain","stripe","panel"].includes(paper.pattern),l.id,"未知墙面纹样");
+    }
     if(hasUses){
       need(Array.isArray(l.uses)&&l.uses.length<=256,l.id,"用途数量无效");
       for(const entry of l.uses){
@@ -159,7 +169,8 @@ export function parseBlueprint(value:unknown):Blueprint {
       ranges.push([left,right]);cuts.set(o.wall,ranges);
     }
     for(const item of items.values()){
-      fields(item,item.id,"id asset version at yaw slots");
+      fields(item,item.id,"id asset version at yaw slots"+(Object.hasOwn(item,"tint")?" tint":""));
+      if(Object.hasOwn(item,"tint"))paint(item.tint,item.id);
       const asset=assets.get(item.asset);
       need(asset&&asset.version===item.version,item.id,"素材或版本不存在");
       point(item.at,item.id);integer(item.yaw,item.id,0,359);

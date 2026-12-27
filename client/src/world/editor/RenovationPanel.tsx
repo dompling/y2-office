@@ -1,3 +1,4 @@
+import {FinishPanel} from "./FinishPanel";
 import {Library} from "../furniture/Library";
 import type {Asset} from "../domain/assets";
 import {divide,removeDivider} from "./construction";
@@ -17,25 +18,23 @@ export function Renovate({base,apply,close,initial,inLife=false}:{base:{blueprin
   const [count,commits]=useState(0);
   const canvas=useRef<HTMLCanvasElement>(null);
   const l=base.blueprint.levels[floor]!,item=l.items.find(i=>i.id===id);
+  const [styling,style]=useState(false),[label,describe]=useState("");
   const [library,open]=useState(false),[tool,setTool]=useState<"move"|"place"|"divide"|"remove">("move");
   const [asset,choose]=useState<Asset>(),[yaw,rotate]=useState(0),[door,autoDoor]=useState(true);
   const [start,begin]=useState<Point>();
-  const cursor=useRef({tool,asset,yaw,door,start});
+  const cursor=useRef({tool,asset,yaw,door,start,styling});
   const mark=useRef<((at?:Point)=>void)|undefined>(undefined);
   useLayoutEffect(()=>{
-    cursor.current={tool,asset,yaw,door,start};mark.current?.(start);
-  },[tool,asset,yaw,door,start]);
+    cursor.current={tool,asset,yaw,door,start,styling};mark.current?.(start);
+  },[tool,asset,yaw,door,start,styling]);
   function mode(next:typeof tool){
-    setTool(next);pick("");warn("");begin(undefined);rotate(0);
+    style(false);describe("");setTool(next);pick("");warn("");begin(undefined);rotate(0);
   }
   function attempt(fn:()=>void){
     try{warn("");fn();}catch(e){warn(e instanceof Error?e.message:"无法更新");}
   }
   // Keep the GL renderer for this canvas across preview, discard, apply and undo.
   const engine=useRef<T.WebGLRenderer|undefined>(undefined);
-  useEffect(()=>()=>{
-    engine.current?.dispose();engine.current=undefined;
-  },[library]);
   useEffect(()=>{
     if(library)return;
     const el=canvas.current!;
@@ -79,6 +78,7 @@ export function Renovate({base,apply,close,initial,inLife=false}:{base:{blueprin
       mark.current(cursor.current.start);
       let tap:{pointer:number;x:number;y:number}|undefined;
       el.onpointerdown=e=>{
+        if(cursor.current.styling)return;
         if(!e.isPrimary||e.button!==0){tap=undefined;return;}
         if(!pending&&cursor.current.tool!=="move"){
           tap={pointer:e.pointerId,x:e.clientX,y:e.clientY};
@@ -142,6 +142,10 @@ export function Renovate({base,apply,close,initial,inLife=false}:{base:{blueprin
     });
     return ()=>clean?.();
   },[base,floor,pending,library]);
+  // On unmount, release scene geometry and textures before disposing the renderer.
+  useEffect(()=>()=>{
+    engine.current?.dispose();engine.current=undefined;
+  },[library]);
   if(library)return <Library assets={base.blueprint.assets} close={()=>open(false)}
     choose={a=>{mode("place");choose(a);open(false);}}/>;
   const help=tool==="divide"?(start?"橙点为起点，点对面墙完成隔断":"依次点两面墙，间隔 50 厘米，自动对齐"):
@@ -150,14 +154,19 @@ export function Renovate({base,apply,close,initial,inLife=false}:{base:{blueprin
   return <>
     <header><strong style={{marginRight:"auto"}}>{inLife?"生活暂停 · ":""}三维装修 · 修订 {base.revision}</strong>
       <button onClick={close}>{inLife?"返回生活":"返回建造"}</button></header>
-    <nav>{base.blueprint.levels.map((a,i)=><button key={a.id} disabled={!!pending} aria-pressed={i===floor}
+    {!styling&&<nav>{base.blueprint.levels.map((a,i)=><button key={a.id} disabled={!!pending} aria-pressed={i===floor}
       onClick={()=>{level(i);mode("move");}}>{i+1}F</button>)}
       <button disabled={!item||!!pending} onClick={()=>attempt(()=>stage(movePiece(base,floor,id,item!.at,true)))}>旋转 90°</button>
       <button disabled={!count||!!pending} onClick={()=>attempt(()=>{apply("undo");mode("move");commits(n=>n-1);})}>撤销装修</button>
-      {["oak","walnut","stone"].map((finish,i)=><button key={finish} disabled={!!pending||l.floorFinish===finish}
-        onClick={()=>{mode("move");attempt(()=>stage(previewChange(base,[{type:"finish",level:l.id,finish}])));}}>{["浅橡木","胡桃木","浅石灰"][i]}</button>)}
-    </nav>
-    {!pending&&<nav aria-label="三维工具">
+      {["oak","walnut","stone","terracotta","slate"].map((finish,i)=><button key={finish} disabled={!!pending||l.floorFinish===finish}
+        onClick={()=>{mode("move");attempt(()=>stage(previewChange(base,[{type:"finish",level:l.id,finish}])));}}>{["浅橡木","胡桃木","浅石灰","陶土砖","青石砖"][i]}</button>)}
+    </nav>}
+    {styling&&<div style={{display:pending?"none":"contents"}}><FinishPanel level={l} item={item} name={item?assetName(base.blueprint.assets.find(a=>a.id===item.asset)!):""}
+      close={()=>{style(false);describe("");warn("");}} preview={(commands,title)=>attempt(()=>{
+        stage(previewChange(base,commands));describe(title);
+      })}/></div>}
+    {!styling&&!pending&&<nav aria-label="三维工具">
+      <button onClick={()=>{if(tool!=="move")mode("move");style(true);warn("");}}>墙纸与配色</button>
       <button aria-pressed={tool==="move"} onClick={()=>mode("move")}>移动家具</button>
       <button aria-pressed={tool==="place"} onClick={()=>open(true)}>添加家具</button>
       <button aria-pressed={tool==="divide"} onClick={()=>mode("divide")}>建隔墙</button>
@@ -169,8 +178,8 @@ export function Renovate({base,apply,close,initial,inLife=false}:{base:{blueprin
     <canvas ref={canvas} aria-label="拖动家具" style={{minHeight:300}}/>
     {error&&<span role="alert">{error}</span>}
     <nav>{item&&<strong>{assetName(base.blueprint.assets.find(a=>a.id===item.asset)!)}</strong>}
-      {pending?<><small>{tool==="remove"?"待拆除 · 隔墙及其门窗":tool==="divide"?(door?"待建 · 带门隔墙":"待建 · 隔墙"):
+      {pending?<><small>{styling?label:tool==="remove"?"待拆除 · 隔墙及其门窗":tool==="divide"?(door?"待建 · 带门隔墙":"待建 · 隔墙"):
         tool==="place"&&asset?"待放置 · "+assetName(asset):"预览中"}</small><button className="primary" onClick={()=>attempt(()=>{apply(pending.commands);mode("move");stage(undefined);commits(n=>Math.min(40,n+1));})}>应用装修</button>
-        <button onClick={()=>stage(undefined)}>放弃预览</button></>:<small>{help}</small>}</nav>
+        <button onClick={()=>stage(undefined)}>放弃预览</button></>:!styling&&<small>{help}</small>}</nav>
   </>;
 }

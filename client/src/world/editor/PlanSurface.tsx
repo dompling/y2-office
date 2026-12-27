@@ -27,8 +27,9 @@ function project(e:PointerEvent<SVGSVGElement>):Point{
 type Gesture={pointer:number;at:Point;x:number;y:number;held?:Placement;origin?:Point;dragged:boolean};
 type Preview={a:Point;b:Point;label:string;bad:boolean;wall?:boolean;yaw?:number;guides?:[number?,number?]};
 
-export function PlanSurface({tool,children,plan,l,loop,mode,start,active,step,finish,choose}:{
-  tool:string;children:ReactNode;plan:Blueprint;l:Level;loop?:Point[];mode:Tool|"room"|"stairs";start?:Point;
+export function PlanSurface({group,tool,children,plan,l,loop,mode,start,active,step,finish,choose}:{
+  group?:{action:string;hit:(a:Point,b:Point,dragged:boolean)=>void};
+  tool:string;children:ReactNode;plan:Blueprint;l:Level;loop?:Point[];mode:Tool|"room"|"stairs"|"batch";start?:Point;
   active?:Placement;step:number;
   finish:(at:Point,to:Point,dragged:boolean,p?:Placement)=>void;choose:(p:Placement)=>void;
 }){
@@ -61,6 +62,10 @@ export function PlanSurface({tool,children,plan,l,loop,mode,start,active,step,fi
     return {a,b,p,guides:undefined};
   }
   function preview(g:Gesture|undefined,pt:Point){
+    if(group){
+      if(group.action==="select"&&g?.dragged)show({a:g.at,b:pt,bad:false,label:"框选家具"});
+      return;
+    }
     const {a,b,p,guides}=target(g,pt);
     const key=b.join()+"/"+guides?.join();
     if(last.current===key)return;
@@ -104,7 +109,7 @@ export function PlanSurface({tool,children,plan,l,loop,mode,start,active,step,fi
         if(Math.hypot(e.clientX-g.x,e.clientY-g.y)<6)return;
         g.dragged=true;
       }
-      if(!active&&!g?.held&&!start&&!(g&&(mode==="wall"||mode==="room")))return;
+      if(!group&&!active&&!g?.held&&!start&&!(g&&(mode==="wall"||mode==="room")))return;
       const pt=project(e);
       cancelAnimationFrame(frame.current);
       frame.current=requestAnimationFrame(()=>preview(g,pt));
@@ -118,6 +123,7 @@ export function PlanSurface({tool,children,plan,l,loop,mode,start,active,step,fi
       reset();
       const raw=project(e),{a,b,p}=target(g,raw);
       if(raw[0]<-200||raw[1]<-200||raw[0]>width+200||raw[1]>depth+200)return;
+      if(group)return group.hit(g.at,raw,g.dragged);
       if(g.held&&(!g.dragged||g.origin?.join()===b.join()))return choose(g.held);
       if(!p&&g.dragged&&mode!=="adjust"&&mode!=="wall"&&mode!=="room")return;
       finish(mode==="erase"?raw:a,b,g.dragged,p);
@@ -141,6 +147,6 @@ export function PlanSurface({tool,children,plan,l,loop,mode,start,active,step,fi
       <button aria-label="视图复位" title="恢复全图并退出平移" onClick={()=>{view.zoom(.1);view.setPan(false);}}>{view.percent}%</button>
       <button aria-label="放大" disabled={view.percent>=500} onClick={()=>view.zoom(1.25)}>＋</button>
       <button title="拖动画布，也可用双指平移和缩放" aria-pressed={view.pan} onClick={()=>{reset();view.setPan(!view.pan);}}>平移</button>
-      <button aria-pressed={assist} onClick={()=>{reset();toggle(!assist);}}>自动对齐</button>
+      {!group&&<button aria-pressed={assist} onClick={()=>{reset();toggle(!assist);}}>自动对齐</button>}
     </nav></>;
 }

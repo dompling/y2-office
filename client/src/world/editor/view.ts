@@ -1,3 +1,5 @@
+import {wallMaterial} from "./surfaces";
+import {finishDeck} from "../life/interior";
 import {createPiece} from "../furniture/model";
 import * as T from "three";
 import {walker,type Preview} from "./room";
@@ -50,27 +52,34 @@ export function buildScene({parcel,flight,outlines}:Preview,points:Point[]){
     const [x,z]=flight.point(-1.8);
     box(scene,x,3.48,z,east ? .04:1,.96,east?1:.04,0x376661).name="guard";
   }
+  const papers=parcel.levels.map(l=>l.wallpaper?wallMaterial(l.wallpaper):null);
   for(const s of parcel.solids){
     if(s.kind!=="wall")continue;
     const wall=box(scene,(s.x0+s.x1)/2,(s.bottom+s.top)/2,(s.z0+s.z1)/2,
       s.x1-s.x0,s.top-s.bottom,s.z1-s.z0,s.x1-s.x0>.12?0xfff1d6:0xdce5d9);
+    wall.material=papers[s.floor]??wall.material;
     wall.userData.floor=s.floor;
     wall.name="wall";
   }
   const models=new Map<string,ReturnType<typeof createPiece>>();
-  for(const {asset,at,yaw,id} of parcel.furniture){
+  for(const {asset,at,yaw,id,tint} of parcel.furniture){
     if(asset.source==="fixture")continue;
     if(!models.has(asset.id))models.set(asset.id,createPiece(asset));
     const obj=models.get(asset.id)!.group.clone();
+    if(tint){
+      const coat=material(Number.parseInt(tint.slice(1),16));
+      obj.traverse(node=>{if(node instanceof T.Mesh)node.material=coat;});
+    }
     obj.userData.floor=at[1]/3;obj.userData.item=id;obj.position.set(...at);obj.rotation.y=yaw;scene.add(obj);
   }
-  const fixtures=new Set(parcel.furniture.filter(f=>f.asset.source==="fixture").map(f=>f.id));
+  const fixtures=new Map(parcel.furniture.filter(f=>f.asset.source==="fixture").map(f=>[f.id,f.tint]));
   for(const {support:[x,y,z],yaw,item} of parcel.slots){
     if(!fixtures.has(item))continue;
     const chair=new T.Group();
     chair.userData.floor=Math.floor(y/3);chair.userData.item=item;chair.position.set(x,y-.45,z);chair.rotation.y=yaw;scene.add(chair);
-    box(chair,0,.4,0,.5,.1,.5,0x197a73);
-    box(chair,0,.65,-.22,.5,.4,.06,0x26756e);
+    const tint=fixtures.get(item),paint=tint?Number.parseInt(tint.slice(1),16):undefined;
+    box(chair,0,.4,0,.5,.1,.5,paint??0x197a73);
+    box(chair,0,.65,-.22,.5,.4,.06,paint??0x26756e);
     for(const a of [-.2,.2])for(const b of [-.2,.2])box(chair,a,.175,b,.05,.35,.05,0x784431);
   }
   scene.add(new T.HemisphereLight(0xffffff,0xf3d7bb,1.8));
@@ -93,13 +102,14 @@ export function buildScene({parcel,flight,outlines}:Preview,points:Point[]){
       }
     }
   }
-  return {scene,cutaway,dispose(){models.forEach(m=>m.dispose());cube.dispose();slabs.forEach(g=>g.dispose());materials.forEach(m=>m.dispose());}};
+  return {scene,cutaway,dispose(){papers.forEach(m=>{m?.map?.dispose();m?.dispose();});models.forEach(m=>m.dispose());cube.dispose();slabs.forEach(g=>g.dispose());materials.forEach(m=>m.dispose());}};
 }
 
 export function mountWalk(canvas:HTMLCanvasElement,preview:Preview,points:Point[],
     keys:Set<string>,status:(s:string)=>void){
   const renderer=new T.WebGLRenderer({canvas,antialias:true});
   const model=buildScene(preview,points),player=walker(preview);
+  const releaseFinish=finishDeck(model.scene,preview);
   const camera=new T.PerspectiveCamera(72,1,.035,60);
   let frame=0,last=performance.now(),pitch=-.14,label="";
   function resize(){
@@ -145,7 +155,7 @@ export function mountWalk(canvas:HTMLCanvasElement,preview:Preview,points:Point[
   function dispose(){
     cancelAnimationFrame(frame);observer.disconnect();keys.clear();
     canvas.onpointerdown=null;canvas.onpointermove=null;canvas.onlostpointercapture=null;
-    canvas.onpointerup=null;player.dispose();model.dispose();renderer.dispose();
+    canvas.onpointerup=null;player.dispose();releaseFinish();model.dispose();renderer.dispose();
   }
   try{resize();observer.observe(canvas);render(last);}catch(error){dispose();throw error;}
   return dispose;
