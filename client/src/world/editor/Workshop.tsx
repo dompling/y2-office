@@ -100,7 +100,7 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
   useLayoutEffect(()=>{
     const root=screen.current!;
     const previous=document.activeElement instanceof HTMLElement?document.activeElement:undefined;
-    const siblings=[...document.body.children].filter((el):el is HTMLElement=>el instanceof HTMLElement&&el!==root&&!el.inert);
+    const siblings=Array.from(document.body.children).filter((el):el is HTMLElement=>el instanceof HTMLElement&&el!==root&&!el.inert);
     const overflow=document.body.style.overflow;
     siblings.forEach(el=>{el.inert=true;});
     document.body.style.overflow="hidden";root.focus({preventScroll:true});
