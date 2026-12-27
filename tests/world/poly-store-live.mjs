@@ -7,7 +7,7 @@ if(!process.env.POLY_PIZZA_API_KEY||process.env.POLY_PIZZA_ALLOW_LIVE_SMOKE!=="1
  console.error("BLOCKED: needs a privately provisioned key, confirmation of free quota, a keyword and chosen free CC0 model ID; no request sent.");process.exitCode=2;
 }else{
  try{
-  const api=polyStore(),r=await api.search(keyword,0);
+  const api=polyStore(()=>process.env.POLY_PIZZA_API_KEY),r=await api.search(keyword,0);
   const item=r.rows.find(row=>row.id===id);
   if(!item)throw Error("在查询首页未找到指定的免费 CC0 模型；没有请求文件。");
   const p=await api.preview(id),a=await api.importModel(id);

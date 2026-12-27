@@ -1,4 +1,8 @@
 import {createContext,useContext,useEffect,useRef,useState} from "react";
+import {actionFields} from "@hatch/space-sdk/fields" with {type:"macro"};
+import type {Actions} from "../../../../server/src/actions";
+
+const FIELDS=actionFields<typeof Actions>();
 import type {Asset,PolyCredit,PolyRow} from "../../../../server/src/world/assets";
 import type {Vec3} from "../domain/blueprint";
 
@@ -58,7 +62,7 @@ export function PolyStorePanel({choose,close}:{choose:(a:Asset)=>void;close:()=>
     <div className="shop-banner"><div><small>Y2 WORKSHOP · MODEL LIBRARY</small><h2>Poly Pizza 模型商店</h2><p>从家具与装饰开始，为你的空间添一件新物品。</p></div>
       <button onClick={close} aria-label="返回免费家具">返回目录</button></div>
     <form onSubmit={e=>{e.preventDefault();if(!busy)void browse(input.trim(),0);}}>
-      <input aria-label="搜索 Poly 模型" placeholder="搜索模型，如 chair、lamp" maxLength={70} value={input} onChange={e=>type(e.target.value)}/>
+      <input aria-label="搜索 Poly 模型" placeholder="搜索模型，如 chair、lamp" {...FIELDS.searchPolyFurniture.keyword} value={input} onChange={e=>type(e.target.value)}/>
       <button className="primary" disabled={!!busy}>搜索</button></form>
     {error&&<p className="shop-status" role="alert">{error}</p>}
     {busy==="search"&&<p role="status">正在从 Poly Pizza 查询…</p>}

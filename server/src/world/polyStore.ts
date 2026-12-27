@@ -49,7 +49,9 @@ function imageUri(b:Uint8Array){
   let s="";for(let i=0;i<b.length;i+=4096)s+=String.fromCharCode(...b.subarray(i,i+4096));
   return "data:"+mime+";base64,"+btoa(s);
 }
-export function polyStore(key:()=>string|undefined=()=>typeof process==="undefined"?undefined:process.env?.POLY_PIZZA_API_KEY,fetcher:typeof fetch=globalThis.fetch){
+// Space action code cannot read process.env; the host must inject a key
+// explicitly. Default stays unconfigured rather than guessing a secret source.
+export function polyStore(key:()=>string|undefined=()=>undefined,fetcher:typeof fetch=globalThis.fetch){
   async function download(u:URL,limit:number):Promise<Uint8Array>{
     const token=key()?.trim();if(!token)return bad("Poly Pizza 实时商店未配置。内置家具仍可使用，无在线搜索结果。");
     if(typeof fetcher!=="function")return bad("当前服务端不支持访问 Poly Pizza；仍可使用内置家具。");
