@@ -7,8 +7,8 @@ import {finishDeck} from "../life/interior";
 import {assetName} from "../furniture/catalog";
 import {inspect,movePiece,previewChange} from "./placementPreview";
 
-export function Renovate({base,apply,close,initial}:{base:{blueprint:Blueprint;revision:number};
-  apply:(op:Command[]|"undo")=>void;close:()=>void;initial:number}){
+export function Renovate({base,apply,close,initial,inLife=false}:{base:{blueprint:Blueprint;revision:number};
+  inLife?:boolean;apply:(op:Command[]|"undo")=>void;close:()=>void;initial:number}){
   const [floor,level]=useState(initial),[id,pick]=useState(""),[error,warn]=useState("");
   const [pending,stage]=useState<ReturnType<typeof previewChange>>();
   const [count,commits]=useState(0);
@@ -85,8 +85,8 @@ export function Renovate({base,apply,close,initial}:{base:{blueprint:Blueprint;r
     return ()=>clean?.();
   },[base,floor,pending]);
   return <>
-    <header><strong style={{marginRight:"auto"}}>三维装修 · 修订 {base.revision}</strong>
-      <button onClick={close}>返回建造</button></header>
+    <header><strong style={{marginRight:"auto"}}>{inLife?"生活暂停 · ":""}三维装修 · 修订 {base.revision}</strong>
+      <button onClick={close}>{inLife?"返回生活":"返回建造"}</button></header>
     <nav>{base.blueprint.levels.map((a,i)=><button key={a.id} disabled={!!pending} aria-pressed={i===floor}
       onClick={()=>{level(i);pick("");}}>{i+1}F</button>)}
       <button disabled={!item||!!pending} onClick={()=>attempt(()=>stage(movePiece(base,floor,id,item!.at,true)))}>旋转 90°</button>
@@ -97,7 +97,7 @@ export function Renovate({base,apply,close,initial}:{base:{blueprint:Blueprint;r
     <canvas ref={canvas} aria-label="拖动家具" style={{minHeight:300}}/>
     {error&&<span role="alert">{error}</span>}
     <nav>{item&&<strong>{assetName(base.blueprint.assets.find(a=>a.id===item.asset)!)}</strong>}
-      {pending?<><button className="primary" onClick={()=>attempt(()=>{apply(pending.commands);stage(undefined);commits(n=>n+1);})}>应用装修</button>
+      {pending?<><button className="primary" onClick={()=>attempt(()=>{apply(pending.commands);stage(undefined);commits(n=>Math.min(40,n+1));})}>应用装修</button>
         <button onClick={()=>stage(undefined)}>放弃预览</button></>:<small>拖动家具预览位置，轻点选择后可旋转。每格 25 厘米。</small>}</nav>
   </>;
 }

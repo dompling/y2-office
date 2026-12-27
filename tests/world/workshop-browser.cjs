@@ -91,7 +91,16 @@ if(process.env.Y2_DECOR_ONLY==="1"){
   await press("撤销装修");await press("浅石灰");await press("应用装修");await press("返回建造");
   await press("居民生活");await press("暂停");await press("小睡");await press("4×");
   await page.locator('div[aria-live="off"]').filter({hasText:/安静 · 睡眠 · 上床睡觉/}).waitFor({timeout:24000});
-  await press("暂停");await press("街区全景");await page.locator('canvas[data-scene="community"]').waitFor();
+  await press("暂停");
+  const clock=await page.locator("header strong").textContent();
+  await press("暂停装修");await press("浅橡木");await press("应用装修");
+  await press("撤销装修");await press("胡桃木");await press("应用装修");
+  await press("返回生活");
+  await page.locator('div[aria-live="off"]').filter({hasText:/安静 · 睡眠 · 上床睡觉/}).waitFor();
+  assert.equal(await page.locator("header strong").textContent(),clock);
+  assert.equal(await page.getByRole("button",{name:"暂停",exact:true}).getAttribute("aria-pressed"),"true");
+  console.log("sleep, clock and pause survive renovation and undo PASS");
+  await press("街区全景");await page.locator('canvas[data-scene="community"]').waitFor();
   await page.getByText(/社区 · 40/).click();await press("参观研究所");await press("4×");
   await page.getByText(/安静 · 研究所 · 参观/).waitFor({timeout:24000});await press("暂停");
   await page.getByText(/社区 · 40/).click();

@@ -1,3 +1,7 @@
+import {Renovate} from "../editor/RenovationPanel";
+import {previewChange,inspect} from "../editor/placementPreview";
+import type {Command} from "../domain/draft";
+import type {Blueprint} from "../domain/blueprint";
 import {Advisor} from "./Advisor";
 import {observe} from "./observe";
 import {sky} from "./environment";
@@ -7,8 +11,11 @@ import {useEffect,useRef,useState} from "react";
 import type {Preview} from "../editor/room";
 import {life,needs,type LifeSave} from "./simulation";
 
-export function LifePanel({preview,close,localKey}:{localKey:string;preview:Preview;close:()=>void}){
+export function LifePanel({preview,close,localKey,base,editing,toggle,apply}:{
+  base:{revision:number;blueprint:Blueprint};editing:boolean;toggle:(open:boolean)=>void;
+  apply:(op:Command[]|"undo",next:Preview)=>void;localKey:string;preview:Preview;close:()=>void}){
   const {parcel}=preview;
+  const history=useRef<Blueprint[]>([]);
   const key="y2.life.1:"+location.pathname+":"+localKey;
   const [sim]=useState(()=>{
     let saved:LifeSave|undefined;
@@ -29,16 +36,17 @@ export function LifePanel({preview,close,localKey}:{localKey:string;preview:Prev
   }
   useEffect(()=>{Object.assign(lens.current,{floor,focus,zoom,community});},[floor,focus,zoom,community]);
   useEffect(()=>{
-    if(!three||!canvas.current)return;
+    if(editing||!three||!canvas.current)return;
     function fallback(){show(false);warn("三维显示不可用，已切回平面图");}
     try{return observe(canvas.current!,preview,sim,lens.current,select,fallback);}
     catch{fallback();}
-  },[three,preview,sim]);
+  },[editing,three,preview,sim]);
   function save(){
     try{localStorage.setItem(key,JSON.stringify(sim.snapshot()));setSaveMessage("需求和时间已存本机");}
     catch{setSaveMessage("存储不可用，仅本次有效");}
   }
   useEffect(()=>{
+    if(editing)return;
     let last=performance.now(),updated=last,frame=0;
     function advance(now:number){
       frame=requestAnimationFrame(advance);
@@ -51,7 +59,7 @@ export function LifePanel({preview,close,localKey}:{localKey:string;preview:Prev
     }
     frame=requestAnimationFrame(advance);
     return ()=>cancelAnimationFrame(frame);
-  },[sim,speed,p]);
+  },[editing,sim,speed,p]);
   useEffect(()=>{
     const flush=()=>{try{localStorage.setItem(key,JSON.stringify(sim.snapshot()));}catch{/* explicit save reports errors */}};
     const timer=window.setInterval(flush,15000);
@@ -62,8 +70,21 @@ export function LifePanel({preview,close,localKey}:{localKey:string;preview:Prev
   const [petNote,note]=useState("");
   const env=sky(minute);
   const {x1:w,z1:d}=parcel.bounds;
+  if(editing)return <Renovate base={base} inLife initial={floor} close={()=>toggle(false)}
+    apply={op=>{
+      const undo=op==="undo";
+      const next=undo?inspect({revision:base.revision+1,blueprint:history.current.at(-1)!}):
+        previewChange(base,op).preview;
+      sim.relayout(next,()=>apply(op,next));
+      if(undo)history.current.pop();
+      else{
+        history.current.push(base.blueprint);
+        if(history.current.length>40)history.current.shift();
+      }
+    }}/>;
   return <>
     <header><strong style={{marginRight:"auto"}}>居民生活 · 第 {Math.floor(minute/1440)+1} 天 {clock}</strong>
+      <button onClick={()=>{history.current=[];toggle(true);}}>暂停装修</button>
       <button onClick={()=>{save();sim.close();close();}}>返回建造</button></header>
     <nav>{[0,1,4,12].map(s=><button key={s} aria-pressed={speed===s} onClick={()=>setSpeed(s)}>{s?s+"×":"暂停"}</button>)}
       {parcel.levels.map((l,i)=><button key={l.id} aria-pressed={floor===i} onClick={()=>{setFloor(i);follow.current=false;}}>{i+1}F</button>)}

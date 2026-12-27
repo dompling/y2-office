@@ -1,3 +1,4 @@
+import {rehouse} from "./relayout";
 import {petState,type Pet} from "./environment";
 import {ledger,settle,type Ledger,type Trip} from "./community";
 import {profile,bonds,type Profile} from "./profiles";
@@ -11,7 +12,7 @@ export const needs=["精力","饱腹","社交"] as const;
 export type Need=typeof needs[number];
 type Status="空闲"|"寻路"|"楼梯"|"休息"|"睡眠"|"用餐"|"交谈"|"工作"|"接管"|"通勤"|"参观"|"值班";
 type Claim=NonNullable<ReturnType<ReturnType<typeof seating>["reserve"]>>;
-type Person={
+export type Person={
   nap?:Claim;requestNap?:boolean;trip?:Trip;profile:Profile;id:number;name:string;at:Point;floor:number;status:Status;reason:string;
   levels:Record<Need,number>;path:Point[];target:Seat|null;claim:Claim|null;
   remaining:number;next:Point[]|null;manual:Need|null;hold:boolean;
@@ -28,7 +29,7 @@ const action:Record<Need,Status>={精力:"休息",饱腹:"用餐",社交:"交谈
 const speed=1.55;
 
 export function life(v:Preview,save?:LifeSave,clock=Date.now()){
-  const {parcel,flight,navigation}=v,leases=seating(parcel);
+  let {parcel,flight,navigation}=v,leases=seating(parcel);
   const start=xz(parcel.spawn.at);
   const log:string[]=[];
   const pet=petState(save?.version===1?save.pet:undefined);
@@ -186,6 +187,18 @@ export function life(v:Preview,save?:LifeSave,clock=Date.now()){
   }
   return {
     book,
+    relayout(next:Preview,commit:()=>void){
+      if(closed||next.parcel.revision!==parcel.revision+1||
+        next.parcel.levels.length!==parcel.levels.length||
+        next.flight?.axis!==flight?.axis||next.flight?.low.join()!==flight?.low.join()||
+        next.parcel.spawn.at.join()!==parcel.spawn.at.join())throw Error("装修版本不匹配");
+      const staged=rehouse(people,next,elapsed*1000);
+      commit();
+      leases.close();
+      leases=staged.leases;
+      ({parcel,flight,navigation}=next);
+      people.forEach((p,i)=>Object.assign(p,staged.residents[i]));
+    },
     commute(id:number,visit?:Trip["to"]){
       const p=people[id],day=Math.floor(minutes/1440);
       if(!p||closed||p.trip||p.status==="楼梯")return "暂不可出发";

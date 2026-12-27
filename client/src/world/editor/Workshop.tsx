@@ -155,10 +155,11 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
       .y2-workshop svg,.y2-workshop canvas{min-height:150px;flex:1;width:100%;height:0;
         border-radius:12px;touch-action:none;background:#e6ede3}
     `}</style>
-    {renovating?<Renovate base={snapshot} initial={floor} apply={edit} close={()=>renovate(false)}/>:proposing?<ProposalPanel base={snapshot} close={()=>setProposing(false)} apply={proposal=>{
+    {renovating&&!living?<Renovate base={snapshot} initial={floor} apply={edit} close={()=>renovate(false)}/>:proposing?<ProposalPanel base={snapshot} close={()=>setProposing(false)} apply={proposal=>{
       const next=session.edit(proposal,proposal.commands);
       setSnapshot(next);switchLevel(proposal.floor);setProposing(false);
-    }}/>:living?<LifePanel localKey={session.localKey()} preview={living} close={()=>setLiving(undefined)}/>:library?<Library assets={plan.assets} close={()=>setLibrary(false)} choose={a=>{
+    }}/>:living?<LifePanel base={snapshot} editing={renovating} toggle={renovate}
+      apply={(op,next)=>{edit(op);setLiving(next);}} localKey={session.localKey()} preview={living} close={()=>setLiving(undefined)}/>:library?<Library assets={plan.assets} close={()=>setLibrary(false)} choose={a=>{
       setPiece(a);setMoving("");setLibrary(false);setStart(undefined);setSelected("");setError("");setStairMode(false);
     }}/>:archive?<ArchivePanel localKey={session.localKey()} api={api} plan={plan} close={()=>setArchive(false)}
       restore={(blueprint,localKey)=>{edit([{type:"restore",level:"L0",blueprint,localKey}]);switchLevel(0);setArchive(false);}}/>:
