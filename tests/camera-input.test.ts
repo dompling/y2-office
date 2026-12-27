@@ -34,11 +34,11 @@ test("continuous movement latches one turn reference even while the camera follo
   base=thirdPersonMovementYaw(base,true,Math.PI/2);assert.equal(base,Math.PI/2);
   assert.ok(Math.abs(relativeMotion(base!,0,1).x-1)<1e-9);
 });
-test("god view fits both axes on desktop and portrait without near-horizontal / vertical poles",()=>{
+test("god view fits both axes on desktop and portrait",()=>{
   const bounds={x0:-7.76,x1:7.76,y0:0,y1:7.6,z0:-6.5,z1:6.5};
   const t=[0,3.8,0] as const,yaw=.687,el=.56;
-  assert.equal(godElevation(.3),.48);
-  assert.equal(godElevation(1.52),1.17);
+  assert.equal(godElevation(.3),.3);
+  assert.equal(godElevation(1.52),1.52);
   for(const [aspect,fov] of [[1366/768,60],[390/844,72],[320/568,72]]){
     const distance=godFitDistance(bounds,t,yaw,el,fov!,aspect!);
     const ce=Math.cos(el),se=Math.sin(el),sy=Math.sin(yaw),cy=Math.cos(yaw),tan=Math.tan(fov!*Math.PI/360);
@@ -251,4 +251,51 @@ test("expanded zoom is map-stable and restores values beyond former 12m maximum"
   assert.deepEqual(restoreManualCamera(savedManualCamera(far),"boss",bounds),far);
   let near=far;for(let i=0;i<12;i++)near=zoomManualCamera(near,2,"boss",bounds);
   assert.equal(near.zoomDistance,.95);
+});
+
+test("God vertical orbit can pass both poles and finish a full circle without changing zoom or target",()=>{
+  const initial:ManualCameraPose={target:[0,3.8,0],yaw:.4,elevation:.32,distance:20,zoomDistance:20};
+  let p=initial,vertical=0,minimum=Infinity,maximum=-Infinity;
+  for(let i=0;i<720;i++){
+    const next=orbitManualCamera(p,0,(2*Math.PI/720)/.0038,"god");
+    vertical+=Math.atan2(Math.sin(next.elevation-p.elevation),Math.cos(next.elevation-p.elevation));
+    minimum=Math.min(minimum,cameraPosition(next)[1]);maximum=Math.max(maximum,cameraPosition(next)[1]);
+    assert.equal(next.distance,initial.distance);assert.equal(next.zoomDistance,initial.zoomDistance);
+    assert.deepEqual(next.target,initial.target);
+    p=next;
+  }
+  assert.ok(Math.abs(vertical-2*Math.PI)<1e-8);
+  assert.ok(minimum<-16&&maximum>23);
+  assert.ok(Math.abs(p.elevation-initial.elevation)<1e-8);
+  const lower={...p,elevation:-Math.PI/2};
+  assert.deepEqual(restoreManualCamera(savedManualCamera(lower),"god",manualBounds),lower);
+  assert.equal(cameraElevation(-Math.PI/2,"boss"),.045);
+});
+
+import {godCameraBasis,cameraDragMode} from "../client/src/engine/cameraInput";
+test("God orbit basis stays orthonormal and continuous through both poles and the seam",()=>{
+ const dot=(a:readonly number[],b:readonly number[])=>a.reduce((v,x,i)=>v+x*b[i]!,0);
+ for(const el of [-Math.PI,-Math.PI/2,-.0001,0,Math.PI/2,Math.PI-1e-6]){
+   const a=godCameraBasis(.687,el),b=godCameraBasis(.687,godElevation(el+1e-5));
+   for(const k of ["up","right","back"] as const){
+     assert.ok(Math.abs(dot(a[k],a[k])-1)<1e-10);
+     assert.ok(dot(a[k],b[k])>1-1e-9);
+   }
+   assert.ok(Math.abs(dot(a.right,a.up))<1e-10&&Math.abs(dot(a.up,a.back))<1e-10&&Math.abs(dot(a.back,a.right))<1e-10);
+   assert.deepEqual(a.back,cameraDirection(.687,el));
+ }
+});
+test("God native drag routing changes only God; inverted pan follows its visible frame",()=>{
+ for(const follow of [false,true]){
+   assert.equal(cameraDragMode("god",false,follow),"orbit");
+   assert.equal(cameraDragMode("god",true,follow),"pan");
+   assert.equal(cameraDragMode("god",false,follow,true),"pan");
+   assert.equal(cameraDragMode("boss",false,follow),follow?"orbit":"pan");
+   assert.equal(cameraDragMode("boss",false,follow,true),"orbit");
+ }
+ const base:ManualCameraPose={target:[0,3.8,0],yaw:0,elevation:-Math.PI/2,distance:10,zoomDistance:10};
+ assert.ok(panManualCamera(base,0,20,844,72,manualBounds,"god").target[2]>0);
+ assert.ok(panManualCamera({...base,elevation:Math.PI/2},0,20,844,72,manualBounds,"god").target[2]<0);
+ assert.equal(panManualCamera({...base,elevation:0},0,20,844,72,manualBounds,"god").target[2],0);
+ assert.ok(orbitManualCamera({...base,elevation:2},10,0,"god").yaw>0);
 });

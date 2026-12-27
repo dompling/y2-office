@@ -275,6 +275,12 @@ export class MapSurroundings {
     this.budget = { drawCalls, triangles, texturesBytes: 0 };
   }
 
+  /** The decorative pedestal/outer sea is not an authored collision
+   * surface. Hide it during a bottom inspection, not the actual building. */
+  setUnderView(under:boolean) {
+    for(const child of this.group.children)if(child.name!=="surroundings-sky-dome")child.visible=!under;
+  }
+
   applyTheme(theme: SceneTheme) {
     const atm = getThemeAtmosphere(this.mapId, theme);
     this.skyUniforms.uTopColor.value.setHex(atm.skyTop);

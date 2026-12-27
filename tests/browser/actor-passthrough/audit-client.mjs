@@ -50,6 +50,33 @@ const summarize=()=> {
 }),objects:scene.children.filter(n=>n.name.startsWith("plugin:")).map(n=>n.name),objectFloors:scene.children.filter(n=>n.name.startsWith("plugin:")).map(n=>({name:n.name,floor:n.userData.mapFloor,visible:n.visible})),floorTargets:targets.filter(n=>n.userData.mapFloor!==undefined).map(n=>({id:n.userData.ownerId,floor:n.userData.mapFloor,visible:visible(n)})),targets:targets.length,frame:renderer.info.render.frame,canvas:{width:canvas.width,height:canvas.height,cssWidth:canvas.clientWidth,cssHeight:canvas.clientHeight,deviceDpr:window.devicePixelRatio,renderDpr:renderer.getPixelRatio()}};
  return j;
 };
+// Pick a real rendered opaque static triangle on the near side of the
+// orbit target, and track its immutable world point through native drags.
+function godGrabLandmark(){
+ const {renderer,cam,building}=latest??{};if(!building)return null;
+ const pose=JSON.parse(renderer.domElement.dataset.manualCameraPose),rr=new THREE.Raycaster();
+ let best=null;
+ for(const y of [0,.15,-.15,.30,-.30,.48,-.48])for(const x of [0,.15,-.15,.30,-.30,.48,-.48]){
+  rr.setFromCamera(new THREE.Vector2(x,y),cam);
+  for(const h of rr.intersectObject(building,true)){
+   if(!visible(h.object)||!h.object.isMesh)continue;
+   const m=Array.isArray(h.object.material)?h.object.material[h.face?.materialIndex??0]:h.object.material;
+   if(!m||m.transparent)continue;
+   const d=pose.distance+cam.worldToLocal(h.point.clone()).z;
+   if(d>.35){
+    const s=godGrabProjection(h.point.toArray()),score=d-1.5*Math.hypot(x,y);
+    if(s&&(!best||score>best.score))best={point:h.point.toArray(),screen:s,mesh:ancestry(h.object),frontDepth:d,score};
+   }
+   break;
+  }
+ }
+ return best;
+}
+function godGrabProjection(point){
+ if(!latest)return null;
+ const {renderer,cam}=latest,c=renderer.domElement,r=c.getBoundingClientRect(),v=new THREE.Vector3(...point).project(cam);
+ return {x:r.left+(v.x+1)*r.width/2,y:r.top+(1-v.y)*r.height/2,z:v.z};
+}
 // Observation-only heading selection from actual collision geometry.
 // Does not move the camera, write an actor position, or alter scene state.
 function fpsHeadingCandidates(){
@@ -481,7 +508,7 @@ function inspectPhysical(id,bounds){
  }
  return candidates[0]??null;
 }
-window.__y2Audit={seatProbe(id,x,y){if(!latest)return null;return {station:latest.seatStatus?.(id),ray:latest.castRay(x,y),actors:latest.actors.map(a=>({id:a.person.id,dest:a.dest?.id??null,walking:a.walking,action:a.action,position:a.root.position.toArray()}))};},inspectPhysical,coffeeProbe(id){const a=latest.actors.find(a=>a.person.id===id),m=a?.coffeeMug;return {clip:a?.clipName,until:a?.coffeeUntil,sipUntil:a?.sipUntil,visible:m?.visible,scale:m?.scale.toArray(),bound:m?.parent?.name,hand:m?.parent?.getWorldPosition(new THREE.Vector3()).toArray(),cup:m?.getWorldPosition(new THREE.Vector3()).toArray(),root:a?.root.position.toArray()}},physicalCoffeePoint(){for(const z of [-2.38,-2.5,-2.62,-2.73,-2.85,-2.99])for(const y of [1.18,1.26,1.33,1.4,1.49])for(const x of [3.66,3.77,3.9,4.02,4.13]){const p=projectScreen(x,y,z);if(p&&latest.castRay(p.x,p.y)==="act:coffee-machine-pickup")return {...p,point:[x,y,z]};}return null;},pointerSample,clearPointerTrace(){pointerTrace=[]},get pointerTrace(){return [...pointerTrace]},startManualTrace,stopManualTrace,manualSample,cameraCollision,cameraTiming,fpsHeadingCandidates,zoomSample,cameraFrame,setCameraReplay(deltas){cameraReplay={deltas:[...deltas],cursor:0,trace:[],pending:false}},clearCameraReplay(){cameraReplay=null},cameraReplayResult(){return cameraReplay?{done:cameraReplay.cursor===cameraReplay.deltas.length&&cameraReplay.trace.length===cameraReplay.deltas.length,trace:[...cameraReplay.trace]}:null},
+window.__y2Audit={godGrabLandmark,godGrabProjection,seatProbe(id,x,y){if(!latest)return null;return {station:latest.seatStatus?.(id),ray:latest.castRay(x,y),actors:latest.actors.map(a=>({id:a.person.id,dest:a.dest?.id??null,walking:a.walking,action:a.action,position:a.root.position.toArray()}))};},inspectPhysical,coffeeProbe(id){const a=latest.actors.find(a=>a.person.id===id),m=a?.coffeeMug;return {clip:a?.clipName,until:a?.coffeeUntil,sipUntil:a?.sipUntil,visible:m?.visible,scale:m?.scale.toArray(),bound:m?.parent?.name,hand:m?.parent?.getWorldPosition(new THREE.Vector3()).toArray(),cup:m?.getWorldPosition(new THREE.Vector3()).toArray(),root:a?.root.position.toArray()}},physicalCoffeePoint(){for(const z of [-2.38,-2.5,-2.62,-2.73,-2.85,-2.99])for(const y of [1.18,1.26,1.33,1.4,1.49])for(const x of [3.66,3.77,3.9,4.02,4.13]){const p=projectScreen(x,y,z);if(p&&latest.castRay(p.x,p.y)==="act:coffee-machine-pickup")return {...p,point:[x,y,z]};}return null;},pointerSample,clearPointerTrace(){pointerTrace=[]},get pointerTrace(){return [...pointerTrace]},startManualTrace,stopManualTrace,manualSample,cameraCollision,cameraTiming,fpsHeadingCandidates,zoomSample,cameraFrame,setCameraReplay(deltas){cameraReplay={deltas:[...deltas],cursor:0,trace:[],pending:false}},clearCameraReplay(){cameraReplay=null},cameraReplayResult(){return cameraReplay?{done:cameraReplay.cursor===cameraReplay.deltas.length&&cameraReplay.trace.length===cameraReplay.deltas.length,trace:[...cameraReplay.trace]}:null},
 clearClockReplay(){clockReplay=null},startZoomTrace(){zoomTrace=[];zoomRecording=true},stopZoomTrace(){zoomRecording=false;return [...zoomTrace]},
 clockFrame,observeClock,setClockReplay(deltas){clockReplay={deltas:[...deltas],cursor:0,trace:[],pending:false}},clockReplayResult(){return clockReplay?{done:clockReplay.cursor===clockReplay.deltas.length&&clockReplay.trace.length===clockReplay.deltas.length,trace:[...clockReplay.trace]}:null},batchProof,staticSourceRayProof,setBatchTestDisplay,frameCamera,before,after,chairPenetration,stairTailContacts,actualAA,avatarOcclusion,wallSeamProbe,stairFootContacts,specificPick,farWalkPixel,hotspotProjectionProbe,loungeSupport,groundPoint,selectNearbyGround,islandGroundScan,actionPoint,invalidGround,clearNav(){navTrace=[]},get navTrace(){return [...navTrace]},avatarProjection,destinationMarker,actorMaterialEvidence,mapMaterialEvidence,get frozenPose(){return frozenPose},freezePose(v){frozenPose=!!v},projectBounds(b){if(!latest)throw Error('no camera');const out=[];for(const x of [b.x0,b.x1])for(const y of [b.y0,b.y1])for(const z of [b.z0,b.z1])out.push(new THREE.Vector3(x,y,z).project(latest.cam).toArray());return out},setFixedCamera(v){fixed=v},loseContext(){const e=latest?.renderer?.getContext().getExtension("WEBGL_lose_context");if(!e)return false;e.loseContext();return true},hit(id){hitEvents.push({id,t:performance.now()})},get hits(){return [...hitEvents]},summary:summarize,clearFrames(){stamps=[]},frameStats(){
  const d=stamps.slice(1).map((t,i)=>t-stamps[i]),ordered=[...d].sort((a,b)=>a-b);

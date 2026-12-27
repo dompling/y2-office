@@ -9,7 +9,7 @@ const out=path.join(import.meta.dirname,process.env.AUDIT_OUT||"out"),site=path.
 const pin=fs.readFileSync(path.join(ev,"product-sha.txt"),"utf8").trim();assert.equal(pin,process.env.PRODUCT_SHA);
 const kind=process.env.DEVICE||"desktop",mobile=kind!=="desktop",viewport=kind==="small"?{width:320,height:568}:mobile?{width:390,height:844}:{width:1366,height:768};
 const baseline=process.env.EXPECT_BASELINE==="1",checks=[],errors=[],external=[],records={};
-const transport=await fixtureTransport(site),browser=await chromium.launch({headless:true,args:transport.args});
+const transport=await fixtureTransport(site),browser=await chromium.launch({headless:true,args:transport.args,executablePath:process.env.CHROMIUM_EXECUTABLE});
 const ctx=await browser.newContext({viewport,deviceScaleFactor:mobile?2:1,isMobile:mobile,hasTouch:mobile,reducedMotion:"no-preference"});
 await transport.route(ctx);
 await ctx.addInitScript(()=>{
@@ -82,15 +82,15 @@ try{
   const gestureY=Math.floor(viewport.height*.43),gestureBefore=pose(await summary());
   if(mobile){
    const cdp=await ctx.newCDPSession(page);
-   const start=[{x:56,y:gestureY,id:0}];
+   const start=[{x:56,y:gestureY,id:0},{x:120,y:gestureY,id:1}];
    await cdp.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:start});
-   for(let j=1;j<=4;j++){await cdp.send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:[{x:56+j*8,y:gestureY,id:0}]});await page.waitForTimeout(30);}
+   for(let j=1;j<=4;j++){await cdp.send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:[{x:56+j*8,y:gestureY,id:0},{x:120+j*8,y:gestureY,id:1}]});await page.waitForTimeout(30);}
    await cdp.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
    await cdp.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[{x:65,y:gestureY,id:0},{x:135,y:gestureY,id:1}]});
    for(let j=1;j<=4;j++){await cdp.send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:[{x:65-j*5,y:gestureY,id:0},{x:135+j*5,y:gestureY,id:1}]});await page.waitForTimeout(30);}
    await cdp.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});await cdp.detach();
   }else{
-   await page.mouse.move(400,gestureY);await page.mouse.down();await page.mouse.move(440,gestureY,{steps:6});await page.mouse.up();
+   await page.mouse.move(400,gestureY);await page.mouse.down({button:"right"});await page.mouse.move(440,gestureY,{steps:6});await page.mouse.up({button:"right"});
    await page.mouse.wheel(0,-130);
   }
   await page.waitForTimeout(180);
@@ -119,13 +119,13 @@ try{
    for(let i=0;i<tries;i++){
     const a=pose(await summary());
     if(mobile){
-     const points=x=>[{x,y:top,id:0},{x,y:top+38,id:1}];
+     const points=x=>[{x,y:top,id:0}];
      await cdp.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:points(x0)});
      for(let j=1;j<=4;j++){
       await cdp.send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:points(x0+(x1-x0)*j/4)});await page.waitForTimeout(30);
      }
      await cdp.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
-    }else{await page.mouse.move(x0,top);await page.mouse.down({button:"right"});await page.mouse.move(x1,top,{steps:8});await page.mouse.up({button:"right"});}
+    }else{await page.mouse.move(x0,top);await page.mouse.down();await page.mouse.move(x1,top,{steps:8});await page.mouse.up();}
     // Read actual runtime pose after native events, not the input sum.
     await page.waitForTimeout(80);
     const b=pose(await summary());const delta=angle(a.yaw,b.yaw);swept+=delta;trace.push({from:a.yaw,to:b.yaw,delta,swept});

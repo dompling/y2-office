@@ -66,7 +66,7 @@ import { decodeEmbeddedTexture,disposeDecodedTexture,parseEmbeddedGltf } from ".
 import { qualityProfile, QUALITY_LABEL, readRenderQuality, saveRenderQuality, slowManualFrames, textureAnisotropy, readNativeAA, alphaCoverageAllowed, aaDisplaySampling, hasNativeMsaa, knownNoMsaa, type RenderQuality } from "./plugins/quality";
 import { MapPackIndex } from "./plugins/mapPack";
 import {cameraTransitionKind,cameraBlendSeconds,blendCameraPose,cameraFadeStep,cameraTransitionDt,restoredPersonalDistance,type CameraTransitionKind} from "./engine/cameraTransition";
-import {initialCameraMode, relativeMotion, THIRD_PERSON, thirdPersonMovementYaw, godElevation, godFitDistance, isTap, viewFov, manualViewFov, CAMERA_ZOOM, zoomLimit, wheelZoom, classifyGesture, cameraPosition, cameraDirection, cameraElevation, indoorCameraLimit, cameraZoomLimits, panManualCamera, orbitManualCamera, resetCameraCandidates, zoomManualCamera, scaleZoom, restoreManualCamera, savedManualCamera, type ManualCameraPose, type SavedManualCamera, type CameraPoint } from "./engine/cameraInput";
+import {initialCameraMode, relativeMotion, THIRD_PERSON, thirdPersonMovementYaw, godElevation, godCameraBasis, cameraDragMode, godFitDistance, isTap, viewFov, manualViewFov, CAMERA_ZOOM, zoomLimit, wheelZoom, classifyGesture, cameraPosition, cameraDirection, cameraElevation, indoorCameraLimit, cameraZoomLimits, panManualCamera, orbitManualCamera, resetCameraCandidates, zoomManualCamera, scaleZoom, restoreManualCamera, savedManualCamera, type ManualCameraPose, type SavedManualCamera, type CameraPoint } from "./engine/cameraInput";
 import {OfficeDisplays} from "./engine/officeDisplays";
 import { furnishStudio } from "./engine/studioFurniture";
 import { studioDecor } from "./engine/studioDecor";
@@ -854,7 +854,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         c.setAttribute("tabindex", "0");
         c.setAttribute(
           "aria-label",
-          `${mapPlugin.name}：FPS第一人称视角（可切第三人称），点击可行走地面或WASD走动，拖动转镜头，走到任何人面前按E对话；上帝视角拖动平移、双指旋转缩放。底部头像展开后选择操作人物，锁定时平滑定位，空格跳跃，F键做动作。点击人物打招呼，再点看详情。`,
+          `${mapPlugin.name}：FPS第一人称视角（可切第三人称），点击可行走地面或WASD走动，拖动转镜头，走到任何人面前按E对话；上帝视角左键/单指360°环绕、右键/双指平移、滚轮/捏合缩放。底部头像展开后选择操作人物，锁定时平滑定位，空格跳跃，F键做动作。点击人物打招呼，再点看详情。`,
         );
         c.className = "absolute inset-0 h-full w-full touch-none outline-none";
         c.style.cursor = "grab";
@@ -1076,6 +1076,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       }
       const surroundingsEnabled = resolveSurroundingsEnabled(window.location.search);
       let surroundings: MapSurroundings | null = null;
+      let godUnderView=false;
       let surroundingsTimer: number | null = null;
       let themeObserver: MutationObserver | null = null;
       const applySurroundingsTheme = () => {
@@ -1099,6 +1100,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             theme,
           });
           scene.add(surroundings.group);
+          surroundings.setUnderView(godUnderView);
           applySurroundingsTheme();
           const b = surroundings.getBudget();
           canvas.dataset.surroundingsEnabled = "true";
@@ -3924,11 +3926,11 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       }
       function cameraEndpointAllowed(pose:ManualCameraPose,mode:ViewMode=cameraMode){
         const [x,y,z]=cameraPosition(pose);
-        if(!Number.isFinite(x)||!Number.isFinite(y)||!Number.isFinite(z)||y<.12)return false;
-        // Owner 2026-12-27: camera may sit outside/behind a wall;
-        // occlusion fading makes the wall transparent. Rejecting the
-        // endpoint trapped rotation entirely once outside the bounds.
-        if(mode==="god"||mapPlugin.walkArea||followsMode(mode))return true;
+        if(!Number.isFinite(x)||!Number.isFinite(y)||!Number.isFinite(z))return false;
+        if(mode==="god")return true; // Inspection may deliberately orbit underneath.
+        if(y<.12)return false;
+        // Keep the current main's wall-fade follow-camera behavior.
+        if(mapPlugin.walkArea||followsMode(mode))return true;
         return x>bnd.x0+.08&&x<bnd.x1-.08&&z>bnd.z0+.08&&z<bnd.z1-.08&&y<mapPlugin.floors*FH-.04;
       }
       function checkedCameraPose(next:ManualCameraPose,mode:ViewMode,allowShorten:boolean,explicitPlacement:boolean){
@@ -4062,7 +4064,15 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         if(!cameraDirty)return;
         const started=performance.now();cameraDirty=false;
         cam.position.set(...cameraPosition(manualPose));
+        if(cameraMode==="god")cam.up.set(...godCameraBasis(manualPose.yaw,manualPose.elevation).up);
+        else cam.up.set(0,1,0);
         cam.lookAt(new THREE.Vector3(...manualPose.target));
+        const under=cameraMode==="god"&&(godUnderView?cam.position.y<.10:cam.position.y<-.06);
+        if(under!==godUnderView){
+          godUnderView=under;
+          surroundings?.setUnderView(under);
+        }
+        canvas.dataset.godUnderView=String(godUnderView);
         const fov=cameraMode==="god"?viewFov(cam.aspect,"god",1):manualViewFov(cam.aspect);
         if(cam.fov!==fov){cam.fov=fov;cam.updateProjectionMatrix();}
         cam.updateMatrixWorld();cameraWrites++;
@@ -4274,7 +4284,10 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             break;
           }
         }
-        const actionHit=hits.find(h=>String(h.object.userData.ownerId??"").startsWith("act:")&&h.distance<=buildingDist+.18&&h.distance>.08&&isObjectVisible(h.object));
+        // Keep the authored slabs solid when inspecting from below, even
+        // if the rendering material presents only its upper triangle side.
+        if(occlude&&godUnderView)buildingDist=Math.min(buildingDist,groundHit(x,y)?.distance??Infinity);
+        const actionHit=hits.find(h=>String(h.object.userData.ownerId??"").startsWith("act:")&&h.distance<=buildingDist+(godUnderView?.025:.18)&&h.distance>.08&&isObjectVisible(h.object));
         // A legacy furniture card uses a broad invisible hotspot: it must
         // not consume a click on the smaller explicit action marker. Only
         // a nearer real person or actual building triangles may occlude it.
@@ -4282,11 +4295,11 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         // A direct action requires the actual first visible triangle, not
         // an invisible proxy through a wall or another furniture item.
         const direct=firstVisibleBuilding&&physicalAction(firstVisibleBuilding);
-        if(direct&&firstVisibleBuilding&&(!frontPerson||firstVisibleBuilding.distance<=frontPerson.distance+.1))
+        if(direct&&firstVisibleBuilding&&(!godUnderView||firstVisibleBuilding.distance<=buildingDist+.025)&&(!frontPerson||firstVisibleBuilding.distance<=frontPerson.distance+.1))
           return "act:"+direct.station.id;
         if(actionHit&&(!frontPerson||actionHit.distance<=frontPerson.distance+.10))return actionHit.object.userData.ownerId as string;
         for (const h of hits) {
-          if(h.distance>buildingDist+.45)continue;
+          if(h.distance>buildingDist+(godUnderView?.025:.45))continue;
           if (h.distance < 0.08) continue;
           if (!h.object.visible) continue;
           let node: THREE.Object3D | null = h.object;
@@ -4322,6 +4335,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       function exactGround(hit:THREE.Intersection|undefined):WalkStation|null{
         if(!hit||!hit.face)return null;
         const normal=hit.face.normal.clone().applyMatrix3(new THREE.Matrix3().getNormalMatrix(hit.object.matrixWorld)).normalize();
+        if(godUnderView&&normal.dot(ray.ray.direction)>=-1e-4)return null;
         const point=hit.point,s=mapPlugin.stair;
         if(s&&point.x>=s.x0&&point.x<=s.x1&&point.z>=s.zTop-.03&&point.z<=s.zBottom+.03){
           const def=s.pickTreads,mesh=hit.object as THREE.Mesh;
@@ -4400,6 +4414,9 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         if(!building||propsRef.current.canControlBoss===false||flagsRef.current.paused||dialogueRef.current||!propsRef.current.worldActive)return;
         if(control.seatTransition&&control.path.length)return;
         const hit=groundHit(screenX,screenY),exact=exactGround(hit);
+        // A bottom inspection tap must not move through an opaque slab or
+        // project a sky tap onto a hidden level. Visible real floors still work.
+        if(godUnderView&&!exact)return;
         if(loungerRun?.state){
           if(exact)queueLoungerExit(()=>requestWalk(exact,"",true));
           else queueLoungerExit(()=>requestGroundWalk(screenX,screenY));
@@ -4564,7 +4581,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         if(!gesture.kind)return;
         if(gesture.kind==="zoom"){
           if(gesture.dist>=12&&dist>=12)zoomBy(dist/gesture.dist);
-        }else orbitBy(cx-gesture.cx,cy-gesture.cy);
+        }else if(cameraDragMode(cameraMode,false,following(),true)==="pan")panBy(cx-gesture.cx,cy-gesture.cy);
+        else orbitBy(cx-gesture.cx,cy-gesture.cy);
         gesture={dist,cx,cy,kind:gesture.kind};
       }
       function clearGesture(){
@@ -4617,8 +4635,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           return;
         }
         if(flagsRef.current.paused||mixedSpeechTouch)return;
-        const dx = e.clientX - prev.x;
-        const dy = e.clientY - prev.y;
+        let dx = e.clientX - prev.x;
+        let dy = e.clientY - prev.y;
         pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
         if(pointers.size===2&&gesture){
           if(gestureFrame===null)gestureFrame=requestAnimationFrame(flushGesture);
@@ -4627,11 +4645,20 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         // A remaining finger after a pinch must never become a click
         // or start a new single-finger rotation until all fingers lift.
         if(multiTouch||pointers.size!==1)return;
-        if (tap && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > 6) tap.moved = true;
+        if(tap&&!tap.moved&&Math.hypot(e.clientX-tap.x,e.clientY-tap.y)>6){
+          // When God drag becomes unambiguous, include its accumulated
+          // slop instead of dropping the first part of the grab.
+          if(cameraMode==="god"){dx=e.clientX-tap.x;dy=e.clientY-tap.y;}
+          tap.moved=true;
+        }
         if (tap && !tap.moved) return;
-        if(lookDrag||following())orbitBy(dx,dy);
-        else {cancelCameraTransition();requestCamera(panManualCamera(manualPose,dx,dy,Math.max(1,wrap?.clientHeight??1),cam.fov,cameraBounds),"pan");}
+        if(cameraDragMode(cameraMode,lookDrag,following())==="orbit")orbitBy(dx,dy);
+        else panBy(dx,dy);
       };
+      function panBy(dx:number,dy:number){
+        cancelCameraTransition();
+        requestCamera(panManualCamera(manualPose,dx,dy,Math.max(1,wrap?.clientHeight??1),cam.fov,cameraBounds,cameraMode),"pan");
+      }
       function orbitBy(dx:number,dy:number){
         cancelCameraTransition();
         requestCamera(orbitManualCamera(manualPose,dx,dy,cameraMode),"orbit",following());
@@ -4765,7 +4792,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         }
         if (e.code === "KeyT" && cameraMode === "god") {
           cancelCameraTransition();
-          const el=manualPose.elevation>1?godElevation(mapPlugin.godView.elevation):1.12;
+          const el=Math.abs(manualPose.elevation-Math.PI/2)<.01?godElevation(mapPlugin.godView.elevation):Math.PI/2;
           requestCamera({...manualPose,elevation:el},"top-view");savePositions();
           return;
         }
@@ -4957,7 +4984,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const x=(held.has("KeyD")||held.has("ArrowRight")?1:0)-(held.has("KeyA")||held.has("ArrowLeft")?1:0);
         const z=(held.has("KeyS")||held.has("ArrowDown")?1:0)-(held.has("KeyW")||held.has("ArrowUp")?1:0);
         const d=Math.hypot(x,z);
-        if(d>0){cancelCameraTransition();requestCamera(panManualCamera(manualPose,-x*dt*140/d,z*dt*140/d,Math.max(1,wrap?.clientHeight??1),cam.fov,cameraBounds),"keyboard-pan");}
+        if(d>0){cancelCameraTransition();requestCamera(panManualCamera(manualPose,-x*dt*140/d,z*dt*140/d,Math.max(1,wrap?.clientHeight??1),cam.fov,cameraBounds,cameraMode),"keyboard-pan");}
       }
       function resize() {
         const w = wrap?.clientWidth ?? 0;
@@ -5527,7 +5554,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           <ul className="mt-2 space-y-1.5 text-xs leading-relaxed text-[var(--dim)]">
             <li><b>人物：</b>短点地面寻路，摇杆或 WASD 移动，空格跳跃。{props.cameraLocked&&viewMode!=="god"?"锁定只跟随人物位置，不自动转向或重设缩放。":"当前镜头不随人物移动。"} </li>
             <li><b>锁定图标：</b>{viewMode==="god"?"全屋俯瞰暂不跟随；回到人物视角恢复偏好。":props.cameraLocked?"锁定中，拖动旋转、滚轮或捏合缩放；遇障碍只调整实际安全距离。":"已解锁，左键或单指平移、右键或双指旋转，滚轮或捏合缩放。"} 准星一次重置默认视角；不会强制回正。</li>
-            <li><b>全屋：</b>点区域圆环一次跳转，楼层图标只切换可见层，再点全屋才重新取景。</li>
+            <li><b>全屋：</b>左键或单指上下左右360°环绕，右键或双指平移，滚轮或捏合缩放；从底部观察时实体楼板仍阻挡点选。楼层图标只切换可见层，再点全屋才重新取景。</li>
             <li><b>互动：</b>附近可用座位/工位会有微光，点击后走过去坐下或操作；地面点击可起身。点击人物与物件的既有功能保留。</li>
             <li><b>画质：</b>齿轮里的钻石图标切换自动、精细、高清；若设备卡顿自动保护可恢复。</li>
           </ul>

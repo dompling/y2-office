@@ -100,9 +100,22 @@ export function rearAvatarOpacity(actual:number,requested:number) {
   const t=Math.max(0,Math.min(1,(actual-.78)/.57));
   return .16+.84*t*t*(3-2*t);
 }
-export const GOD_ELEVATION={min:.48,max:1.17} as const;
+// God pitch is periodic; neither pole nor the seam is a stop.
+export const GOD_ELEVATION={min:-Math.PI,max:Math.PI} as const;
 export function godElevation(value:number) {
-  return Math.min(GOD_ELEVATION.max,Math.max(GOD_ELEVATION.min,value));
+  return Number.isFinite(value)?value>=-Math.PI&&value<Math.PI?value:((value+Math.PI)%(2*Math.PI)+2*Math.PI)%(2*Math.PI)-Math.PI:.56;
+}
+/** Continuous orbit frame: unlike a fixed world-up lookAt this remains
+ * orthogonal even exactly at both poles and on the inverted hemisphere. */
+export function godCameraBasis(yaw:number,elevation:number){
+  const sy=Math.sin(yaw),cy=Math.cos(yaw),se=Math.sin(elevation),ce=Math.cos(elevation);
+  return {right:[-cy,0,sy] as const,up:[sy*se,ce,cy*se] as const,back:[-sy*ce,se,-cy*ce] as const};
+}
+/** Preserve the personal camera's existing controls; God direct drags
+ * rotate, while modified or parallel two-finger drags pan. */
+export function cameraDragMode(mode:ManualCameraMode,modified:boolean,following:boolean,twoFingers=false):"orbit"|"pan"{
+  if(mode==="god")return modified||twoFingers?"pan":"orbit";
+  return modified||following||twoFingers?"orbit":"pan";
 }
 /** Fit a world-space box, including height, to both perspective axes.
  * Coordinates are in metres; positive back values shorten corner depth. */
@@ -154,7 +167,7 @@ export type SavedManualCamera=ManualCameraPose&{position:CameraPoint};
 export type CameraBounds={x0:number;x1:number;y0:number;y1:number;z0:number;z1:number};
 export type ManualCameraMode="fps"|"boss"|"god";
 export function cameraElevation(value:number,mode:ManualCameraMode){
-  return Math.max(mode==="god"?.48:.045,Math.min(1.17,value));
+  return mode==="god"?godElevation(value):Math.max(.045,Math.min(1.17,value));
 }
 /** The personal camera's requested far range is stable for a map,
  * independent of the actor or viewport. The actual collision-limited
@@ -208,9 +221,12 @@ export function restoreManualCamera(value:unknown,mode:ManualCameraMode,bounds:C
   return Math.hypot(...expected.map((v,i)=>v-p.position![i]!))<=.001?pose:null;
 }
 /** Pointer motion translates the entire camera rig, not any character. */
-export function panManualCamera(p:ManualCameraPose,dx:number,dy:number,height:number,fov:number,bounds:CameraBounds):ManualCameraPose {
+export function panManualCamera(p:ManualCameraPose,dx:number,dy:number,height:number,fov:number,bounds:CameraBounds,mode:ManualCameraMode="boss"):ManualCameraPose {
   const meters=2*Math.tan(fov*Math.PI/360)*p.distance/Math.max(1,height);
-  const sy=meters/Math.max(.42,Math.sin(p.elevation));
+  const sine=Math.sin(p.elevation);
+  // At the horizon the vertical screen axis is perpendicular to the ground.
+  // Smoothly project onto the ground instead of flipping across an epsilon.
+  const sy=mode==="god"?meters*sine/Math.max(.42,Math.abs(sine))**2:meters/Math.max(.42,sine);
   const clamp=(v:number,min:number,max:number)=>Math.max(min,Math.min(max,v));
   const [x,y,z]=p.target;
   const rightX=-Math.cos(p.yaw),rightZ=Math.sin(p.yaw),forwardX=Math.sin(p.yaw),forwardZ=Math.cos(p.yaw);
@@ -218,7 +234,9 @@ export function panManualCamera(p:ManualCameraPose,dx:number,dy:number,height:nu
       clamp(z-rightZ*dx*meters-forwardZ*dy*sy,bounds.z0,bounds.z1)]};
 }
 export function orbitManualCamera(p:ManualCameraPose,dx:number,dy:number,mode:ManualCameraMode):ManualCameraPose{
-  const yaw=p.yaw-dx*.0052;
+  // On the inverted hemisphere a horizontal orbit moves the camera's
+  // ground position oppositely. Keep the horizontal drag direction visual.
+  const yaw=p.yaw-dx*.0052*(mode==="god"&&Math.cos(p.elevation)<0?-1:1);
   return {...p,yaw:Math.atan2(Math.sin(yaw),Math.cos(yaw)),elevation:cameraElevation(p.elevation+dy*.0038,mode)};
 }
 export function zoomManualCamera(p:ManualCameraPose,factor:number,mode:ManualCameraMode,bounds?:Pick<CameraBounds,"x0"|"x1"|"z0"|"z1">):ManualCameraPose{
