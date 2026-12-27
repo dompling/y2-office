@@ -6,6 +6,7 @@ import {LifePanel} from "../life/LifePanel";
 import {grovePlan} from "./studio";
 import type {WorldApi} from "./Sync";
 import type {Asset} from "../domain/assets";
+import {PolyApiContext} from "../furniture/PolyStore";
 import {Library} from "../furniture/Library";
 import {assetName,dimensions,pickItem} from "../furniture/catalog";
 import {useEffect,useLayoutEffect,useMemo,useRef,useState} from "react";
@@ -176,7 +177,7 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
     if(!upper&&!l.walls.length&&!l.items.length)onExit();
     else setConfirmExit(!confirmExit);
   }
-  return <dialog ref={modal} aria-label="自由建造" className="y2-workshop"
+  return <PolyApiContext.Provider value={api}><dialog ref={modal} aria-label="自由建造" className="y2-workshop"
     onCancel={e=>{e.preventDefault();exit();}}
     onKeyDown={e=>{
       e.stopPropagation();
@@ -325,5 +326,5 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
       <small>{room?room.rooms.length+" 间 · "+room.area+" m²（墙中线）":width/1000+" × "+depth/1000+" 米"} · 每格 0.5 米 · 双指或滚轮缩放，点百分比复位 · 橙门蓝窗 · 请手动保存到本机</small>
     </>}
     </>}
-  </dialog>;
+  </dialog></PolyApiContext.Provider>;
 }

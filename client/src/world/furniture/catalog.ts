@@ -17,7 +17,7 @@ export function assetName(a:Asset){
   if(a.id==="day-bed")return "单人床";
   if(a.id==="bedside-lamp")return "暖光台灯";
   if(a.source==="studio")return a.id==="team-table"?"三人桌":a.id==="forum-table"?"会议桌":"办公椅";
-  if(a.source==="local")return "本机模型";
+  if(a.source==="local")return a.poly?.title??"本机模型";
   return "测试椅";
 }
 export function dimensions(asset:Asset,yaw:number):Point{

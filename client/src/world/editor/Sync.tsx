@@ -1,3 +1,4 @@
+import type {PolyApi} from "../furniture/PolyStore";
 import {draftDifferences} from "./compare";
 import {Sharing,type SharingApi} from "./Sharing";
 import {useEffect,useRef,useState} from "react";
@@ -9,7 +10,7 @@ import type {Actions} from "../../../../server/src/actions";
 
 const FIELDS=actionFields<typeof Actions>();
 
-export type WorldApi=SharingApi & {
+export type WorldApi=SharingApi & Partial<PolyApi> & {
   readPrivateBlueprint:(args:{version:number})=>Promise<{version:number;content:string;created:number}>;
   appendPrivateBlueprint:(args:Request)=>Promise<{version:number;status:"saved"|"replayed"|"conflict"}>;
 };

@@ -94,10 +94,17 @@ export function parseBlueprint(value:unknown):Blueprint {
   }
   const assets=index(data.assets,"assets",256);
   for(const a of assets.values()){
-    fields(a,a.id,"id version source size"+(a.source==="shelf"?" rows board":a.source==="local"?" mesh":""));
+    fields(a,a.id,"id version source size"+(a.source==="shelf"?" rows board":a.source==="local"?" mesh"+(Object.hasOwn(a,"poly")?" poly":""):""));
     integer(a.version,a.id);vector(a.size,a.id,3,1);
     need(a.source==="fixture"||a.source==="studio"||a.source==="kenney"||a.source==="shelf"||a.source==="local",a.id,"未知素材来源");
     if(a.source==="shelf")need(validShelf(a),a.id,"书架尺寸或层板净空不足");
+    if(a.source==="local"&&Object.hasOwn(a,"poly")){
+      const p=a.poly!;
+      fields(p,a.id+".poly","id title author licence url");
+      const label=(v:unknown,n:number)=>typeof v==="string"&&v.trim().length>0&&v.length<=n&&!/[\u0000-\u001f\u007f]/u.test(v);
+      need(typeof p.id==="string"&&/^[A-Za-z0-9_-]{1,48}$/.test(p.id)&&a.id==="local-poly-"+p.id&&
+        p.licence==="CC0 1.0"&&p.url==="https://poly.pizza/m/"+p.id&&label(p.title,120)&&label(p.author,80),a.id,"Poly Pizza 来源或许可无效");
+    }
     if(a.source==="local")need(typeof a.mesh==="string"&&a.mesh.length>0&&a.mesh.length<=160000&&
       a.mesh.length%16===0&&/^[A-Za-z0-9+/]+$/.test(a.mesh),a.id,"本机模型格式无效");
   }

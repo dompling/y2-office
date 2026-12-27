@@ -1,4 +1,5 @@
 import {defineAction,z,type Ctx} from "@hatch/space-sdk";
+import {polyStore} from "./world/polyStore";
 import {linkedMuseId,employeeIdentity} from "./employeeIdentity";
 import {visit,changeAccess,type Access,type Grant} from "./world/sharing";
 import {key as revisionKey} from "./world/revisions";
@@ -52,7 +53,27 @@ function permissions(ctx:Ctx,account:string|undefined):Access{
     }
   };
 }
+const poly=polyStore();
+const polyId=z.string().regex(/^[A-Za-z0-9_-]{1,48}$/);
+const creditFields={id:polyId,title:z.string().max(120),author:z.string().max(80),licence:z.literal("CC0 1.0"),url:z.string().max(96)};
 export const worldActions={
+  searchPolyFurniture:defineAction({
+    description:"主人通过官方接口搜索免费 CC0 模型。不创建账户或购买。",
+    request:z.object({keyword:z.string().max(70),page:z.number().int().min(0).max(200)}),
+    response:z.object({rows:z.array(z.object({...creditFields,triangles:z.number().int(),animated:z.boolean()})),hasMore:z.boolean()}),
+    async handler(ctx,args){requireWorldOwner(ctx.viewer);return poly.search(args.keyword,args.page);}
+  }),
+  previewPolyFurniture:defineAction({
+    description:"主人查看已核实 CC0 模型的官方预览。",
+    request:z.object({id:polyId}),response:z.object({image:z.string().max(350000)}),
+    async handler(ctx,args){requireWorldOwner(ctx.viewer);return poly.preview(args.id);}
+  }),
+  importPolyFurniture:defineAction({
+    description:"主人选中模型后再次核准署名与许可，只返回有界静态家具几何。不会替主人放置或保存。",
+    request:z.object({id:polyId}),response:z.object({credit:z.object(creditFields),mesh:z.string().max(160000),
+      size:z.tuple([z.number().int(),z.number().int(),z.number().int()]),faces:z.number().int(),rescaled:z.boolean()}),
+    async handler(ctx,args){requireWorldOwner(ctx.viewer);return poly.importModel(args.id);}
+  }),
   inspectWorldAccess:defineAction({
     description:"主人查询指定成员的只读平面图权限。",
     request:z.object({member}),response:grant,

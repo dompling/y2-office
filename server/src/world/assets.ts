@@ -1,9 +1,11 @@
 import type {Vec3} from "./blueprint";
 
+export type PolyCredit={id:string;title:string;author:string;licence:"CC0 1.0";url:string};
+export type PolyRow=PolyCredit & {triangles:number;animated:boolean};
 export type Asset={id:string;version:number;size:Vec3}&(
   | {source:"fixture"|"kenney"|"studio"}
   | {source:"shelf";rows:number;board:number}
-  | {source:"local";mesh:string}
+  | {source:"local";mesh:string;poly?:PolyCredit}
 );
 export function validShelf({size:[w,h,d],rows,board}:Extract<Asset,{source:"shelf"}>){
   return Number.isSafeInteger(rows)&&rows>=1&&rows<=10&&Number.isSafeInteger(board)&&

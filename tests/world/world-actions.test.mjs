@@ -68,3 +68,9 @@ test("handlers bind reads to peer identity, role and Space, ignoring caller clai
   await a.setWorldAccess.handler(owner,{member,base:1,version:0});
   await assert.rejects(a.visitWorld.handler(ctx(peer),forged),/权限/);
 });
+
+test("Poly actions refuse non-owner before reading credentials or querying provider",async()=>{
+  for(const [name,args] of [["searchPolyFurniture",{keyword:"chair",page:0}],["previewPolyFurniture",{id:"Chair"}],["importPolyFurniture",{id:"Chair"}]])
+    for(const viewer of [null,{isOwner:false,source:"peer"}])
+      await assert.rejects(a[name].handler({viewer},args),/主人|权限/);
+});
