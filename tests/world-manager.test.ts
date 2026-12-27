@@ -39,3 +39,13 @@ test("staging timeout retires once without publishing, future transactions keep 
  assert.equal(world.armTimeout(a,45000,()=>assert.fail()),false);assert.equal(world.commit(b.slot.key),b.slot);
  assert.deepEqual(released,["station","island"]);
 });
+test("same map update requires a strictly newer committed revision; failed staging preserves live map",()=>{
+ const world=new WorldManager<{id:string;key:number;revision?:number}>({id:"office",key:0});
+ const begin=(revision?:number)=>world.begin(key=>({slot:{id:"office",key,revision},release:()=>{}}));
+ assert.throws(()=>begin(),/identity/);
+ const first=begin(2);assert.equal(world.active.revision,undefined);world.discard();
+ assert.equal(world.commit(first.slot.key),null);assert.equal(world.active.revision,undefined);
+ const second=begin(2);assert.equal(world.commit(second.slot.key)?.revision,2);
+ assert.throws(()=>begin(2),/identity/);assert.throws(()=>begin(1),/identity/);
+ const rollback=begin(3);assert.equal(world.commit(rollback.slot.key)?.revision,3);
+});

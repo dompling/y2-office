@@ -1,6 +1,6 @@
 /** The renderer/UI do not own map transaction identity. This small
  * lifecycle manager is independent of React, Three and asset formats. */
-export interface WorldIdentity {readonly id:string;readonly key:number}
+export interface WorldIdentity {readonly id:string;readonly key:number;readonly revision?:number}
 export interface WorldPreparation<T extends WorldIdentity> {slot:T;release:()=>void}
 export type WorldTransition<T extends WorldIdentity>=Readonly<{slot:T}>;
 type Timer=ReturnType<typeof setTimeout>;
@@ -18,7 +18,9 @@ export class WorldManager<T extends WorldIdentity>{
  begin(create:(key:number)=>WorldPreparation<T>):WorldTransition<T>{
   this.discard();
   const key=++this.sequence,next=create(key);
-  if(next.slot.key!==key||next.slot.id===this.current.id){next.release();throw new Error("Invalid new world identity");}
+  const sameMap=next.slot.id===this.current.id;
+  const newerRevision=Number.isSafeInteger(next.slot.revision)&&next.slot.revision!>(this.current.revision??0);
+  if(next.slot.key!==key||sameMap&&!newerRevision){next.release();throw new Error("Invalid new world identity");}
   const token:WorldTransition<T>={slot:next.slot};
   this.pending={token,release:next.release,timerEpoch:0,released:false};
   return token;

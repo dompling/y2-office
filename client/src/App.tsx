@@ -1,3 +1,4 @@
+import {useLiveExpansion} from "./world/runtime/useLiveExpansion";
 import {showStartup,finishStartup} from "./startupStatus";
 import { NoticeCard } from "./ui/NoticeCard";
 import { enqueueNotice,dismissNotice,type Notice } from "./ui/noticeQueue";
@@ -298,6 +299,7 @@ export function App() {
     refetchOnReconnect: true,
     refetchOnMount: true,
   });
+  const expansionLive=useLiveExpansion(args=>api.readActiveExpansion(args),office.data?.initialized===true);
   const viewer = useSpaceViewer();
   // Shared employees join the meeting: 提意见、定结论方案. Developing,
   // dispatching and management stay the boss's. (The server enforces
@@ -451,6 +453,12 @@ export function App() {
     const value={id:++noticeId.current,text:msg,kind,count:1,omitted:0};
     setNotices(queue=>enqueueNotice(queue,value));
   },[]);
+  const expansionErrorShown=useRef(false);
+  useEffect(()=>{
+    if(expansionLive.isError&&!expansionErrorShown.current){
+      expansionErrorShown.current=true;showNotice("扩建版本检查失败，保留当前地图。","error");
+    }else if(expansionLive.isSuccess)expansionErrorShown.current=false;
+  },[expansionLive.isError,expansionLive.isSuccess,showNotice]);
   const closeNotice=useCallback((id:number)=>setNotices(queue=>dismissNotice(queue,id)),[]);
   const pickControlled = (personId: number) => {
     setControlledId(personId);
@@ -2915,7 +2923,7 @@ export function App() {
             </div>}
           </div>
                     {SceneComp ? (
-            <SceneComp themeMode={officeTheme.mode} onThemeMode={officeTheme.setMode}
+            <SceneComp activeExpansion={expansionLive.data} themeMode={officeTheme.mode} onThemeMode={officeTheme.setMode}
               members={sceneMembers}
               doingTitles={doingTitles}
               taskBoardRows={taskBoardRows}

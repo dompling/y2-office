@@ -1,3 +1,5 @@
+import {prepareExpansion,type ExpansionDelivery,type PreparedExpansion} from "./world/runtime/expansionRuntime";
+import {openAuthoredDoor,buildExpansionVisual} from "./world/runtime/expansionGeometry";
 import {GuestView} from "./world/editor/Sharing";
 import {api as worldApi} from "./api";
 import {createNavigation} from "./world/runtime/navigation";
@@ -159,6 +161,10 @@ export interface EncounterHistoryItem {
 }
 
 interface Props {
+  /** Server-owned committed expansion revision, delivered by the trusted
+   * host. Omitted in current deployments until the approved MCP bridge is
+   * installed; never accept a preview/draft from URL or local storage. */
+  activeExpansion?:ExpansionDelivery;
   themeMode?:ThemeMode;
   onThemeMode?:(mode:ThemeMode)=>void;
   members: SceneMember[];
@@ -301,9 +307,10 @@ export function loadSavedSceneState(mapId: string): SavedSceneState {
   return {};
 }
 
-type WorldSlot={id:string;key:number;initialView?:ViewMode;preflightMs?:number;prepared?:PreparedAssets<GLTF>;preflightBuildingParses?:number;preflightObjectParses?:number};
+type WorldSlot={id:string;key:number;revision?:number;expansion?:PreparedExpansion;initialView?:ViewMode;preflightMs?:number;prepared?:PreparedAssets<GLTF>;preflightBuildingParses?:number;preflightObjectParses?:number};
 interface RuntimeProps extends Props {
   worldId:string;
+  worldExpansion?:PreparedExpansion;
   worldActive:boolean;
   worldHold:boolean;
   cameraLocked:boolean;
@@ -350,6 +357,9 @@ export function OfficeScene(props: Props) {
     setQualityMode(mode);saveRenderQuality(mode);setQualityNotice(reason??null);
   }
   const activeView=useRef<ViewMode|undefined>(undefined);
+  const readyKey=useRef<number|null>(null);
+  const [readyEpoch,setReadyEpoch]=useState<number|null>(null);
+  const attemptedExpansion=useRef<string|null>(null);
   function discard(reason?:string) {
     world.discard();
     setStaging(null);
@@ -358,13 +368,19 @@ export function OfficeScene(props: Props) {
   useEffect(()=>()=>{world.discard();props.onAutonomyScene?.(null);},[world]);
   async function requestMap(id:string) {
     discard();
-    if(id===world.active.id)return;
-    const next=MAP_PLUGINS.find(m=>m.id===id);
+    const base=MAP_PLUGINS.find(m=>m.id===id);
+    let expansion:PreparedExpansion|undefined;
+    try{
+      if(base?.id==="y2-office"&&props.activeExpansion)expansion=prepareExpansion(base,props.activeExpansion);
+    }catch(err){discard(err instanceof Error?err.message:String(err));return;}
+    if(id===world.active.id&&(expansion?.revision??0)===(world.active.expansion?.revision??0))return;
+    if(id===world.active.id&&(expansion?.revision??0)<(world.active.expansion?.revision??0)){discard("忽略过期扩建版本");return;}
+    const next=expansion?.map??base;
     if(!next||!pluginRegistry.get(id)){discard("地图版本或依赖不兼容");return;}
     const session=new AssetSession(2);
     const preflightStart=performance.now();
     const prepared=new PreparedAssets<GLTF>();
-    const t=world.begin(key=>({slot:{id,key,initialView:activeView.current,prepared,preflightBuildingParses:0,preflightObjectParses:0},
+    const t=world.begin(key=>({slot:{id,key,revision:expansion?.revision,expansion,initialView:activeView.current,prepared,preflightBuildingParses:0,preflightObjectParses:0},
       release:()=>{try{prepared.close();}finally{session.close();}}}));
     setNotice({text:"正在检查 "+next.name+" · 当前地图保持可用",failed:false});
     const parse=parseEmbeddedGltf;
@@ -391,6 +407,17 @@ export function OfficeScene(props: Props) {
       else {prepared.close();session.close();}
     }
   }
+  useEffect(()=>{
+    // Stage the same map on a committed server revision. The visible world
+    // stays mounted until the replacement has passed its actual render gate.
+    if(!props.activeExpansion||active.id!=="y2-office"||readyEpoch!==active.key)return;
+    const incoming=props.activeExpansion.revision;
+    if(incoming<=(active.expansion?.revision??0))return;
+    const attempt=active.key+":"+incoming;
+    if(attemptedExpansion.current===attempt)return;
+    attemptedExpansion.current=attempt;
+    void requestMap(active.id);
+  },[props.activeExpansion?.revision,active.key,active.id,readyEpoch]);
   function publish(slot:WorldSlot) {
     if(!world.commit(slot.key))return;
     // The next runtime is already mounted and rendered. React retains its
@@ -398,7 +425,7 @@ export function OfficeScene(props: Props) {
     const cmd=props.autonomyCommand;
     if(cmd&&cmd.mapId!==slot.id)void props.onAutonomyReport?.({id:cmd.id,mapId:cmd.mapId,status:"cancelled",detail:"主人切换了地图，本轮未确认完成。"});
     saveMapId(slot.id);
-    setActive(slot);setStaging(null);setNotice(null);
+    readyKey.current=slot.key;setReadyEpoch(slot.key);setActive(slot);setStaging(null);setNotice(null);
     props.onAutonomyScene?.({mapId:slot.id as AutonomyMap,ready:true});
   }
   function fail(slot:WorldSlot,reason:string) {
@@ -421,14 +448,14 @@ export function OfficeScene(props: Props) {
     return <div key={slot.key} className="absolute inset-0" aria-hidden={!isActive||undefined}
       style={{visibility:isActive?"visible":"hidden",pointerEvents:isActive?"auto":"none"}}>
       <OfficeSceneRuntime {...props} speeches={isActive?props.speeches:undefined} musicPlaying={isActive&&props.musicPlaying}
-        worldId={slot.id} worldActive={isActive} worldHold={isActive&&!!staging} initialView={slot.initialView} preflightMs={slot.preflightMs} prepared={slot.prepared} preflightBuildingParses={slot.preflightBuildingParses} preflightObjectParses={slot.preflightObjectParses}
+        worldId={slot.id} worldExpansion={slot.expansion} worldActive={isActive} worldHold={isActive&&!!staging} initialView={slot.initialView} preflightMs={slot.preflightMs} prepared={slot.prepared} preflightBuildingParses={slot.preflightBuildingParses} preflightObjectParses={slot.preflightObjectParses}
         mapNotice={isActive?notice:null} onMapRequest={requestMap}
         cameraLocked={cameraLocked} onCameraLockChange={locked=>{if(world.active.key===slot.key)chooseCameraLock(locked);}}
         qualityMode={isActive?qualityMode:"auto"} qualityNotice={isActive?qualityNotice:null}
         onQualityMode={mode=>{if(world.active.key===slot.key)chooseQuality(mode);}}
         onQualityGuard={reason=>{if(world.active.key===slot.key)chooseQuality("auto",reason);}}
         onViewChange={mode=>{if(world.active.key===slot.key)activeView.current=mode;}}
-        onWorldReady={()=>{if(world.active.key===slot.key)props.onAutonomyScene?.({mapId:slot.id as AutonomyMap,ready:true});else publish(slot);}} onWorldFailure={reason=>fail(slot,reason)}/>
+        onWorldReady={()=>{if(world.active.key===slot.key){if(readyKey.current!==slot.key){readyKey.current=slot.key;setReadyEpoch(slot.key);}props.onAutonomyScene?.({mapId:slot.id as AutonomyMap,ready:true});}else publish(slot);}} onWorldFailure={reason=>fail(slot,reason)}/>
       {isActive&&slot.key>0&&<div aria-hidden="true" className="y2-world-reveal pointer-events-none absolute inset-0 z-[7] bg-[var(--surface)]"/>}
     </div>;
   })}</div>;
@@ -492,7 +519,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
 
   // Each runtime owns exactly one world for its entire lifetime.
   const mapId=props.worldId;
-  const map=getMapPlugin(mapId);
+  const map=props.worldExpansion?.map??getMapPlugin(mapId);
   const [mapMenuOpen,setMapMenuOpen]=useState(false);
   const [qualityMenuOpen,setQualityMenuOpen]=useState(false);
   const [qualityInfo,setQualityInfo]=useState("");
@@ -824,7 +851,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       setPlayable(false);roleRetryRef.current=null;
       const failWorld=(reason:string)=>{if(!disposed){worldAssetsReady=false;propsRef.current.onWorldFailure(reason);
         if(propsRef.current.worldActive&&!worldPlayable)finishStartup("application-error");}};
-      const mapPlugin: OfficeMapPlugin = getMapPlugin(mapId);
+      const mapPlugin: OfficeMapPlugin = propsRef.current.worldExpansion?.map??getMapPlugin(mapId);
       const manifest = pluginRegistry.get(mapPlugin.id);
       if (!manifest || manifest.kind !== "map") throw new Error("地图插件未注册");
       const FH = mapPlugin.floorHeight;
@@ -2407,6 +2434,24 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           if(disposed) {dropGltf(gltf);bundleLease.release();return;}
             building = gltf.scene;
             building.updateMatrixWorld(true);
+            const expansion=propsRef.current.worldExpansion;
+            if(expansion?.compiled){
+              const proof=openAuthoredDoor(building);
+              const authored=new MapPackIndex(mapPlugin.id,building,mapPlugin.nodeGroups);
+              const ground=authored.group("ground");
+              if(ground.length!==1)throw Error("一楼扩建挂载点不唯一");
+              const visual=buildExpansionVisual(expansion.compiled);
+              ground[0]!.attach(visual.root);
+              building.updateMatrixWorld(true);
+              canvas.dataset.expansionDoor=JSON.stringify(proof);
+              canvas.dataset.expansionSeats=String(expansion.compiled.slots.length);
+              // Actual mounted world-space objects, not the draft values.
+              // Written once per revision for verification and diagnostics.
+              canvas.dataset.expansionFurniture=JSON.stringify(visual.contents.children.map(o=>({
+                id:o.name,position:o.getWorldPosition(new THREE.Vector3()).toArray(),
+              })));
+            }
+            canvas.dataset.expansionRevision=String(expansion?.revision??0);
             let baseMeshCount=0;
             building.traverse(o=>{if(o instanceof THREE.Mesh)baseMeshCount++;});
             const artReport=applyMapArtDirection(building,mapPlugin.artDirection);
