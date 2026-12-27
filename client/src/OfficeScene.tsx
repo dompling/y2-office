@@ -700,7 +700,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           peopleRef.current.find((p) => p.id === controlledIdRef.current)?.name ?? "安静",
         signal:request.signal,
       });
-      if(request.signal.aborted||dialogueRequestRef.current!==request||dialogueRef.current?.memberId!==memberId||propsRef.current.canControlBoss===false)return;
+      if(request.signal.aborted||dialogueRequestRef.current!==request||dialogueRef.current?.memberId!==memberId||!(propsRef.current.canControlBoss??true))return;
       if(result.identityVerified!==true||typeof result.reply!=="string"||!result.reply.trim())throw new Error("回复未通过本人身份核验，已拒绝显示。");
       setDialogue((prev) =>
         prev && prev.memberId === memberId
@@ -714,7 +714,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       );
       showLocalBubble(memberId, result.reply, 6500);
     } catch (err) {
-      if(request.signal.aborted||dialogueRequestRef.current!==request||propsRef.current.canControlBoss===false)return;
+      if(request.signal.aborted||dialogueRequestRef.current!==request||!(propsRef.current.canControlBoss??true))return;
       setDialogue((prev) =>
         prev && prev.memberId === memberId
           ? {

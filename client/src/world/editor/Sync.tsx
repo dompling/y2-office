@@ -4,6 +4,10 @@ import {useEffect,useRef,useState} from "react";
 import type {Blueprint} from "../domain/blueprint";
 import {privateDraft} from "../../../../server/src/world/validate";
 import type {Request} from "../../../../server/src/world/revisions";
+import {actionFields} from "@hatch/space-sdk/fields" with {type:"macro"};
+import type {Actions} from "../../../../server/src/actions";
+
+const FIELDS=actionFields<typeof Actions>();
 
 export type WorldApi=SharingApi & {
   readPrivateBlueprint:(args:{version:number})=>Promise<{version:number;content:string;created:number}>;
@@ -101,7 +105,7 @@ export function Sync({plan,api,restore}:{plan:Blueprint;api?:WorldApi;restore:(p
     {api&&base!==undefined&&<nav>
       <button disabled={busy} onClick={()=>write(pending?.restore??0)}>{pending?"重试原请求":"保存到云端"}</button>
       {base>0&&<>
-        <label>修订 <input aria-label="云端修订" type="number" min={1} max={base} style={{width:70,background:"white"}}
+        <label>修订 <input aria-label="云端修订" type="number" {...FIELDS.readPrivateBlueprint.version} style={{width:70,background:"white"}}
           value={target} onChange={e=>setTarget(Number(e.target.value))}/></label>
         <button disabled={busy||!Number.isInteger(target)||target<1||target>base} onClick={()=>run(async()=>{
           const row=await api.readPrivateBlueprint({version:target});
