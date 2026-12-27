@@ -315,3 +315,18 @@ export function adjust(l:Level,id:string,change:{to?:Point;length?:number;height
   }
   return commands;
 }
+
+// Create the first shell as one draft revision, regardless of drag direction.
+export function rectangle(l:Level,a:Point,b:Point):Command[]{
+  if(l.walls.length)throw Error("已有墙体，请用画墙工具分隔房间");
+  const [x,z]=a,[u,v]=b;
+  if(Math.abs(x-u)<1000||Math.abs(z-v)<1000)throw Error("房间宽和深至少各 1 米");
+  const next=structuredClone(l);
+  const ids=([a,[u,z],b,[x,v]] as Point[]).map(at=>{
+    const id="v"+at.join("-");
+    next.vertices[id]=at;
+    return id;
+  });
+  ids.forEach((from,i)=>next.walls.push({id:unique(next,"wall"),from,to:ids[(i+1)%4]!,thickness:120}));
+  return structure(next);
+}

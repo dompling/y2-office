@@ -1,3 +1,4 @@
+import {PlanSurface,placement,type Placement} from "./PlanSurface";
 import {Renovate} from "./RenovationPanel";
 import {ProposalPanel} from "./ProposalPanel";
 import {LifePanel} from "../life/LifePanel";
@@ -5,22 +6,22 @@ import {grovePlan} from "./studio";
 import type {WorldApi} from "./Sync";
 import type {Asset} from "../domain/assets";
 import {Library} from "../furniture/Library";
-import {assetName,dimensions,furnish,pickItem} from "../furniture/catalog";
-import {useEffect,useMemo,useRef,useState} from "react";
+import {assetName,dimensions,pickItem} from "../furniture/catalog";
+import {useEffect,useLayoutEffect,useMemo,useRef,useState} from "react";
 import {uses,type Point} from "../domain/blueprint";
 import type {Command} from "../domain/draft";
-import {adjust,selectPart,assignUse,draw,outline,sample,segment,workshop,type Tool} from "./room";
+import {rectangle,adjust,selectPart,assignUse,draw,outline,sample,segment,workshop,type Tool} from "./room";
 import {copyStorey,prepareBuilding} from "./storeys";
 import {ArchivePanel} from "./ArchivePanel";
 import {mountWalk} from "./view";
 
 const tools={wall:"画墙",door:"装门",window:"开窗",chair:"放椅",adjust:"调整",use:"用途",erase:"拆除"};
 const instructions={
-  wall:"依次点选墙角，沿横向或纵向闭合",
+  wall:"点选墙角或拖动画墙，自动对齐横纵方向",
   door:"点击墙面开一米宽的门，建议对准起点",
   window:"点击墙面开窗，两边各需留出 0.9 米",
   chair:"圆点是起身位置，请留出通道",
-  adjust:"拖动墙或门窗，点选后可调整尺寸",
+  adjust:"拖动家具、墙或门窗，轻点可调整",
   use:"选择用途，再点击房间内部",
   erase:"点击门窗或椅子拆除，拆墙会同时移除该墙门窗"
 };
@@ -32,7 +33,7 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
   const [tool,setTool]=useState<Tool>("wall");
   const [selected,setSelected]=useState("");
   const [use,setUse]=useState<typeof uses[number]>("客厅");
-  const drag=useRef<{id:string;at:Point}|null>(null);
+  const [box,quick]=useState(false),[step,snap]=useState(250),[repeat,stamp]=useState(false);
   const [start,setStart]=useState<Point>();
   const [yaw,setYaw]=useState(0),[error,setError]=useState("");
   const [action,setAction]=useState("靠近椅子正面");
@@ -50,7 +51,7 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
   const [library,setLibrary]=useState(false);
   const [piece,setPiece]=useState<Asset>();
   const [moving,setMoving]=useState("");
-  function clearPiece(){setPiece(undefined);setMoving("");}
+  function clearPiece(){setPiece(undefined);setMoving("");stamp(false);}
   const [archive,setArchive]=useState(false);
   const [confirmExit,setConfirmExit]=useState(false);
   const [walking,setWalking]=useState(false);
@@ -61,7 +62,7 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
   const floor=upper?index:0,l=plan.levels[floor]!;
   function switchLevel(n:number){
     clearPiece();setIndex(n);setStart(undefined);setSelected("");setTool("wall");setStairMode(false);
-    setError("");drag.current=null;
+    setError("");quick(false);
   }
   function addFloor(){
     try{edit(copyStorey(l));switchLevel(1);setStairMode(true);}catch(e){setError(message(e));}
@@ -77,10 +78,6 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
   const size=wall?segment(l,wall).length:cut?.width;
   function resize(length:number,height?:number){
     try{edit(adjust(l,selected,{length,height}));}catch(e){setError(message(e));}
-  }
-  function locate(svg:SVGSVGElement,x:number,y:number):Point{
-    const p=new DOMPoint(x,y).matrixTransform(svg.getScreenCTM()!.inverse());
-    return [Math.round(p.x/500)*500,Math.round(p.y/500)*500];
   }
   const room=useMemo(()=>{try{return outline(l);}catch{return null;}},[l]);
   useEffect(()=>{
@@ -110,21 +107,56 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
     if(!next.blueprint.levels[1]&&index)switchLevel(0);
     return next.blueprint.levels[floor]??next.blueprint.levels[0]!;
   }
-  function tap(p:Point){
-    try{
-      if(piece){
-        edit(furnish(plan,l,piece,p,yaw,moving));
-        clearPiece();setTool("adjust");return;
-      }
-      if(tool==="adjust")return;
-      if(tool==="use"){edit(assignUse(l,p,use));return;}
-      if(tool==="wall"&&!start){setStart(p);setError("");return;}
-      const next=edit(draw(l,tool,p,start,yaw));
-      if(tool==="wall"){
-        try{outline(next);setTool("door");}catch{setStart(p);}
-      }
-    }catch(e){setError(message(e));}
+  const mode=stairMode?"stairs":box?"room":tool;
+  const active=piece?{asset:piece,id:moving,yaw}:undefined;
+  function choose(p:Placement){
+    setSelected("");setMoving(p.id);setPiece(p.asset);setYaw(p.yaw);setError("");stamp(false);
   }
+  function cancel(){
+    clearPiece();setSelected("");setStart(undefined);setError("");quick(false);setStairMode(false);setTool("adjust");
+  }
+  function history(op:"undo"|"redo"){
+    cancel();edit(op);
+  }
+  function finish(at:Point,to:Point,dragged:boolean,p?:Placement){
+    try{
+      if(p){
+        const old=l.items.find(i=>i.id===p.id);
+        if(old?.at.join()!==to.join()||old.yaw!==p.yaw)edit(placement(plan,l,room?.points,p,to));
+        if(!repeat||p.id)cancel();
+        return;
+      }
+      if(stairMode)return placeStair(to);
+      if(box){
+        if(!start&&!dragged){setStart(at);setError("");return;}
+        edit(rectangle(l,at,to));quick(false);setTool("door");return;
+      }
+      if(tool==="adjust"){
+        const id=selectPart(l,at);
+        setSelected(id);setError("");
+        if(dragged&&to.join()!==at.join())edit(adjust(l,id,{to}));
+        return;
+      }
+      if(tool==="erase"){
+        const item=pickItem(plan,l,at);
+        if(item){edit([{type:"remove",id:item.id,level:l.id}]);return;}
+      }
+      if(tool==="use"){edit(assignUse(l,to,use));return;}
+      if(tool==="wall"&&!start&&!dragged){setStart(at);setError("");return;}
+      const next=edit(draw(l,tool,to,at,yaw));
+      if(tool==="wall"){
+        try{outline(next);setTool("door");}catch{setStart(to);}
+      }
+    }catch(e){
+      if(p&&!piece)choose(p);
+      if(tool==="adjust"&&!p)setSelected("");
+      setError(message(e));
+    }
+  }
+  // Removing a contextual button can leave the modal without a keyboard target.
+  useLayoutEffect(()=>{
+    if(modal.current?.open&&document.activeElement===document.body)modal.current.focus({preventScroll:true});
+  });
   function exit(){
     if(renovating){renovate(false);return;}
     if(living){setLiving(undefined);return;}
@@ -132,6 +164,7 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
     if(library){setLibrary(false);return;}
     if(archive){setArchive(false);return;}
     if(walking){setWalking(false);return;}
+    if(piece||start||box||stairMode||selected){cancel();return;}
     if(!upper&&!l.walls.length&&!l.items.length)onExit();
     else setConfirmExit(!confirmExit);
   }
@@ -140,6 +173,12 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
     onKeyDown={e=>{
       e.stopPropagation();
       const k=e.key.toLowerCase();
+      if(!walking&&!archive&&!library&&!living&&!renovating&&!proposing&&!confirmExit&&
+        !(e.target instanceof HTMLInputElement||e.target instanceof HTMLSelectElement||e.target instanceof HTMLTextAreaElement)){
+        if((e.metaKey||e.ctrlKey)&&(k==="z"||k==="y")){
+          e.preventDefault();history(k==="y"||e.shiftKey?"redo":"undo");
+        }else if(k==="r"&&!e.altKey&&!e.ctrlKey&&!e.metaKey&&!e.repeat&&(piece||tool==="chair"))setYaw((yaw+90)%360);
+      }
       if(walking&&["w","a","s","d","e"].includes(k)){e.preventDefault();if(!e.repeat)keys.current.add(k);}
     }} onKeyUp={e=>{e.stopPropagation();if(e.key.toLowerCase()!=="e")keys.current.delete(e.key.toLowerCase());}}>
     <style>{`
@@ -151,6 +190,12 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
       .y2-workshop button{background:#e1e9df;color:#174842;padding:9px 12px;border-radius:11px;
         font-weight:650;touch-action:none;user-select:none}
       .y2-workshop button[aria-pressed=true],.y2-workshop .primary{background:#155e53;color:white}
+      .y2-workshop .build-tools{flex:none;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:thin}
+      .y2-workshop .build-tools button{flex:none;touch-action:pan-x pan-y;min-height:42px}
+      @media(max-width:600px){
+        .y2-workshop .build-tools{flex-wrap:wrap;gap:4px}
+        .y2-workshop .build-tools button{flex:1 0 auto;padding:7px 9px;min-height:40px}
+      }
       .y2-workshop button:disabled{opacity:.55}
       .y2-workshop svg,.y2-workshop canvas{min-height:150px;flex:1;width:100%;height:0;
         border-radius:12px;touch-action:none;background:#e6ede3}
@@ -160,7 +205,7 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
       setSnapshot(next);switchLevel(proposal.floor);setProposing(false);
     }}/>:living?<LifePanel base={snapshot} editing={renovating} toggle={renovate}
       apply={(op,next)=>{edit(op);setLiving(next);}} localKey={session.localKey()} preview={living} close={()=>setLiving(undefined)}/>:library?<Library assets={plan.assets} close={()=>setLibrary(false)} choose={a=>{
-      setPiece(a);setMoving("");setLibrary(false);setStart(undefined);setSelected("");setError("");setStairMode(false);
+      quick(false);stamp(false);setTool("adjust");setYaw(0);setPiece(a);setMoving("");setLibrary(false);setStart(undefined);setSelected("");setError("");setStairMode(false);
     }}/>:archive?<ArchivePanel localKey={session.localKey()} api={api} plan={plan} close={()=>setArchive(false)}
       restore={(blueprint,localKey)=>{edit([{type:"restore",level:"L0",blueprint,localKey}]);switchLevel(0);setArchive(false);}}/>:
       confirmExit?<header><strong>退出会丢弃未保存的更改，保留本机版本</strong>
@@ -191,16 +236,28 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
           {floor===1&&<button onClick={()=>{edit([{type:"upper",level:"L0",floor:null}]);switchLevel(0);}}>移除二层和楼梯</button>}
         </>:<button disabled={!room} onClick={addFloor}>复制到二层</button>}
       </nav>
-      <nav>{(Object.keys(tools) as Tool[]).map(k=><button key={k} aria-pressed={!stairMode&&tool===k}
-        onClick={()=>{clearPiece();setStairMode(false);setTool(k);setSelected("");setStart(undefined);setError("");}}>{tools[k]}</button>)}
-        {(piece||tool==="chair")&&<button onClick={()=>setYaw((yaw+90)%360)}>朝向 {["↓","→","↑","←"][yaw/90]} ↻</button>}
-        <button onClick={()=>{clearPiece();edit("undo");}}>撤销</button><button onClick={()=>{clearPiece();edit("redo");}}>重做</button>
+      <nav className="build-tools">
+        {!l.walls.length&&<button aria-pressed={box} onClick={()=>{cancel();quick(true);}}>矩形房间</button>}
+        {(Object.keys(tools) as Tool[]).map(k=><button key={k} aria-pressed={!piece&&mode===k}
+        onClick={()=>{clearPiece();quick(false);setStairMode(false);setTool(k);setSelected("");setStart(undefined);setError("");}}>{tools[k]}</button>)}
+
+        <button onClick={()=>history("undo")}>撤销</button><button onClick={()=>history("redo")}>重做</button>
         {!upper&&!l.walls.length&&!l.items.length&&<button onClick={()=>{
           edit([{type:"restore",level:"L0",blueprint:grovePlan()}]);switchLevel(0);setTool("adjust");
         }}>森间模板</button>}
-        {!upper&&!l.walls.length&&!l.items.length&&<button onClick={()=>{edit(sample());setTool("erase");}}>示例书房</button>}
+        {!upper&&!l.walls.length&&!l.items.length&&<button onClick={()=>{edit(sample());switchLevel(0);setTool("erase");}}>示例书房</button>}
       </nav>
-      {tool==="use"&&<nav>{uses.map(u=><button key={u} aria-pressed={u===use} onClick={()=>setUse(u)}>{u}</button>)}</nav>}
+      {(piece||mode==="chair"||start||box)&&<nav className="build-tools">
+        <button onClick={cancel}>取消操作</button>
+        {(piece||mode==="chair")&&<button title="快捷键 R" onClick={()=>setYaw((yaw+90)%360)}>朝向 {["↓","→","↑","←"][yaw/90]} ↻</button>}
+        {piece&&<button onClick={()=>snap(step===250?500:250)}>吸附 {step/10} 厘米</button>}
+        {piece&&moving&&<>
+          <button onClick={()=>{const item=l.items.find(i=>i.id===moving)!;finish(item.at,item.at,false,{asset:piece,id:moving,yaw:item.yaw===yaw?(yaw+90)%360:yaw});}}>{l.items.find(i=>i.id===moving)?.yaw===yaw?"原地转 90°":"原地应用方向"}</button>
+          {piece.id!=="demo-chair"&&<button onClick={()=>{setMoving("");setError("");}}>复制家具</button>}
+        </>}
+        {piece&&!moving&&<button aria-pressed={repeat} onClick={()=>stamp(!repeat)}>连续摆放</button>}
+      </nav>}
+      {mode==="use"&&<nav>{uses.map(u=><button key={u} aria-pressed={u===use} onClick={()=>setUse(u)}>{u}</button>)}</nav>}
       {tool==="adjust"&&size!==undefined&&<nav>
         <button onClick={()=>resize(size-(wall?500:100))}>缩短</button>
         <strong>{wall?"墙长":"宽"} {size/1000} m</strong>
@@ -208,46 +265,10 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
         {cut&&<><button onClick={()=>resize(size,cut.height-100)}>降低</button>
           <span>高 {cut.height/1000} m</span><button onClick={()=>resize(size,cut.height+100)}>加高</button></>}
       </nav>}
-      <div>{error?<span role="alert" style={{color:"#a73924"}}>{error}</span>:piece?(moving?"移动":"摆放")+assetName(piece)+" · 点选位置，调整工具可选中重放":stairMode?"点击楼梯中心，两层均需预留 5 × 1.1 米，箭头指向上层":instructions[tool]}</div>
-      <svg viewBox={`-200 -200 ${width+400} ${depth+400}`} aria-label="建造平面图" style={{cursor:"crosshair"}}
-        onPointerDown={e=>{
-          if(piece||stairMode||tool!=="adjust"||!e.isPrimary)return;
-          const at=locate(e.currentTarget,e.clientX,e.clientY);
-          try{
-            const item=pickItem(plan,l,at);
-            if(item&&item.asset!=="demo-chair"){
-              setSelected("");setMoving(item.id);setYaw(item.yaw);setError("");return;
-            }
-            const id=selectPart(l,at);
-            e.currentTarget.setPointerCapture(e.pointerId);
-            drag.current={id,at};setError("");
-          }catch(e){setSelected("");setError(message(e));}
-        }}
-        onPointerCancel={()=>{drag.current=null;}}
-        onPointerUp={e=>{
-          if(!drag.current||!e.isPrimary)return;
-          const {id,at}=drag.current;drag.current=null;
-          const to=locate(e.currentTarget,e.clientX,e.clientY);
-          setSelected(id);
-          if(to.join()===at.join())return;
-          try{edit(adjust(l,id,{to}));}catch(e){setError(message(e));}
-        }}
-        onClick={e=>{
-          const m=e.currentTarget.getScreenCTM();
-          if(!m)return;
-          const {x,y}=new DOMPoint(e.clientX,e.clientY).matrixTransform(m.inverse());
-          if(moving&&!piece){
-            const item=l.items.find(i=>i.id===moving);
-            if(item)setPiece(plan.assets.find(a=>a.id===item.asset));
-            return;
-          }
-          if(!piece&&!stairMode&&tool==="erase"){
-            const item=pickItem(plan,l,[x,y]);
-            if(item){edit([{type:"remove",id:item.id,level:l.id}]);return;}
-          }
-          if(stairMode)return placeStair([Math.round(x/100)*100,Math.round(y/100)*100]);
-          if(x>=-200&&x<=width+200&&y>=-200&&y<=depth+200)tap([Math.round(x/500)*500,Math.round(y/500)*500]);
-        }}>
+      <div role="status">{error?<span role="alert" style={{color:"#a73924"}}>{error}</span>:piece?(moving?"移动":"摆放")+assetName(piece)+" · 点选空位或拖到目标，红框不能放":box?"拖出房间或点选两个对角，松手后自动切换装门":stairMode?"点击楼梯中心，两层均需预留 5 × 1.1 米，箭头指向上层":instructions[tool]}</div>
+      <PlanSurface key={[snapshot.revision,floor,mode,start?.join(),piece?.id,moving,yaw,step].join("/")}
+        plan={plan} l={l} loop={room?.points} mode={mode} start={start} active={active}
+        step={step} finish={finish} choose={choose}>
         <defs><pattern id="plot-grid" width="500" height="500" patternUnits="userSpaceOnUse">
           <path d="M500 0H0V500" stroke="#92ad9d" strokeWidth="14" fill="none"/></pattern></defs>
         {room?.rooms.map((r,i)=><g key={i}>
@@ -275,7 +296,7 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
           </g>;
         })}
         {l.items.filter(i=>i.asset==="demo-chair").map(i=><g key={i.id} transform={`translate(${i.at.join(" ")}) rotate(${-i.yaw})`}>
-          <rect x="-250" y="-250" width="500" height="500" rx="70" fill="#197a73"/>
+          <rect x="-250" y="-250" width="500" height="500" rx="70" fill={moving===i.id?"#ad5c7c":"#197a73"}/>
           <path d="M-200 -180H200" stroke="#e8fffa" strokeWidth="55"/><circle cy="800" r="90" fill="#197a73"/>
         </g>)}
         {stair&&<g transform={`translate(${stair.at.join(" ")}) rotate(${stair.axis==="x"?0:-90})`}>
@@ -286,7 +307,7 @@ export function Workshop({onExit,api}:{onExit:()=>void;api?:WorldApi}){
         </g>}
         {floor===0&&<text x={plan.spawn.at[0]} y={plan.spawn.at[1]} textAnchor="middle" fontSize="280" fill="#155e53">▲ 起点</text>}
         {start&&<circle cx={start[0]} cy={start[1]} r="140" fill="#dc622f"/>}
-      </svg>
+      </PlanSurface>
       <small>{room?room.rooms.length+" 间 · "+room.area+" m²（墙中线）":width/1000+" × "+depth/1000+" 米"} · 每格 0.5 米 · 橙门蓝窗 · 请手动保存到本机</small>
     </>}
     </>}

@@ -80,6 +80,56 @@ await page.evaluate(()=>window.switchMap(false));
 await press(label);
 await page.locator("svg").waitFor();
 console.log(mobile?'mobile':'pc',await page.locator('dialog').evaluate(d=>[d.clientWidth,d.scrollWidth,d.clientHeight,d.scrollHeight]));
+if(process.env.Y2_BUILD_ONLY==="1"){
+  page.setDefaultTimeout(15000);
+  const svg=page.getByLabel("建造平面图"),touch=mobile?await page.context().newCDPSession(page):null;
+  const plants=svg.getByText("琴叶盆栽",{exact:true});
+  const at=()=>plants.first().evaluate(n=>n.parentElement.getAttribute("transform"));
+  async function drag(from,to,expected,cancel=false){
+    await svg.scrollIntoViewIfNeeded();
+    const [a,b]=await svg.evaluate((s,points)=>points.map(([x,y])=>{
+      const p=new DOMPoint(x*500,y*500).matrixTransform(s.getScreenCTM());return {x:p.x,y:p.y};
+    }),[from,to]);
+    if(touch){
+      for(const [type,p] of [["touchStart",a],["touchMove",b]])
+        await touch.send("Input.dispatchTouchEvent",{type,touchPoints:[p]});
+    }else{
+      await page.mouse.move(a.x,a.y);await page.mouse.down();await page.mouse.move(b.x,b.y,{steps:6});
+    }
+    await svg.locator('[data-preview="'+expected+'"]').waitFor();
+    if(expected==="blocked")await page.screenshot({path:mobile?"blocked-mobile.png":"blocked-desktop.png"});
+    if(touch)await touch.send("Input.dispatchTouchEvent",{type:cancel?"touchCancel":"touchEnd",touchPoints:[]});
+    else{
+      if(cancel)await svg.evaluate(s=>s.dispatchEvent(new PointerEvent("pointercancel",{pointerId:1,bubbles:true})));
+      await page.mouse.up();
+    }
+    await svg.locator("[data-preview]").waitFor({state:"detached"});
+  }
+  await press("矩形房间");await drag([14,10],[2,2],"ready");
+  await page.getByText(/24 m²/).waitFor();
+  await press("撤销");assert.equal(await svg.locator("line").count(),0);
+  await press("重做");await press("装门");await grid(8,10);
+  await press("免费家具");await press("琴叶盆栽");await press("选好去摆放");
+  await grid(4,4);await plants.waitFor();
+  await drag([4,4],[6.5,5],"ready",true);assert.equal(await at(),"translate(2000 2000)");
+  await drag([4,4],[6.5,5],"ready");assert.equal(await at(),"translate(3250 2500)");
+  await drag([6.5,5],[2,5],"blocked");
+  await page.getByRole("alert").waitFor();assert.equal(await at(),"translate(3250 2500)");
+  await press("取消操作");await grid(6.5,5);await press("原地转 90°");
+  await grid(6.5,5);await press("朝向 → ↻");await press("复制家具");
+  await press("连续摆放");await press("吸附 25 厘米");
+  await grid(9,5);await grid(11,5);assert.equal(await plants.count(),3);
+  await grid(9,5);await page.getByText("家具占地重叠").waitFor();assert.equal(await plants.count(),3);
+  await press("取消操作");await page.keyboard.press("Control+z");await plants.nth(2).waitFor({state:"detached"});assert.equal(await plants.count(),2);
+  await page.keyboard.press("Control+Shift+z");await plants.nth(2).waitFor();assert.equal(await plants.count(),3);
+  await grid(9,5);await page.keyboard.press("Escape");await svg.waitFor();
+  await press("画墙");await drag([8,2],[8.8,8],"ready");
+  await svg.locator('line[x1="4000"][x2="4000"][y2="4000"]').waitFor({state:"attached"});
+  await press("取消操作");await press("撤销");
+  await page.screenshot({path:mobile?"build-mobile.png":"build-desktop.png"});
+  console.log("rectangle, drag, cancel, collision, rotate, copy, repeat, shortcuts and wall snap PASS");
+  await page.close();continue;
+}
 if(perf){
   page.setDefaultTimeout(30000);
   const [w,h]=mobile?[340,300]:[900,360];

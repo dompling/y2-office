@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {Raycaster,Vector3} from "three";
 import {registerWorldImports} from "./maps.mjs";
 const hooks=registerWorldImports();
-const {workshop,sample,draw,outline,validateRoom,walker}=await import("../../client/src/world/editor/room.ts");
+const {workshop,sample,draw,outline,validateRoom,walker,rectangle}=await import("../../client/src/world/editor/room.ts");
 const {buildScene}=await import("../../client/src/world/editor/view.ts");
 hooks.deregister();
 
@@ -96,4 +96,18 @@ test("wall removal includes its openings and undo restores both",()=>{
   assert.equal(level().openings.length,1);
   assert.throws(check,/闭合/);
   edit("undo");assert.equal(level().openings.length,2);check();
+});
+
+test("rectangle creates one reversible shell in all four drag directions",()=>{
+  for(const x of [1000,7000])for(const y of [1000,5000]){
+    const {session,level,edit,click,check}=setup(false);
+    assert.throws(()=>rectangle(level(),[0,0],[500,3000]),/至少/);
+    edit(rectangle(level(),[x,y],[8000-x,6000-y]));
+    assert.equal(outline(level()).area,24);
+    assert.equal(level().walls.length,4);
+    assert.throws(()=>rectangle(level(),[0,0],[2000,2000]),/已有墙体/);
+    edit("undo");assert.equal(level().walls.length,0);
+    edit("redo");assert.equal(level().walls.length,4);
+    click("door",[4000,5000]);check();session.close();
+  }
 });
