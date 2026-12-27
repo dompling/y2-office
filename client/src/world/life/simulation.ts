@@ -9,10 +9,10 @@ import {route} from "../runtime/route";
 export const names=["安静","多啦A","Hana","Ziggy","恒恒","Gemini","大宝"];
 export const needs=["精力","饱腹","社交"] as const;
 export type Need=typeof needs[number];
-type Status="空闲"|"寻路"|"楼梯"|"休息"|"用餐"|"交谈"|"工作"|"接管"|"通勤"|"值班";
+type Status="空闲"|"寻路"|"楼梯"|"休息"|"睡眠"|"用餐"|"交谈"|"工作"|"接管"|"通勤"|"值班";
 type Claim=NonNullable<ReturnType<ReturnType<typeof seating>["reserve"]>>;
 type Person={
-  trip?:Trip;profile:Profile;id:number;name:string;at:Point;floor:number;status:Status;reason:string;
+  nap?:Claim;requestNap?:boolean;trip?:Trip;profile:Profile;id:number;name:string;at:Point;floor:number;status:Status;reason:string;
   levels:Record<Need,number>;path:Point[];target:Seat|null;claim:Claim|null;
   remaining:number;next:Point[]|null;manual:Need|null;hold:boolean;
 };
@@ -34,8 +34,14 @@ export function life(v:Preview,save?:LifeSave,clock=Date.now()){
   const pet=petState(save?.version===1?save.pet:undefined);
   const book=ledger(save?.version===1?save.book:undefined);
   let elapsed=0,minutes=480,closed=false,stairUser=-1;
+  // Spread arrivals along the entrance only where the route back is clear.
+  function arrival(id:number):Point{
+    const dx=(id%2?1:-1)*Math.ceil(id/2)*.72;
+    for(let i=1;i<=20;i++)if(!navigation.free(0,start[0]+dx*i/20,start[1]))return [...start];
+    return [start[0]+dx,start[1]];
+  }
   const people:Person[]=names.map((name,id)=>({
-    profile:profile(),id,name,at:[...start],floor:0,status:"空闲",reason:"等待安排",path:[],target:null,claim:null,
+    profile:profile(),id,name,at:arrival(id),floor:0,status:"空闲",reason:"等待安排",path:[],target:null,claim:null,
     levels:{精力:id%3===0?32:77,饱腹:id%3===1?29:74,社交:id%3===2?26:64},
     remaining:id*.45,next:null,manual:null,hold:false,
   }));
@@ -60,6 +66,8 @@ export function life(v:Preview,save?:LifeSave,clock=Date.now()){
       if(p.claim.occupied)p.at=xz(p.claim.seat.approach);
       leases.release(p.claim);
     }
+    if(p.nap)leases.release(p.nap);
+    delete p.nap;delete p.requestNap;
     if(stairUser===p.id)stairUser=-1;
     p.claim=null;p.target=null;p.path=[];p.next=null;p.remaining=0;
     p.status=p.hold?"接管":"空闲";
@@ -70,11 +78,16 @@ export function life(v:Preview,save?:LifeSave,clock=Date.now()){
     const goal=p.manual??needs.reduce((a,b)=>score(a)<=score(b)?a:b);
     const shift=p.profile.job==="店员"?660:p.profile.job==="自由职业"?600:540;
     const work=!p.manual&&p.levels[goal]>=54&&minutes%1440>=shift&&minutes%1440<shift+480;
+    const sleep=p.requestNap||(!work&&goal==="精力"&&(minutes%1440>=1320||minutes%1440<360));
     const desired=(s:Seat)=>work?s.item.startsWith("desk-seat-"):activity(s)===goal;
     const candidates=parcel.slots.filter(s=>leases.available(s,elapsed*1000)&&desired(s));
-    const cost=(s:Seat)=>Math.hypot(s.approach[0]-p.at[0],s.approach[2]-p.at[1])+(s.floor===p.floor?0:5);
+    const pair=(s:Seat)=>s.id==="left"||s.id==="right"?parcel.slots.find(other=>
+      other!==s&&other.item===s.item&&other.floor===s.floor&&leases.available(other,elapsed*1000)):undefined;
+    const cost=(s:Seat)=>(sleep&&pair(s)?-100:0)+Math.hypot(s.approach[0]-p.at[0],s.approach[2]-p.at[1])+(s.floor===p.floor?0:5);
     candidates.sort((a,b)=>cost(a)-cost(b));
     for(const s of candidates){
+      const other=sleep?pair(s):undefined;
+      if(p.requestNap&&!other)continue;
       const cross=s.floor!==p.floor;
       if(cross&&!flight)continue;
       const dest=xz(s.approach);
@@ -84,11 +97,17 @@ export function life(v:Preview,save?:LifeSave,clock=Date.now()){
       if(cross&&!second)continue;
       const c=leases.reserve(String(p.id),s,parcel.revision,elapsed*1000);
       if(!c)continue;
+      if(other){
+        const nap=leases.reserve("nap-"+p.id,other,parcel.revision,elapsed*1000);
+        if(!nap){leases.release(c);continue;}
+        p.nap=nap;
+      }
+      delete p.requestNap;
       p.path=leg;p.next=second;p.claim=c;p.target=s;p.status="寻路";
       p.reason=work?"工作时段":(p.manual?"玩家安排":"优先补充")+goal;
       p.manual=null;return;
     }
-    p.reason=goal+" · 暂无可达空位";p.remaining=3;
+    p.reason=p.requestNap?"需要可达的空双人沙发":goal+" · 暂无可达空位";p.remaining=3;
   }
   function step(p:Person,dt:number){
     for(const k of needs)p.levels[k]=clamp(p.levels[k]-dt*(k==="饱腹" ? .22 : .16));
@@ -132,7 +151,14 @@ export function life(v:Preview,save?:LifeSave,clock=Date.now()){
       }
       if(trip){trip.phase="通勤";trip.remaining=6;p.status="通勤";return;}
       if(!p.claim||!p.target||!leases.sit(p.claim,elapsed*1000)){release(p);return;}
-      p.at=xz(p.target.support);p.status=p.reason==="工作时段"?"工作":action[activity(p.target)];
+      if(p.nap&&!leases.sit(p.nap,elapsed*1000)){release(p);return;}
+      p.at=xz(p.target.support);
+      if(p.nap){
+        const [x,z]=xz(p.nap.seat.support);
+        p.at=[(p.at[0]+x)/2,(p.at[1]+z)/2];
+        p.status="睡眠";p.reason="沙发小睡";p.remaining=18;event(p,p.reason);return;
+      }
+      p.status=p.reason==="工作时段"?"工作":action[activity(p.target)];
       p.remaining=12;event(p,p.status+" · "+p.target.item);return;
     }
     if(!p.target)return;
@@ -190,11 +216,12 @@ export function life(v:Preview,save?:LifeSave,clock=Date.now()){
         for(const p of people)step(p,dt);
       }
     },
-    direct(id:number,request:Need|"接管"|"自主"){
+    direct(id:number,request:Need|"接管"|"自主"|"小睡"){
       const p=people[id];if(!p||closed)return;
       delete p.trip;
       if(p.status==="楼梯")p.at=p.floor?flight!.high:flight!.low;
-      p.hold=request==="接管";release(p);p.manual=request==="自主"||request==="接管"?null:request;
+      p.hold=request==="接管";release(p);p.requestNap=request==="小睡";
+      p.manual=request==="自主"||request==="接管"?null:request==="小睡"?"精力":request;
       p.reason=request;event(p,request);
     },
     snapshot(updated=Date.now()):LifeSave{

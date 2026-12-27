@@ -1,3 +1,4 @@
+import {observe} from "./observe";
 import {sky} from "./environment";
 import {Neighborhood} from "./Neighborhood";
 import {ResidentCard} from "./ResidentCard";
@@ -18,20 +19,36 @@ export function LifePanel({preview,close,localKey}:{localKey:string;preview:Prev
   const [saveMessage,setSaveMessage]=useState("");
   const follow=useRef(true);
   const p=sim.people[focus]!;
+  const [three,show]=useState(true),[zoom,magnify]=useState(1),[warning,warn]=useState("");
+  const canvas=useRef<HTMLCanvasElement>(null);
+  const lens=useRef({floor,focus,zoom,angle:.34});
+  function select(id:number){
+    setFocus(id);follow.current=true;setFloor(sim.people[id]!.floor);
+  }
+  useEffect(()=>{Object.assign(lens.current,{floor,focus,zoom});},[floor,focus,zoom]);
+  useEffect(()=>{
+    if(!three||!canvas.current)return;
+    function fallback(){show(false);warn("三维显示不可用，已切回平面图");}
+    try{return observe(canvas.current!,preview,sim,lens.current,select,fallback);}
+    catch{fallback();}
+  },[three,preview,sim]);
   function save(){
     try{localStorage.setItem(key,JSON.stringify(sim.snapshot()));setSaveMessage("需求和时间已存本机");}
     catch{setSaveMessage("存储不可用，仅本次有效");}
   }
   useEffect(()=>{
-    let last=performance.now();
-    const timer=window.setInterval(()=>{
-      const now=performance.now();
+    let last=performance.now(),updated=last,frame=0;
+    function advance(now:number){
+      frame=requestAnimationFrame(advance);
       if(!document.hidden&&speed)sim.tick(Math.min(.4,(now-last)/1000)*speed);
       last=now;
+      if(now-updated<100)return;
+      updated=now;
       if(follow.current)setFloor(p.floor);
       render(n=>n+1);
-    },100);
-    return ()=>window.clearInterval(timer);
+    }
+    frame=requestAnimationFrame(advance);
+    return ()=>cancelAnimationFrame(frame);
   },[sim,speed,p]);
   useEffect(()=>{
     const flush=()=>{try{localStorage.setItem(key,JSON.stringify(sim.snapshot()));}catch{/* explicit save reports errors */}};
@@ -48,6 +65,8 @@ export function LifePanel({preview,close,localKey}:{localKey:string;preview:Prev
       <button onClick={()=>{save();sim.close();close();}}>返回建造</button></header>
     <nav>{[0,1,4,12].map(s=><button key={s} aria-pressed={speed===s} onClick={()=>setSpeed(s)}>{s?s+"×":"暂停"}</button>)}
       {parcel.levels.map((l,i)=><button key={l.id} aria-pressed={floor===i} onClick={()=>{setFloor(i);follow.current=false;}}>{i+1}F</button>)}
+      <button onClick={()=>{warn("");show(!three);}}>{three?"平面图":"三维观察"}</button>
+      {three&&<button onClick={()=>{select(focus);magnify(zoom===1?2:1);}}>{zoom===1?"跟近":"全景"}</button>}
       <button onClick={save}>保存生活</button></nav>
     <nav>
       <span>{env.season}季 · {env.night?"夜晚":"白天"} · {env.weather}</span>
@@ -56,7 +75,8 @@ export function LifePanel({preview,close,localKey}:{localKey:string;preview:Prev
       <button onClick={()=>{note(sim.play(focus));save();render(n=>n+1);}}>陪小橘玩球</button>
       <small>亲密 {sim.pet.bond} · {petNote||"先接管居民，每游戏小时可玩一次"}</small>
     </nav>
-    <svg style={{background:sim.pet.simple?undefined:env.color}} viewBox={`0 0 ${w} ${d}`} aria-label="居民平面图">
+    {warning&&<small role="status">{warning}</small>}
+    {three?<canvas ref={canvas} aria-label="三维居民 · 拖动旋转，点击选人" style={{minHeight:"min(40dvh,360px)"}}/>:<svg style={{background:sim.pet.simple?undefined:env.color}} viewBox={`0 0 ${w} ${d}`} aria-label="居民平面图">
       {!sim.pet.simple&&<>
         <circle cx={w-.72} cy=".7" r=".42" fill={env.night?"#eeeede":"#ffdb79"}/>
         {(env.weather==="雨"||env.weather==="雪")&&Array.from({length:64},(_,i)=>
@@ -73,12 +93,13 @@ export function LifePanel({preview,close,localKey}:{localKey:string;preview:Prev
         <text y="-.44" textAnchor="middle" fontSize=".39" fill="#173834">{q.name}</text>
         <text y=".12" fontSize=".32" fill="white" textAnchor="middle">{q.id+1}</text>
       </g>)}
-    </svg>
+    </svg>}
     <nav>{sim.people.map(q=><button key={q.id} aria-pressed={q.id===focus} onClick={()=>{
-      setFocus(q.id);follow.current=true;setFloor(q.floor);
+      select(q.id);
     }}>{q.name}</button>)}</nav>
     <div aria-live="off">{p.name} · {p.status} · {p.reason} · {p.floor+1}F</div>
     <nav>{needs.map(k=><button key={k} onClick={()=>sim.direct(p.id,k)}>{k} {Math.round(p.levels[k])}</button>)}
+      <button onClick={()=>sim.direct(p.id,"小睡")}>小睡</button>
       <button onClick={()=>sim.direct(p.id,p.hold?"自主":"接管")}>{p.hold?"恢复自主":"接管"}</button></nav>
     <small>本地模拟 · 点击需求安排活动。接管会停止自主行动。生活进度随本机世界独立保存，与真实员工和任务无关。{saveMessage}</small>
     <Neighborhood key={"trip"+focus} sim={sim} id={focus} save={()=>{save();render(n=>n+1);}}/>

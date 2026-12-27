@@ -134,6 +134,36 @@ if(process.env.Y2_COMMUNITY_ONLY==="1"){
   await press("出门值班");await page.getByText(/今天已值班/).waitFor();
   console.log("commute, wages, meal, dedup PASS");await page.close();continue;
 }
+if(process.env.Y2_THREE_ONLY==="1"){
+  await press("森间模板");await press("居民生活");await press("暂停");
+  const view=page.locator("canvas[data-floor]");
+  await view.waitFor({timeout:20000});
+  assert.equal(await view.getAttribute("data-visible"),"7");
+  assert.ok(Number(await view.getAttribute("data-calls"))>0);
+  await press("Hana");await press("跟近");
+  await page.locator('canvas[data-focus="Hana"]').waitFor();
+  await press("接管");await press("平面图");await page.getByLabel("居民平面图").waitFor();
+  await press("三维观察");await view.waitFor();
+  await page.locator('div[aria-live="off"]').filter({hasText:/Hana · 接管/}).waitFor();
+  await press("恢复自主");await press("全景");await press("2F");
+  await page.locator('canvas[data-floor="2"]').waitFor();
+  await press("1F");await press("4×");
+  await page.getByText(/生活记录 · [1-9]/).waitFor({timeout:25000});
+  await press("暂停");
+  console.log("3D calls",await view.getAttribute("data-calls"));
+  await view.screenshot({path:mobile?"life-m.png":"life-d.png"});
+  await view.evaluate(c=>c.dispatchEvent(new Event("webglcontextlost")));
+  await page.getByText(/三维显示不可用/).waitFor();
+  await page.getByLabel("居民平面图").waitFor();
+  await press("返回建造");await press("居民生活");await view.waitFor();
+  await press("暂停");await press("小睡");await press("跟近");await press("4×");
+  await page.locator('div[aria-live="off"]').filter({hasText:/安静 · 睡眠/}).waitFor({timeout:28000});
+  await press("暂停");await page.locator('canvas[data-floor="2"]').waitFor();
+  await view.screenshot({path:mobile?"life-sleep-m.png":"life-sleep-d.png"});
+  await press("接管");
+  await page.locator('div[aria-live="off"]').filter({hasText:/安静 · 接管/}).waitFor();
+  console.log("3D, floor, takeover, context fallback, reopen and sleep PASS");await page.close();continue;
+}
 if(process.env.Y2_ENV_ONLY==="1"){
   await press("森间模板");await press("居民生活");await press("暂停");
   await press("关闭环境效果");await press("接管");await press("陪小橘玩球");await press("陪小橘玩球");
@@ -144,7 +174,7 @@ if(process.env.Y2_ENV_ONLY==="1"){
 }
 if(process.env.Y2_LIFE_ONLY==="1"){
   await press("森间模板");await press("居民生活");
-  await page.locator("svg circle").first().waitFor();
+  await press("平面图");await page.locator("svg circle").first().waitFor();
   await press("接管");await page.locator('div[aria-live="off"]').filter({hasText:/安静 · 接管/}).waitFor();
   await press("恢复自主");await press("12×");
   await page.getByText(/生活记录 · [1-9]/).waitFor({timeout:20000});
