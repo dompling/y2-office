@@ -1,3 +1,4 @@
+import {walk,obstacles,canClimb,standingSpot} from "./traffic";
 import {rehouse} from "./relayout";
 import {petState,type Pet} from "./environment";
 import {ledger,settle,type Ledger,type Trip} from "./community";
@@ -13,6 +14,7 @@ export type Need=typeof needs[number];
 type Status="空闲"|"寻路"|"楼梯"|"休息"|"睡眠"|"用餐"|"交谈"|"工作"|"接管"|"通勤"|"参观"|"值班";
 type Claim=NonNullable<ReturnType<ReturnType<typeof seating>["reserve"]>>;
 export type Person={
+  waiting?:number;retryAt?:number;yielding?:boolean;pauseUntil?:number;
   nap?:Claim;requestNap?:boolean;trip?:Trip;profile:Profile;id:number;name:string;at:Point;floor:number;status:Status;reason:string;
   levels:Record<Need,number>;path:Point[];target:Seat|null;claim:Claim|null;
   remaining:number;next:Point[]|null;manual:Need|null;hold:boolean;
@@ -41,11 +43,17 @@ export function life(v:Preview,save?:LifeSave,clock=Date.now()){
     for(let i=1;i<=20;i++)if(!navigation.free(0,start[0]+dx*i/20,start[1]))return [...start];
     return [start[0]+dx,start[1]];
   }
+  const placed:Point[]=[];
   const people:Person[]=names.map((name,id)=>({
-    profile:profile(),id,name,at:arrival(id),floor:0,status:"空闲",reason:"等待安排",path:[],target:null,claim:null,
+    profile:profile(),id,name,at:spawn(id),floor:0,status:"空闲",reason:"等待安排",path:[],target:null,claim:null,
     levels:{精力:id%3===0?32:77,饱腹:id%3===1?29:74,社交:id%3===2?26:64},
     remaining:id*.45,next:null,manual:null,hold:false,
   }));
+  function spawn(id:number){
+    const at=standingSpot(arrival(id),placed,free(0))??arrival(id);
+    placed.push(at);
+    return at;
+  }
   let relationships=bonds(people.length);
   if(save?.version===1&&Number.isFinite(save.minutes)&&Number.isFinite(save.updated)&&
       Array.isArray(save.people)&&save.people.length===people.length&&
@@ -64,10 +72,14 @@ export function life(v:Preview,save?:LifeSave,clock=Date.now()){
   function free(floor:number){return (x:number,z:number)=>navigation.free(floor,x,z);}
   function release(p:Person){
     if(p.claim){
-      if(p.claim.occupied)p.at=xz(p.claim.seat.approach);
+      if(p.claim.occupied){
+        const at=xz(p.claim.seat.approach);
+        p.at=standingSpot(at,obstacles(p,people,flight),free(p.floor))??at;
+      }
       leases.release(p.claim);
     }
     if(p.nap)leases.release(p.nap);
+    delete p.waiting;delete p.retryAt;delete p.yielding;delete p.pauseUntil;
     delete p.nap;delete p.requestNap;
     if(stairUser===p.id)stairUser=-1;
     p.claim=null;p.target=null;p.path=[];p.next=null;p.remaining=0;
@@ -129,13 +141,20 @@ export function life(v:Preview,save?:LifeSave,clock=Date.now()){
           if(settle(book,p.id,trip.day,"shift")){p.profile.experience++;event(p,"完成值班 +30");}
           trip.phase="返程";trip.remaining=6;p.status="通勤";
         }else{
-          delete p.trip;p.status="空闲";p.reason="已返回住宅";event(p,"返回住宅");
+          const at=standingSpot(start,obstacles(p,people,flight),free(0));
+          if(!at){trip.remaining=.4;return;}
+          p.at=at;delete p.trip;p.status="空闲";p.reason="已返回住宅";event(p,"返回住宅");
         }
       }
       return;
     }
     if(p.status==="空闲"){if(!p.remaining)plan(p);return;}
-    if(!trip&&(!p.claim||!p.target||p.claim.expires<=elapsed*1000)){release(p);return;}
+    if(!trip&&(!p.claim||!p.target||p.claim.expires<=elapsed*1000)){
+      // A queue can consume the lease while the resident is on the
+      // stairs. Return to the reserved landing, never onto a blocked tread.
+      if(p.status==="楼梯")p.at=p.floor?flight!.high:flight!.low;
+      release(p);return;
+    }
     if(p.status==="楼梯"){
       const t=1-p.remaining/2.6;
       p.at=flight!.point(((p.floor?1-t:t)-.5)*4.4);
@@ -145,15 +164,19 @@ export function life(v:Preview,save?:LifeSave,clock=Date.now()){
       return;
     }
     if(p.status==="寻路"){
-      let distance=speed*dt;
-      while(p.path.length&&distance>0){
-        const [x,z]=p.path[0]!,dx=x-p.at[0],dz=z-p.at[1],length=Math.hypot(dx,dz);
-        if(length<=distance){p.at=[x,z];distance-=length;p.path.shift();}
-        else{p.at=[p.at[0]+dx*distance/length,p.at[1]+dz*distance/length];break;}
+      if(p.next&&flight){
+        const entry=p.floor?flight.high:flight.low;
+        if(Math.hypot(p.at[0]-entry[0],p.at[1]-entry[1])<.9){
+          if(stairUser===-1&&canClimb(p,people,flight))stairUser=p.id;
+          if(stairUser!==p.id){p.waiting??=elapsed;return;}
+        }
       }
+      walk(p,obstacles(p,people,flight),speed*dt,elapsed,free(p.floor));
       if(p.path.length)return;
       if(p.next){
-        if(stairUser===-1){stairUser=p.id;p.status="楼梯";p.remaining=2.6;}
+        if(stairUser===p.id&&canClimb(p,people,flight!)){
+          delete p.waiting;p.status="楼梯";p.remaining=2.6;
+        }
         return;
       }
       if(trip){trip.phase="通勤";trip.remaining=6;p.status="通勤";return;}
@@ -197,7 +220,10 @@ export function life(v:Preview,save?:LifeSave,clock=Date.now()){
       leases.close();
       leases=staged.leases;
       ({parcel,flight,navigation}=next);
-      people.forEach((p,i)=>Object.assign(p,staged.residents[i]));
+      people.forEach((p,i)=>{
+        Object.assign(p,staged.residents[i]);
+        delete p.waiting;delete p.retryAt;delete p.yielding;delete p.pauseUntil;
+      });
     },
     commute(id:number,visit?:Trip["to"]){
       const p=people[id],day=Math.floor(minutes/1440);
@@ -240,6 +266,11 @@ export function life(v:Preview,save?:LifeSave,clock=Date.now()){
     },
     direct(id:number,request:Need|"接管"|"自主"|"小睡"){
       const p=people[id];if(!p||closed)return;
+      if(p.trip&&p.trip.phase!=="出门"){
+        const at=standingSpot(start,obstacles(p,people,flight),free(0));
+        if(!at)return;
+        p.at=at;
+      }
       delete p.trip;
       if(p.status==="楼梯")p.at=p.floor?flight!.high:flight!.low;
       p.hold=request==="接管";release(p);p.requestNap=request==="小睡";

@@ -122,7 +122,7 @@ export function LifePanel({preview,close,localKey,base,editing,toggle,apply}:{
     <nav>{sim.people.map(q=><button key={q.id} aria-pressed={q.id===focus} onClick={()=>{
       select(q.id);
     }}>{q.name}</button>)}</nav>
-    <div aria-live="off">{p.name} · {p.status} · {p.reason} · {p.floor+1}F</div>
+    <div aria-live="off">{p.name} · {p.status} · {p.waiting!==undefined?"正在让行 · ":""}{p.reason} · {p.floor+1}F</div>
     <nav>{needs.map(k=><button key={k} onClick={()=>sim.direct(p.id,k)}>{k} {Math.round(p.levels[k])}</button>)}
       <button onClick={()=>sim.direct(p.id,"小睡")}>小睡</button>
       <button onClick={()=>sim.direct(p.id,p.hold?"自主":"接管")}>{p.hold?"恢复自主":"接管"}</button></nav>

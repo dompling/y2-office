@@ -63,7 +63,7 @@ export function actors(sim:Life){
       root.visible=inside&&(climb||floor===p.floor);
 
       root.position.set(x,height,z);
-      const walking=climb||p.status==="寻路"&&p.path.length>0;
+      const walking=climb||p.status==="寻路"&&p.waiting===undefined&&p.path.length>0;
       if(seated)root.rotation.y=seated.yaw;
       else if(walking&&dist>.0001){
         phase+=dist*5.5;root.rotation.y=Math.atan2(dx,dz);
