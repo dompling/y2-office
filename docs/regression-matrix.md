@@ -154,3 +154,8 @@ MODE=world 实际7模型原生点击场景人物而非DOM测试键，验证显�
 
 ### Y2 World · 全屏建造新增回归
 基线 `b36da25` 的建造仍是弹窗限制空间；新版独立候选以 [WORLD-UI-001、WORLD-BUILD-001、WORLD-UI-002](world/25-fullscreen-building.md#回归-id-与可执行入口) 约束全屏实际画布、两房共墙真实门/导航、触屏工具短点及捏合取消、旧二维房间建造历史。每轮改入口、镜头、手势、蓝图需重新执行相关 World 单元及 PC/手机实际浏览器场景；正式SDK/真机不因软件WebGL通过而自动判绿。商店暂停期间不运行商店及混合商店测试。
+
+### ROOM-001 / GAME-001 / GAME-002 棋牌室可见、真实牌局与触摸
+- ROOM-001：旧版服务器 activeRevision2 并不等于当前浏览器挂载了扩建，也未给主人明确入口。读取已生效版本、实际 GLB 门洞/一楼10座点、单页「查看全屋」确实将扩建纳入取景、不抢已有手动镜头；从原办公区走过门洞，实际坐下和 SitDown 才允许邀请。失效/回滚明确，不恢复建造 UI。
+- GAME-001：主人本地身份/合法桌位、服务端发牌/轮次/非法拒绝、私牌隔离、局ID+version+CAS/最后命令重放、蓝图 activeEpoch 变化时拒绝继续但能离桌，积分只属本局、非员工工作积分，不联系员工。执行 `bun test tests/cardroom-poker.test.ts tests/cardroom-mahjong.test.ts tests/server/cardroom-actions.test.mjs tests/server/expansion-actions.test.mjs`。德州 fixed limit 200 隔离娱乐分；麻将简化血战，非完整比赛番种。独立200+48局随机规则测试。
+- GAME-002：首个实际手机链路发现拖动后已到按钮的 pointerdown/pointerup 无 native click，因此单元/PC click 测试没有拦住。只在牌局按钮确认同一单指短触、同目标小位移，拒取消/多指/偏离，压制随后重复 click；桌面鼠标/键盘仍原生 click。执行 `bun test tests/cardroom-touch.test.ts tests/cardroom-view.test.ts`。在真实 OfficeScene 展示实际模型、真实 Bun SQLite 隔离服务、PC/手机触控输入坐齐、点击开局、捏合/拖动后继续打、结算、离桌后原镜头、非当前桌位不能邀请；`node tests/browser/expansion-preview-build.mjs <out>` 后 `BUN_EXECUTABLE=bun node tests/browser/cardroom-live-browser.mjs <out> phone|pc`。留真实截图及日志（含红项）、明确软件WebGL和官方SDK边界。复测 God orbit/reset-camera/building-ui-removed/expansion/World 非商店/meeting/identity，不运行商店混合套件。

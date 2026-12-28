@@ -64,6 +64,8 @@ async function checkReceipt(ctx:Ctx,approval:PreviewApproval){
  const r=JSON.parse(row.value) as {approval:unknown;source?:unknown;approvedAt?:unknown};
  return r.source==="verified-local-owner"&&typeof r.approvedAt==="number"&&Number.isFinite(r.approvedAt)&&exactApproval(r.approval,approval);
 }
+/** Server-only active delivery; does not expose draft/approval. */
+export const activeExpansionDelivery=(ctx:Ctx)=>createExpansionAdapter(y2OfficeNavigation,store(ctx)).activeDelivery();
 export const expansionActions={
  readActiveExpansion:defineAction({
   description:"只读取得已生效的办公室扩建修订和几何蓝图。未更改版本不传正文；永不返回草稿、审批回执或私人数据。",

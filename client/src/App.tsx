@@ -2923,7 +2923,7 @@ export function App() {
             </div>}
           </div>
                     {SceneComp ? (
-            <SceneComp activeExpansion={expansionLive.data} themeMode={officeTheme.mode} onThemeMode={officeTheme.setMode}
+            <SceneComp cardroomRpc={viewer?.you.owner===true?{read:()=>api.readCardroom({}),prepare:v=>api.prepareCardroom(v),start:v=>api.startCardroomRound(v),play:v=>api.playCardroom(v),leave:v=>api.leaveCardroom(v)}:undefined} activeExpansion={expansionLive.data} themeMode={officeTheme.mode} onThemeMode={officeTheme.setMode}
               members={sceneMembers}
               doingTitles={doingTitles}
               taskBoardRows={taskBoardRows}

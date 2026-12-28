@@ -1,3 +1,7 @@
+import {CardroomHud,useCardroom,roundOpen} from "./world/runtime/CardroomHud";
+import {CardroomTable} from "./world/runtime/cardroomTable";
+import {cardroomSpecs,type CardroomGame} from "../../server/src/games/tableLayout";
+import type {CardroomRpc} from "../../server/src/games/cardroomProtocol";
 import {prepareExpansion,type ExpansionDelivery,type PreparedExpansion} from "./world/runtime/expansionRuntime";
 import {openAuthoredDoor,buildExpansionVisual} from "./world/runtime/expansionGeometry";
 import {GuestView} from "./world/editor/Sharing";
@@ -165,6 +169,7 @@ interface Props {
    * host. Omitted in current deployments until the approved MCP bridge is
    * installed; never accept a preview/draft from URL or local storage. */
   activeExpansion?:ExpansionDelivery;
+  cardroomRpc?:CardroomRpc;
   themeMode?:ThemeMode;
   onThemeMode?:(mode:ThemeMode)=>void;
   members: SceneMember[];
@@ -336,7 +341,13 @@ interface RuntimeProps extends Props {
  * next world has loaded assets and submitted a real frame. At most one staged
  * world is allowed, and its identity cannot reach persistent storage early. */
 export function OfficeScene(props: Props) {
-  const [active,setActive]=useState<WorldSlot>(()=>({id:loadSavedMapId(),key:0}));
+  const [active,setActive]=useState<WorldSlot>(()=>{
+    const id=loadSavedMapId(),base=MAP_PLUGINS.find(m=>m.id===id);
+    try{
+      if(base?.id==="y2-office"&&props.activeExpansion){const expansion=prepareExpansion(base,props.activeExpansion);return {id,key:0,revision:expansion.revision,expansion};}
+    }catch{/* The existing staged validation will report bad delivery. */}
+    return {id,key:0};
+  });
   const worldRef=useRef<WorldManager<WorldSlot>|null>(null);
   if(!worldRef.current)worldRef.current=new WorldManager(active);
   const world=worldRef.current;
@@ -440,7 +451,9 @@ export function OfficeScene(props: Props) {
     if(kind==="active-with-stage")discard("设备无法同时准备新场景；"+reason);
   }
   const slots=staging?[active,staging]:[active];
+  const pendingAnnex=active.id==="y2-office"&&!!props.activeExpansion?.active&&props.activeExpansion.revision>(active.expansion?.revision??0);
   return <div className="absolute inset-0 overflow-hidden">
+    {pendingAnnex&&notice?.failed&&<button className="absolute left-3 top-24 z-20 rounded-xl bg-[#183b36] px-3 py-2 text-sm text-white" onClick={()=>void requestMap(active.id)}>棋牌室未挂载 · 重试</button>}
     <style>{`@keyframes y2-world-reveal{from{opacity:1}to{opacity:0}}
       .y2-world-reveal{animation:y2-world-reveal 160ms ease-out both}
       @media(prefers-reduced-motion:reduce){.y2-world-reveal{display:none}}`}</style>{slots.map(slot=>{
@@ -510,8 +523,14 @@ function OfficeSceneRuntime(props: RuntimeProps) {
   propsRef.current = props;
   const peopleRef = useRef(people);
   peopleRef.current = people;
+  const compiledAnnex=props.worldExpansion?.compiled;
+  const cardroom=useCardroom(props.cardroomRpc,props.worldActive&&props.worldId==="y2-office"&&!!props.cardroomRpc&&props.autonomyOwner===true&&((props.activeExpansion?.revision??0)>0||!!compiledAnnex));
+  const cardroomOpen=roundOpen(cardroom.round);
+  const [cardroomSeat,setCardroomSeat]=useState<string|null>(null);
+  const cardroomSeatUi=useRef<string|null>(null);
+  const [cardroomProgress,setCardroomProgress]=useState<{seated:number;total:number;detail:string}|null>(null);
   const flagsRef = useRef({ bossDeveloping, discussing, musicPlaying: !!musicPlaying, paused: !!paused });
-  flagsRef.current = { bossDeveloping, discussing, musicPlaying: !!musicPlaying, paused: !!paused||!props.worldActive };
+  flagsRef.current = { bossDeveloping, discussing, musicPlaying: !!musicPlaying, paused: !!paused||!props.worldActive||cardroomOpen };
   const stickRef=useRef<MotionVector>({right:0,forward:0});
   const controlledIdRef = useRef(controlledId);
   controlledIdRef.current = controlledId;
@@ -609,6 +628,10 @@ function OfficeSceneRuntime(props: RuntimeProps) {
     switchPerson: (personId: number) => void;
     setFloorFocus: (focus: FloorFocus) => void;
     fitFloor:()=>void;
+    cardroomOverview:()=>void;
+    cardroomEntrance:()=>void;
+    cardroomSit:(game:CardroomGame)=>void;
+    cardroomSelectedSeat:()=>string|null;
     focusActorFloor:()=>void;
     overview: () => void;
     focusPerson: () => void;
@@ -811,6 +834,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       return;
     }
     if (!canControlBoss) return;
+    const round=cardroom.roundRef.current;
+    if(roundOpen(round)&&round!.actorId!==controlledId){propsRef.current.onControlledChange?.(round!.actorId);return;}
     if (dialogueRef.current) closeDialogue();
     sceneApiRef.current?.switchPerson(controlledId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -960,6 +985,9 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       scene.fog =
         fogDensity > 0 ? new THREE.FogExp2(mapPlugin.environment.fog, fogDensity) : null;
       const cam = new THREE.PerspectiveCamera(60, 1, 0.2, 160);
+      const tableView=new CardroomTable(scene);
+      let annexEnvelope:THREE.Object3D|undefined,tableCut=false;
+      let tableRevealAt=0;
       cam.rotation.order = "YXZ";
       renderer.outputColorSpace = THREE.SRGBColorSpace;
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -2440,7 +2468,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
               const authored=new MapPackIndex(mapPlugin.id,building,mapPlugin.nodeGroups);
               const ground=authored.group("ground");
               if(ground.length!==1)throw Error("一楼扩建挂载点不唯一");
-              const visual=buildExpansionVisual(expansion.compiled);
+              const visual=buildExpansionVisual(expansion.compiled);annexEnvelope=visual.envelope;
               ground[0]!.attach(visual.root);
               building.updateMatrixWorld(true);
               canvas.dataset.expansionDoor=JSON.stringify(proof);
@@ -2649,8 +2677,20 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         a.root.position.set(st.x,stationY(st),st.z);
         a.root.rotation.y = st.yaw;
       }
+      function activeCardroom(){
+        const r=cardroom.roundRef.current;
+        return roundOpen(r)&&r!.revision===propsRef.current.worldExpansion?.revision&&r!.actorId===controlledIdRef.current?r:null;
+      }
       function desiredStations() {
-        return assign(peopleRef.current,flagsRef.current);
+        const positions=assign(peopleRef.current,flagsRef.current);
+        const r=activeCardroom();
+        if(r)for(const slot of r.seats){
+          const person=peopleRef.current.find(p=>p.id===slot.actorId);
+          if(slot.robot&&person?.status!=="idle"&&person?.status!=="slacking")continue;
+          const station=ALL_STATIONS.find(s=>s.id==="annex-seat-"+slot.seatId);
+          if(station)positions.set(slot.actorId,station);
+        }
+        return positions;
       }
       function loungerClipLengths(a:Actor){
         const clips:Partial<Record<LoungerClip,number>>={};
@@ -2898,6 +2938,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const taken = new Set(actors.filter((b) => b !== a).map((b) => b.dest?.id));
         const p = a.person;
         const allowed = ALL_STATIONS.filter((st) => {
+          if(st.id.startsWith("annex-seat-"))return false; // explicit cardroom invitations reserve these seats
           if ((exclusiveStation(mapPlugin.id,st)&&taken.has(st.id)) || st.id === a.dest?.id) return false;
           if (st.id === mapPlugin.spawn.id) return p.isBoss;
           // Own station only: nobody idles in a colleague's seat, so
@@ -4159,6 +4200,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         }finally{followCpuMs+=performance.now()-started;}
       }
       function setMode(mode:ViewMode){
+        if(activeCardroom())return;
         cancelCameraTransition(false);
         const previousMode=cameraMode;
         if(mode===previousMode){viewModeRef.current=mode;setViewMode(mode);return;}
@@ -4183,6 +4225,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       }
       // Selecting another person changes control and nothing in the view.
       function switchPerson(personId:number){
+        if(activeCardroom())return;
         const a=actors.find(q=>q.person.id===personId);if(!a)return;
         if(loungerRun?.state&&loungerRun.actor.person.id!==personId){
           queueLoungerExit(()=>switchPerson(personId));held.clear();stickRef.current={right:0,forward:0};return;
@@ -4744,7 +4787,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       const onPointerUp = (e: PointerEvent) => endPointer(e, true);
       const onPointerCancel = (e: PointerEvent) => endPointer(e, false);
       const onWheel = (e: WheelEvent) => {
-        if (flagsRef.current.paused) return;
+        if (flagsRef.current.paused) {if(activeCardroom())e.preventDefault();return;}
         e.preventDefault();
         zoomBy(wheelZoom(e.deltaY,e.deltaMode,canvas.clientHeight));
       };
@@ -5060,6 +5103,15 @@ function OfficeSceneRuntime(props: RuntimeProps) {
 
       sceneApiRef.current = {
         setMode,
+        cardroomSelectedSeat:()=>{const a=controlledActor();return a.dest?.id.startsWith("annex-seat-")&&atCardroomSeat(a,a.dest.id)?a.dest.id.slice("annex-seat-".length):null;},
+        cardroomOverview:()=>{if(!activeCardroom()){beginCameraTransition(overviewPose("all"),"god","cardroom-overview","all");}},
+        cardroomEntrance:()=>{if(!activeCardroom())requestWalk({id:"ground",floor:0,x:0,z:8.15,yaw:0,action:"stand",zone:"cardroom"},"棋牌室入口");},
+        cardroomSit:(game)=>{
+          if(activeCardroom())return;
+          const a=controlledActor(),choices=playerStations.filter(s=>cardroomSpecs[game].seatIds.some(id=>s.id==="annex-seat-"+id)&&!stationBlocked(a,s)).sort((l,r)=>Math.hypot(a.root.position.x-l.x,a.root.position.z-l.z)-Math.hypot(a.root.position.x-r.x,a.root.position.z-r.z));
+          for(const s of choices)if(requestWalk(s,"棋牌室 · 入座",true))return;
+          notifyNavigation("暂无可达空位，请先到一楼棋牌室");
+        },
         switchPerson,
         setFloorFocus: changeGodFloor,
         fitFloor:()=>changeGodFloor(floorFocusRef.current,true),
@@ -5069,7 +5121,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         setCameraLock,
         resumePatrol:()=>releaseControl(),
         changeMap:(id)=>{
-          if(id===mapPlugin.id)return;
+          if(activeCardroom()||id===mapPlugin.id)return;
           cancelCameraTransition();
           if(loungerRun?.state)queueLoungerExit(()=>propsRef.current.onMapRequest(id));
           else{if(loungerRun)clearManualDestination();propsRef.current.onMapRequest(id);}
@@ -5111,6 +5163,53 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         showBubble: (personId, text) => uiRef.current.showLocalBubble(personId, text),
       };
 
+      function atCardroomSeat(a:Actor,stationId:string){return !!a.model&&!a.walking&&a.dest?.id===stationId&&a.action==="rest"&&a.clipName==="SitDown"&&
+        Math.hypot(a.root.position.x-a.dest.x,a.root.position.z-a.dest.z)<.09&&Math.abs(a.root.position.y-stationY(a.dest))<.1;}
+      let lastProgress="",lastCardroomSync=0,lastTableVersion=-1;
+      function syncCardroom(){
+        if(!propsRef.current.worldActive||!worldPlayable||!compiledAnnex&&!tableView.active)return;
+        const now=performance.now(),liveRound=cardroom.roundRef.current;
+        const currentVer=liveRound?.version??-1;
+        if(now-lastCardroomSync<125&&currentVer===lastTableVersion){
+          if(tableView.active&&wrap!.clientWidth>=240&&wrap!.clientHeight>=280)tableView.resize({width:wrap!.clientWidth,height:wrap!.clientHeight});
+          if(tableRevealAt){const t=(now-tableRevealAt)/180;maskView(t<1?Math.max(0,1-t):0);if(t>=1)tableRevealAt=0;}
+          return;
+        }
+        lastCardroomSync=now;lastTableVersion=currentVer;
+        const selected=controlledActor();
+        const selectedSeat=selected.dest?.id?.startsWith("annex-seat-")&&atCardroomSeat(selected,selected.dest.id)?selected.dest.id:"";
+        if(cardroomSeatUi.current!==(selectedSeat||null)){cardroomSeatUi.current=selectedSeat||null;setCardroomSeat(selectedSeat||null);}
+        const r=activeCardroom();
+        const tally=r?r.seats.map(s=>{
+          const a=actors.find(a=>a.person.id===s.actorId),p=peopleRef.current.find(p=>p.id===s.actorId);
+          return {seatId:s.seatId,id:s.actorId,at:!!a&&atCardroomSeat(a,"annex-seat-"+s.seatId),available:!s.robot||p?.status==="idle"||p?.status==="slacking"};
+        }):[];
+        const seated=tally.filter(s=>s.at&&s.available).length;
+        const detail=r?(tally.some(s=>!s.available)?"有成员进入工作状态，请离桌重选":seated===r.seats.length?"人员已就位":"机器人正沿真实路径前往牌桌"):"";
+        const key=r?seated+"/"+tally.length+detail:"";
+        if(lastProgress!==key){lastProgress=key;setCardroomProgress(r?{seated,total:tally.length,detail}:null);}
+        const old=tableView.active;
+        if(r&&r.gameView&&(r.phase==="playing"||r.phase==="finished")&&seated===r.seats.length&&compiledAnnex&&wrap!.clientWidth>=240&&wrap!.clientHeight>=280){
+          if(!old){cancelCameraTransition();held.clear();stickRef.current={right:0,forward:0};clearGesture();tableRevealAt=performance.now();}
+          tableView.begin(r,compiledAnnex,{mapId:mapPlugin.id,revision:r.revision,mode:cameraMode,pose:manualPose,floor:displayedFloorFocus,locked:followPreference,fov:cam.fov},
+             {width:wrap!.clientWidth,height:wrap!.clientHeight});
+        }else if(old){tableView.end();tableRevealAt=performance.now();cameraDirty=true;}
+        if(tableView.active!==tableCut){
+          tableCut=tableView.active;
+          if(tableCut){
+            floorGroups.forEach((o,f)=>{if(o)o.visible=f===0;});
+            if(annexEnvelope)annexEnvelope.visible=false;
+            for(const o of godHidden)o.visible=false;
+            ringGroup.visible=false;
+            staticBatches?.syncVisibility();
+          }else{if(annexEnvelope)annexEnvelope.visible=true;applyVisibility();}
+        }
+        if(tableRevealAt){const t=(performance.now()-tableRevealAt)/180;maskView(t<1?Math.max(0,1-t):0);if(t>=1)tableRevealAt=0;}
+        canvas.dataset.cardroomRound=r?.id??"";
+        canvas.dataset.cardroomPhase=r?.phase??"";
+        canvas.dataset.cardroomSeating=JSON.stringify(tally);
+        canvas.dataset.cardroomCamera=tableView.active?JSON.stringify({position:tableView.camera.position.toArray(),quaternion:tableView.camera.quaternion.toArray(),left:tableView.camera.left,right:tableView.camera.right,bottom:tableView.camera.bottom,top:tableView.camera.top}):"";
+      }
       const v3 = new THREE.Vector3();
       function projectOverlays() {
         const w = wrap?.clientWidth ?? 0;
@@ -5269,7 +5368,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const simEnd=sampleCpu?performance.now():0;
         if(!stepCameraTransition(dt))stepLockedCamera(dt);
         {const occActor=controlledActor();
-          const occEnabled=cameraMode!=="god"&&!!occActor&&!!cameraBlockerIndex&&worldPlayable;
+          const occEnabled=!tableView.active&&cameraMode!=="god"&&!!occActor&&!!cameraBlockerIndex&&worldPlayable;
           if(occEnabled&&occActor){
             const visualY=(occActor.model?.position.y??occActor.root.position.y)+.9;
             _occCamPos.copy(cam.position);
@@ -5286,10 +5385,11 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         }
         // Use the committed layer, including on the covered-cut frame.
         // Authoritative tread positions remain observable from either level.
+        syncCardroom();
         const selected=controlledActor();
         for (const a of actors) {
           const location=actorFloor(a.root.position,mapPlugin.floors,FH,mapPlugin.stair);
-          const visible=cameraMode!=="god"||godActorVisible(displayedFloorFocus,location);
+          const visible=tableView.active?location==="0":cameraMode!=="god"||godActorVisible(displayedFloorFocus,location);
           a.root.visible=visible;
           if(a.model)a.model.visible=visible;
           if(a===selected&&lastActorFloor!==location){
@@ -5311,9 +5411,10 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         // render setPixelRatio clears it, which previously exposed blank frames.
         changeQuality();syncHD();
         if(!propsRef.current.worldHold)adaptQuality(frameMs);
-        staticBatches?.prepareFrame(cam,!renderer.shadowMap.enabled);
+        const renderCam=tableView.active?tableView.camera:cam;
+        staticBatches?.prepareFrame(renderCam,!renderer.shadowMap.enabled);
         const cameraEnd=sampleCpu?performance.now():0;
-        try {renderer.render(scene, cam);}catch(err){
+        try {renderer.render(scene, renderCam);}catch(err){
           const reason=err instanceof Error?err.message:String(err);
           failWorld(reason);
           if(propsRef.current.worldActive&&propsRef.current.qualityMode!=="auto")propsRef.current.onQualityGuard("高画质渲染失败，已切回自动；可重试3D场景");
@@ -5458,7 +5559,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         } catch {
           // Context already lost; nothing to free.
         }
-        transitionMask?.remove();
+        tableView.end();transitionMask?.remove();
         canvas.remove();
       };
     }
@@ -5498,7 +5599,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       )}
 
       {/* Speech bubbles: just the words, small frosted pill. */}
-      {bubbles.filter(b=>props.autonomyOwner||!b.speech.id.startsWith("autonomy-")).map(({ personId, speech, react }) => {
+      {!cardroomOpen&&bubbles.filter(b=>props.autonomyOwner||!b.speech.id.startsWith("autonomy-")).map(({ personId, speech, react }) => {
         const person = people.find((p) => p.id === personId);
         if (!person) return null;
         return (
@@ -5532,7 +5633,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       {/* All scene controls live under one gear. Important errors remain
           visible even with settings closed. No visible button captions. */}
       <div className="pointer-events-none absolute inset-x-3 z-10 flex max-h-[78dvh] flex-col items-end gap-1.5"
-        style={hudStyle} data-office-hud=""
+        style={{...hudStyle,display:cardroomOpen?"none":undefined}} data-office-hud=""
         onPointerDown={e=>e.stopPropagation()}
         onKeyDown={e=>{if(e.key==="Escape"&&settingsOpen){e.preventDefault();e.stopPropagation();if(hudPanel||mapMenuOpen||qualityMenuOpen)closeHud(true);else closeSettings();}}}>
         <div className="relative pointer-events-auto flex items-end flex-col gap-1.5 max-w-full" data-testid="scene-hud-toolbar">
@@ -5625,7 +5726,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         {mapSwitchNotice&&<div role={mapSwitchNotice.failed?"alert":"status"} className="pointer-events-auto self-end max-w-64 rounded-xl bg-[var(--surface)] px-3 py-2 text-[11px] font-medium text-[color:var(--scene-hud-ink)] shadow-lg">{mapSwitchNotice.text}</div>}
       </div>
 
-      {canControlBoss&&props.worldActive&&!settingsOpen&&!dialogue&&!paused&&!webglError&&sceneReady&&playable&&
+      {canControlBoss&&props.worldActive&&!settingsOpen&&!dialogue&&!paused&&!cardroomOpen&&!webglError&&sceneReady&&playable&&
         <VirtualJoystick key={mapId+":"+controlledId}
           onChange={motion=>{stickRef.current=motion;}}
           style={{left:"max(14px, env(safe-area-inset-left, 0px))",bottom:`calc(${safeBottom} + 82px)`}}/>}
@@ -5636,6 +5737,13 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           style={{bottom:`calc(${safeBottom} + 84px)`}}>{loungerUi.exiting?"正在安全下椅…":loungerUi.phase==="approaching"?"取消":"安全下椅"}</button>}
       {navigationNotice&&<div role="status" className="pointer-events-none absolute z-10 max-w-[80%] rounded-full bg-black/55 px-3 py-2 text-xs text-white shadow-lg" style={{left:"50%",transform:"translateX(-50%)",bottom:`calc(${safeBottom} + 78px)`}}>{navigationNotice.text}</div>}
 
+      {props.worldActive&&props.autonomyOwner===true&&props.cardroomRpc&&(compiledAnnex||cardroomOpen)&&
+        <CardroomHud round={cardroom.round} pending={cardroom.pending} error={cardroom.error} readySeat={cardroomSeat} progress={cardroomProgress}
+          revision={props.worldExpansion?.revision??0} actorId={controlledId} blocked={!playable||paused===true||props.worldHold||!!dialogue||webglError}
+          canStart={playable&&!props.worldHold&&!webglError&&!paused&&loadStatus.stage==="ready"}
+          onGuide={()=>{closeSettings();sceneApiRef.current?.cardroomOverview();}}
+          onEntrance={()=>{closeSettings();cardroomSeatUi.current=null;setCardroomSeat(null);sceneApiRef.current?.cardroomEntrance();}}
+          onSeat={game=>{closeSettings();cardroomSeatUi.current=null;setCardroomSeat(null);sceneApiRef.current?.cardroomSit(game);}} verifySeat={id=>sceneApiRef.current?.cardroomSelectedSeat()===id} commands={cardroom}/>}
       {/* Face-to-face dialogue panel. */}
       {dialogue && dialogueMember && (
         <div

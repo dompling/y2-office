@@ -18,6 +18,7 @@ export async function expansionFixture(){
  writeFileSync(join(mods,"@hatch","space-sdk","package.json"),JSON.stringify({name:"@hatch/space-sdk",type:"module",exports:{".":"./index.ts"}}));
  writeFileSync(join(mods,"@hatch","space-sdk","index.ts"),'export {z} from "zod";export const defineAction=def=>def;');
  const schema=await import(join(temp,"server","src","schema.ts")), {expansionActions}=await import(join(temp,"server","src","expansionActions.ts"));
+ const {cardroomActions}=await import(join(temp,"server","src","cardroomActions.ts"));
  const file=new Database(":memory:"),db=drizzle(file,{schema});
  // DDL derived from exact shipped schema. No production DB is read.
  const conf=getTableConfig(schema.settings);
@@ -25,9 +26,13 @@ export async function expansionFixture(){
  const quote=s=>'"'+s.replaceAll('"','""')+'"';
  const cols=conf.columns.map(c=>quote(c.name)+" "+c.getSQLType()+(c.primary?" PRIMARY KEY":"")+(c.notNull?" NOT NULL":""));
  file.exec("CREATE TABLE "+quote(conf.name)+"("+cols.join(",")+")");
+ const memberConf=getTableConfig(schema.members);
+ const memberCols=memberConf.columns.map(c=>quote(c.name)+" "+c.getSQLType()+(c.primary?" PRIMARY KEY":"")+(c.notNull?" NOT NULL":""));
+ file.exec("CREATE TABLE "+quote(memberConf.name)+"("+memberCols.join(",")+")");
+ for(let i=1;i<=6;i++)await db.insert(schema.members).values({id:i,name:["多啦A","Hana","Ziggy","恒恒","Gemini","大宝"][i-1],role:"test",status:"idle",sortOrder:i,color:"#478580"});
  const viewers={owner:{isOwner:true,source:"local"},peer:{isOwner:false,source:"peer",role:"use"},wrongSource:{isOwner:true,source:"peer"}};
  const call=async(action,args,role="owner")=>{
-  const f=expansionActions[action];if(!f)throw Error("fixture action not whitelisted");
+  const f=expansionActions[action]??cardroomActions[action];if(!f)throw Error("fixture action not whitelisted");
   return f.response.parse(await f.handler({viewer:viewers[role],db:()=>db},f.request.parse(args)));
  };
  const tool=async(name,args={},role="owner")=>JSON.parse((await call("expansionTool",{tool:name,argumentsJson:JSON.stringify({mapId:"y2-office",...args})},role)).resultJson);
