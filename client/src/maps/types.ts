@@ -66,6 +66,8 @@ export interface MapStation {
   loungerRoleIds?:readonly string[];
   /** Explicit player-only arrival at a real coffee dispenser. */
   coffeePickup?:true;
+  /** Explicit, validated gym station; standing exercise uses a real clip. */
+  gymActivity?:import("../../../server/src/world/gymExpansion").GymActivity;
 }
 
 /** God-view jump point; also drawn as a clickable floor ring. */

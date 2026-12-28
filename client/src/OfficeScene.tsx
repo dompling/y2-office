@@ -1,8 +1,16 @@
+import {DoorOcclusionCandidates} from "./engine/doorOcclusion";
+import {DoorController} from "./engine/doorMotion";
+import {doorAnimations} from "./engine/doorAnimations";
+import {openAuthoredGymDoor,buildExpansionPortal,type ExpansionPortalId,type ExpansionPortalVisual} from "./world/runtime/gymDoorGeometry";
+import {expansionFence} from "../../server/src/world/expansion";
+import {GymHud} from "./world/runtime/GymHud";
+import {gymAnimations,attachGymProps} from "./engine/gymAnimations";
+import {gymFence,gymSurfaceHeight,type GymActivity} from "../../server/src/world/gymExpansion";
 import {CardroomHud,useCardroom,roundOpen} from "./world/runtime/CardroomHud";
 import {CardroomTable} from "./world/runtime/cardroomTable";
 import {cardroomSpecs,type CardroomGame} from "../../server/src/games/tableLayout";
 import type {CardroomRpc} from "../../server/src/games/cardroomProtocol";
-import {prepareExpansion,type ExpansionDelivery,type PreparedExpansion} from "./world/runtime/expansionRuntime";
+import {prepareExpansion,canSaveExpansionState,type ExpansionDelivery,type PreparedExpansion} from "./world/runtime/expansionRuntime";
 import {openAuthoredDoor,buildExpansionVisual} from "./world/runtime/expansionGeometry";
 import {GuestView} from "./world/editor/Sharing";
 import {api as worldApi} from "./api";
@@ -281,6 +289,7 @@ export interface SavedSpot {
 }
 export interface SavedSceneState {
   at?: number;
+  expansionRevision?:number;
   people?: Record<string, SavedSpot>;
   peopleById?: Record<string, SavedSpot>;
   viewMode?: ViewMode;
@@ -391,7 +400,11 @@ export function OfficeScene(props: Props) {
     const session=new AssetSession(2);
     const preflightStart=performance.now();
     const prepared=new PreparedAssets<GLTF>();
-    const t=world.begin(key=>({slot:{id,key,revision:expansion?.revision,expansion,initialView:activeView.current,prepared,preflightBuildingParses:0,preflightObjectParses:0},
+    const resumeView=()=>{
+      const saved=loadSavedSceneState(id);
+      return id===world.active.id&&!canSaveExpansionState(saved.expansionRevision,world.active.expansion?.revision??0)?saved.viewMode??activeView.current:activeView.current;
+    };
+    const t=world.begin(key=>({slot:{id,key,revision:expansion?.revision,expansion,initialView:resumeView(),prepared,preflightBuildingParses:0,preflightObjectParses:0},
       release:()=>{try{prepared.close();}finally{session.close();}}}));
     setNotice({text:"正在检查 "+next.name+" · 当前地图保持可用",failed:false});
     const parse=parseEmbeddedGltf;
@@ -408,7 +421,7 @@ export function OfficeScene(props: Props) {
       if(!world.owns(t)||session.signal.aborted){prepared.close();session.close();return;}
       // Keep the canonical byte leases alive until the staging world
       // claims the exact already-validated parsed objects or cancels.
-      t.slot.initialView=activeView.current;
+      t.slot.initialView=resumeView();
       t.slot.preflightMs=performance.now()-preflightStart;
       setNotice({text:"正在打开 "+next.name+" · 当前地图保持可用",failed:false});
       setStaging(t.slot);
@@ -629,6 +642,12 @@ function OfficeSceneRuntime(props: RuntimeProps) {
     setFloorFocus: (focus: FloorFocus) => void;
     fitFloor:()=>void;
     cardroomOverview:()=>void;
+    gymOverview:()=>void;
+    gymRoom:()=>void;
+    gymEntrance:()=>void;
+    gymExercise:(activity:GymActivity)=>void;
+    gymBench:()=>void;
+    gymInvite:()=>void;
     cardroomEntrance:()=>void;
     cardroomSit:(game:CardroomGame)=>void;
     cardroomSelectedSeat:()=>string|null;
@@ -987,6 +1006,49 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       const cam = new THREE.PerspectiveCamera(60, 1, 0.2, 160);
       const tableView=new CardroomTable(scene);
       let annexEnvelope:THREE.Object3D|undefined,tableCut=false;
+      const doorIds:ExpansionPortalId[]=compiledAnnex?(compiledAnnex.hasGym?["cardroom","gym"]:["cardroom"]):[];
+      const doorBounds=(id:ExpansionPortalId)=>id==="gym"?gymFence.portal:expansionFence.doorway;
+      const doorCenter=(id:ExpansionPortalId)=>{const b=doorBounds(id);return {x:(b.x0+b.x1)/2,z:(b.z0+b.z1)/2};};
+      const doorController=new DoorController(doorIds.map(id=>({id,center:doorCenter(id),axis:"z",floor:0,
+        halfWidth:(doorBounds(id).x1-doorBounds(id).x0)/2,swingSide:1,sweepDepth:id==="gym"?1.1:1.1,
+        clearance:.44,approachDistance:1.7})));
+      const doorVisuals=new Map<ExpansionPortalId,ExpansionPortalVisual>(),dynamicDoorMeshes=new Set<THREE.Object3D>();
+      const profileDoorDetection=new URLSearchParams(window.location.search).has("doorAudit");
+      const doorOccluders=new DoorOcclusionCandidates(doorVisuals),appendDoorCandidates=doorOccluders.appendCandidatesInto.bind(doorOccluders),expandDoorHit=doorOccluders.expandHitInto.bind(doorOccluders);
+      const doorSourceMaterials=new Map<THREE.Mesh,THREE.Material|THREE.Material[]>();
+      const doorWaiting=new Set<number>(),doorGestureActors=new Set<number>(),doorLastProgress=new Map<ExpansionPortalId,number>();
+      const doorStats={blocked:0,passes:0,closedCrossings:0,recent:[] as {id:ExpansionPortalId;actor:number;open:boolean;fromZ:number;toZ:number}[]};
+      function doorActor(a:Actor){return {id:a.person.id,x:a.root.position.x,z:a.root.position.z,floor:Math.round(a.root.position.y/FH)};}
+      function doorBlocks(a:Actor,x:number,z:number){
+        if(!doorIds.length||Math.abs(a.root.position.y)>.18)return false;
+        const from=doorActor(a),blocked=doorController.blocksMove(from,x,z,BODY_R);
+        if(blocked){doorWaiting.add(from.id);doorStats.blocked++;
+          const id=doorIds.find(id=>{const c=doorCenter(id),b=doorBounds(id);return Math.abs(from.x-c.x)<(b.x1-b.x0)/2+.27&&Math.abs(from.z-c.z)<1.8;});
+          if(id){const c=doorCenter(id);a.heading=Math.atan2(c.x-from.x,c.z-from.z);}
+        }
+        return blocked;
+      }
+      function recordDoorPass(a:Actor,x:number,z:number){
+        if(!doorIds.length||Math.abs(a.root.position.y)>.18)return;
+        const p=a.root.position;
+        for(const id of doorIds){const c=doorCenter(id),b=doorBounds(id);
+          if((p.z<c.z&&z>=c.z||p.z>c.z&&z<=c.z)&&Math.abs(z-p.z)>1e-7){
+            const t=(c.z-p.z)/(z-p.z),xx=p.x+(x-p.x)*t;
+            if(xx>b.x0&&xx<b.x1){doorStats.passes++;const open=doorController.get(id).passable;if(!open)doorStats.closedCrossings++;
+              doorStats.recent.push({id,actor:a.person.id,open,fromZ:p.z,toZ:z});if(doorStats.recent.length>32)doorStats.recent.shift();}
+          }
+        }
+      }
+      function stepDoors(dt:number){
+        doorWaiting.clear();doorGestureActors.clear();
+        if(!doorIds.length)return;
+        doorController.step(dt,actors.map(doorActor));
+        for(const id of doorIds){
+          const state=doorController.get(id);state.gestureActors.forEach(a=>doorGestureActors.add(a));
+          if(doorLastProgress.get(id)!==state.progress){doorVisuals.get(id)?.setOpenness(state.progress);
+            doorLastProgress.set(id,state.progress);renderer.shadowMap.needsUpdate=true;}
+        }
+      }
       let tableRevealAt=0;
       cam.rotation.order = "YXZ";
       renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -1502,6 +1564,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         legs: [THREE.Group, THREE.Group][];
         cup: THREE.Group;
         coffeeMug?:THREE.Object3D;
+        gymProps?:ReturnType<typeof attachGymProps>;
         coffeeUntil:number;
         sipUntil:number;
         drawBadgeCard: (status: SceneStatus) => void;
@@ -1962,9 +2025,10 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             actor.mixer = mixer;
             // Authored tracks are immutable during playback. Reuse the same
             // generated carry/sip clips; each actor still owns its mixer/actions.
-            roleClips??=[...gltf.animations,...coffeeAnimations(gltf.animations)];
+            roleClips??=[...gltf.animations,...coffeeAnimations(gltf.animations),...(compiledAnnex?.hasGym?gymAnimations(gltf.animations,inner):[]),...(compiledAnnex?doorAnimations(gltf.animations,inner):[])];
             actor.clips = new Map(roleClips.map((clip) => [clip.name, mixer.clipAction(clip)]));
             actor.coffeeMug=inner.getObjectByName("CoffeeMug");
+            if(compiledAnnex?.hasGym)actor.gymProps=attachGymProps(inner);
             if(actor.coffeeMug)actor.coffeeMug.visible=false;
             const chest = inner.getObjectByName("Chest");
             if (chest) {
@@ -2465,14 +2529,21 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             const expansion=propsRef.current.worldExpansion;
             if(expansion?.compiled){
               const proof=openAuthoredDoor(building);
+              const gymDoorProof=expansion.compiled.hasGym?openAuthoredGymDoor(building):null;
               const authored=new MapPackIndex(mapPlugin.id,building,mapPlugin.nodeGroups);
               const ground=authored.group("ground");
               if(ground.length!==1)throw Error("一楼扩建挂载点不唯一");
               const visual=buildExpansionVisual(expansion.compiled);annexEnvelope=visual.envelope;
-              ground[0]!.attach(visual.root);
+              // Dynamic hinges remain in the floor hierarchy for visibility
+              // and real ray-picking; never merge them into static batches.
+              for(const id of doorIds){const portal=buildExpansionPortal(id,0);doorVisuals.set(id,portal);
+                portal.root.traverse(o=>{if(o instanceof THREE.Mesh){dynamicDoorMeshes.add(o);o.userData.dynamicDoor=true;doorSourceMaterials.set(o,o.material);}});
+                visual.root.add(portal.root);portal.setOpenness(doorController.get(id).progress);}
+              ground[0]!.attach(visual.root);stepDoors(0);
               building.updateMatrixWorld(true);
-              canvas.dataset.expansionDoor=JSON.stringify(proof);
+              canvas.dataset.expansionDoor=JSON.stringify(proof);if(gymDoorProof)canvas.dataset.gymDoorProof=JSON.stringify(gymDoorProof);
               canvas.dataset.expansionSeats=String(expansion.compiled.slots.length);
+              if(expansion.compiled.hasGym){canvas.dataset.expansionGym="true";canvas.dataset.gymStationCount=String(expansion.compiled.gymStations.length);canvas.dataset.gymBounds=JSON.stringify({x0:gymFence.gymX0,x1:gymFence.gymX1,z0:gymFence.originZ,z1:expansion.compiled.endZ});}
               // Actual mounted world-space objects, not the draft values.
               // Written once per revision for verification and diagnostics.
               canvas.dataset.expansionFurniture=JSON.stringify(visual.contents.children.map(o=>({
@@ -2529,7 +2600,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
                 if(profile){
                   let matches=mats0.some(m=>profile.materialNameIncludes.some(q=>m.name.includes(q)));
                   for(let n:THREE.Object3D|null=o;n&&!matches;n=n.parent)matches=profile.nodeNameIncludes.some(q=>n!.name.includes(q));
-                  if(matches)cameraBlockers.push(o);
+                  if(matches&&!dynamicDoorMeshes.has(o))cameraBlockers.push(o);
                 }else if(mats0.some(m=>!m.transparent||m.opacity>.8)&&!hide){
                   openMapFollowBlockers.push(o);
                 }
@@ -2592,7 +2663,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
               // A render-only proxy outside the addressed source tree.
               // The original GLB/mesh names, picking, transforms, collision
               // and visible floor hierarchy are never replaced.
-              staticBatches=new StaticMapBatches(scene,mapPlugin.staticBatchGroupIds.flatMap(id=>mapPack!.group(id)),new Set([...cameraBlockers,...godHidden,...(taskBoards?.meshes??[]),...(officeDisplays?.meshes??[])]),mapPlugin.staticBatchCellMeters);
+              staticBatches=new StaticMapBatches(scene,mapPlugin.staticBatchGroupIds.flatMap(id=>mapPack!.group(id)),new Set([...cameraBlockers,...dynamicDoorMeshes,...godHidden,...(taskBoards?.meshes??[]),...(officeDisplays?.meshes??[])]),mapPlugin.staticBatchCellMeters);
             }
             canvas.dataset.staticBatches=JSON.stringify(staticBatches?.report??{batches:0,sources:0,savedSubmissions:0});
           let meshCount=0;
@@ -2649,6 +2720,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         hit.userData.mapFloor=station.floor;root.add(hit);targets.push(hit);
         scene.add(root);actionAnchors.push({station,label:def.label,kind:def.kind,root,hit,meshHits:def.meshHits});
       }
+      const gymVisits=new Map<number,{station:MapStation;deadline:number;arrived:boolean}>();
       function enter(a: Actor, st: MapStation) {
         a.dest = st;
         a.action = supportedStationAction(mapPlugin.id,st.action,st);
@@ -2662,6 +2734,10 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           status === "idle" && atHome
             ? 6 + ((a.person.id * 2.37 + a.seq * 1.13) % 8)
             : 5 + ((a.person.id * 1.73 + a.seq * 0.73) % 6);
+        if(st.gymActivity){
+          a.hold=15+((a.person.id*2.37+a.seq*.73)%5);
+          const visit=gymVisits.get(a.person.id);if(visit?.station.id===st.id&&!visit.arrived){visit.arrived=true;visit.deadline=performance.now()+30_000;}
+        }
         a.heading = st.yaw;
         // Scene activity: at a stand destination, do what that place is
         // for (sip at cafe, photo at lookout, greet at entry...) instead
@@ -2683,6 +2759,12 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       }
       function desiredStations() {
         const positions=assign(peopleRef.current,flagsRef.current);
+        const now=performance.now();
+        for(const [id,visit] of gymVisits){
+          const p=peopleRef.current.find(p=>p.id===id);
+          if(now>=visit.deadline||!p||p.status!=="idle"&&p.status!=="slacking"||id===controlledIdRef.current||activeCardroom()){gymVisits.delete(id);continue;}
+          positions.set(id,visit.station);
+        }
         const r=activeCardroom();
         if(r)for(const slot of r.seats){
           const person=peopleRef.current.find(p=>p.id===slot.actorId);
@@ -2744,7 +2826,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
               (!ownDesired||other.person.id<a.person.id))return true;
           const heldStation=other.dest;
           if(heldStation&&conflict(heldStation)&&(other.walking||
-              (other.action!=="stand"&&Math.abs(other.root.position.y-stationY(heldStation))<1&&
+              ((other.action!=="stand"||heldStation.gymActivity)&&Math.abs(other.root.position.y-stationY(heldStation))<1&&
               Math.hypot(other.root.position.x-heldStation.x,other.root.position.z-heldStation.z)<.5)))return true;
         }
         return false;
@@ -2938,7 +3020,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const taken = new Set(actors.filter((b) => b !== a).map((b) => b.dest?.id));
         const p = a.person;
         const allowed = ALL_STATIONS.filter((st) => {
-          if(st.id.startsWith("annex-seat-"))return false; // explicit cardroom invitations reserve these seats
+          if(st.id.startsWith("annex-seat-")&&st.zone==="cardroom")return false; // explicit cardroom invitations reserve these seats
           if ((exclusiveStation(mapPlugin.id,st)&&taken.has(st.id)) || st.id === a.dest?.id) return false;
           if (st.id === mapPlugin.spawn.id) return p.isBoss;
           // Own station only: nobody idles in a colleague's seat, so
@@ -2986,6 +3068,10 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         if(!propsRef.current.worldActive||!worldReported||propsRef.current.canControlBoss===false)return;
         try {
           const existing = loadSavedSceneState(mapPlugin.id);
+          const expansionRevision=propsRef.current.worldExpansion?.revision??0;
+          // A transitional base-map render on cold reload cannot erase a
+          // newer gym/cardroom save before its trusted snapshot mounts.
+          if(mapPlugin.id==="y2-office"&&!canSaveExpansionState(existing.expansionRevision,expansionRevision))return;
           const people: Record<string, SavedSpot> = { ...(existing.people ?? {}) };
           const peopleById:Record<string,SavedSpot>={...(existing.peopleById??{})};
           for (const a of actors) {
@@ -3003,6 +3089,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           }
           const state: SavedSceneState = {
             at: Date.now(),
+            ...(mapPlugin.id==="y2-office"?{expansionRevision}:{}),
             people,peopleById,
             viewMode: cameraMode,
             viewVersion: 4,
@@ -3258,11 +3345,12 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             const restoredAction=supportedStationAction(mapPlugin.id,oldAction,seat);
             const invalidOldPose=oldAction!=="stand"&&restoredAction==="stand"&&!spot.walking;
             const savedSeated=!spot.walking&&restoredAction!=="stand";
+            const savedGym=!!seat?.gymActivity&&!spot.walking&&Math.hypot(spot.x-seat.x,spot.z-seat.z)<.12&&Math.abs((spot.y??0)-stationY(seat))<.1;
             const seatClear=!!seat&&availableSeat(seat)&&free(seat.floor,seat.x,seat.z,BODY_R,[[seat.x,seat.z]]);
-            if (seatClear&&seat&&(savedSeated||invalidOldPose)) {
+            if (seatClear&&seat&&(savedSeated||savedGym||invalidOldPose)) {
               enter(a, seat);
               a.action = restoredAction;
-              a.heading = savedSeated?seat.yaw:Number.isFinite(spot.yaw)?spot.yaw:seat.yaw;
+              a.heading = savedSeated||savedGym?seat.yaw:Number.isFinite(spot.yaw)?spot.yaw:seat.yaw;
               a.root.rotation.y = a.heading;
               restored = true;
             } else if (!savedSeated&&!invalidOldPose) {
@@ -3314,7 +3402,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           if(!forced)a.hold=1+((actors.indexOf(a)*.73+rng()*.65)%5);
           else if(a.dest?.id!==forced.id)a.retryIn=0;
           if(a===selected)selectedRestored=restored;
-          if(a.dest&&!a.walking&&a.action!=="stand"&&exclusiveStation(mapPlugin.id,a.dest))placedSeats.push(a.dest);
+          if(a.dest&&!a.walking&&(a.action!=="stand"||a.dest.gymActivity)&&exclusiveStation(mapPlugin.id,a.dest))placedSeats.push(a.dest);
         }
         // Resume the previous owner-controlled position without silently
         // handing that person back to patrol at the end of a restore grace
@@ -3323,7 +3411,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             propsRef.current.canControlBoss!==false){
           control.active=true;control.actorId=selected.person.id;control.everControlled=true;control.persistent=true;
           control.lastInputAt=performance.now();control.startAnchor=[selected.root.position.x,selected.root.position.z];
-          control.pose=selected.action!=="stand"&&!!selected.dest;
+          control.pose=!!selected.dest&&(selected.action!=="stand"||!!selected.dest.gymActivity);
           control.destination=control.pose?selected.dest:null;
           selected.walking=false;selected.path=[];selected.graceUntil=0;selected.forcedKey="__controlled";
           if(!control.pose){selected.dest=null;selected.action="stand";}
@@ -3510,14 +3598,15 @@ function OfficeSceneRuntime(props: RuntimeProps) {
               const tryStep=(x:number,z:number)=>{
                 if(Math.hypot(x-pos.x,z-pos.z)<1e-6)return false;
                 const y=groundFor(x,z,pos,npcMotionIgnore(a,x,z));
-                if(y===null||Math.abs(y-expectedY)>.29||reservedLoungerBlocks(a,x,y,z))return false;
-                pos.set(x,y,z);return true;
+                if(y===null||Math.abs(y-expectedY)>.29||reservedLoungerBlocks(a,x,y,z)||doorBlocks(a,x,z))return false;
+                recordDoorPass(a,x,z);pos.set(x,y,z);return true;
               };
               // Always validate the actual floor or authored tread at
               // the proposed X/Z, including short corner avoidance steps.
               const startZ=pos.z;
-              const moved=tryStep(nx,nz)||tryStep(nx,pos.z)||tryStep(pos.x,nz);
+              const moved=tryStep(nx,nz)||(!doorWaiting.has(a.person.id)&&(tryStep(nx,pos.z)||tryStep(pos.x,nz)));
               if (!moved) {
+                if(doorWaiting.has(a.person.id)){a.stuckT=0;break;}
                 // Blocked: don't clip through — stuck watchdog will
                 // step aside and replan.
                 a.stuckT += dt;
@@ -3530,7 +3619,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
               rem -= take;
               if(take===dd&&Math.hypot(pos.x-target[0],pos.z-target[2])<.03&&Math.abs(pos.y-target[1])<.25)a.path.shift();
             }
-            if (Math.hypot(pos.x - a.anchorX, pos.z - a.anchorZ) > 0.3) {
+            if(doorWaiting.has(a.person.id)){a.anchorX=pos.x;a.anchorZ=pos.z;a.stuckT=0;}
+            else if (Math.hypot(pos.x - a.anchorX, pos.z - a.anchorZ) > 0.3) {
               a.anchorX = pos.x;
               a.anchorZ = pos.z;
               a.stuckT = 0;a.stuckRecoveries=0;
@@ -3596,10 +3686,13 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const pos=a.root.position;
         if(perf.enabled)poseUpdates++;
         const walking = a.walking;
-        const walkingNow =
+        const doorGesturing=doorGestureActors.has(a.person.id);
+        const walkingNow = !doorGesturing&&!doorWaiting.has(a.person.id)&&(
           (walking && !reacting && nowMs >= a.yieldUntil) ||
-          (isControlled && (control.moving||control.locomotion.grace>0));
+          (isControlled && (control.moving||control.locomotion.grace>0)));
         const manualPose=isControlled&&control.pose&&!control.moving;
+        const gymExercise=!walkingNow&&!reacting&&!inDialogue&&person.status!=="offline"&&(!isControlled||manualPose)&&a.dest?.gymActivity&&
+          Math.hypot(pos.x-a.dest.x,pos.z-a.dest.z)<.1?a.dest.gymActivity:null;
         const ownsCoffee=!!coffeeExpiry(a.coffeeUntil,Date.now());
         const coffeeSeat=!walking&&(!isControlled||manualPose)&&a.action==="sip";
         const sit =
@@ -3699,7 +3792,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           !inDialogue &&
           !reacting &&
           !offline &&
-          a.action === "stand" &&
+          a.action === "stand" && !gymExercise &&
           person.status === "idle" &&
           nowMs >= a.nextIdleAt &&
           nowMs >= a.actionUntil
@@ -3726,7 +3819,11 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           let lift = 0;
           let seatFwd = 0;
           let mode: "loop" | "once" | "hold" = "loop";
-          if (nowMs < a.actionUntil && a.actionClip && !sit && !typing && !sip && !walkingNow) {
+          const exerciseClip=gymExercise?SCENE_ACTIVITY_CLIP[gymExercise]:null;
+          if(doorGesturing&&a.clips?.has("DoorOpen")){clip="DoorOpen";mode="once";}
+          else if(exerciseClip&&a.clips?.has(exerciseClip)){
+            clip=exerciseClip;mode="loop";timeScale=gymExercise==="run"?1.42:1;
+          }else if (nowMs < a.actionUntil && a.actionClip && !sit && !typing && !sip && !walkingNow) {
             clip = a.actionClip;
             mode = "once";
           } else if (reacting && !sit && !typing && !sip && !offline && !walkingNow) {
@@ -3787,7 +3884,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           } else if (offline) {
             timeScale = 0.35;
           }
-          const carrying=ownsCoffee&&a.clips?.has(clip+"CoffeeCarry");
+          if(compiledAnnex?.hasGym&&!sit)lift=Math.max(lift,gymSurfaceHeight(compiledAnnex.furniture,visual.x,visual.z));
+          const carrying=!gymExercise&&!doorGesturing&&ownsCoffee&&a.clips?.has(clip+"CoffeeCarry");
           if(carrying)clip+="CoffeeCarry";
           setClip(a, clip, timeScale, mode);
           const k = dt === 0 ? 1 : Math.min(1, dt * 6);
@@ -3804,6 +3902,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           );
           a.model.rotation.y = visual.heading;
           a.mixer.update(reduced ? dt * 0.4 : dt);
+          if(a.gymProps){for(const weight of a.gymProps.weights)weight.visible=!!gymExercise&&clip==="GymLift";
+            if(a.gymProps.bottle)a.gymProps.bottle.visible=!!gymExercise&&clip==="GymDrink";}
           if(a.coffeeMug){
             // Original GLB animates scale almost to zero outside Coffee;
             // incompatible gestures stay hidden even during cross-fade.
@@ -4226,6 +4326,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       // Selecting another person changes control and nothing in the view.
       function switchPerson(personId:number){
         if(activeCardroom())return;
+        gymVisits.delete(personId);
         const a=actors.find(q=>q.person.id===personId);if(!a)return;
         if(loungerRun?.state&&loungerRun.actor.person.id!==personId){
           queueLoungerExit(()=>switchPerson(personId));held.clear();stickRef.current={right:0,forward:0};return;
@@ -4382,6 +4483,12 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const frontPerson=hits.find(h=>h.distance>.08&&String(h.object.userData.ownerId??"").startsWith("p:")&&isObjectVisible(h.object));
         // A direct action requires the actual first visible triangle, not
         // an invisible proxy through a wall or another furniture item.
+        if(firstVisibleBuilding&&(!frontPerson||firstVisibleBuilding.distance<=frontPerson.distance+.1)){
+          for(let n:THREE.Object3D|null=firstVisibleBuilding.object;n;n=n.parent){
+            const id=n.userData.portalId as ExpansionPortalId|undefined;
+            if(id&&doorIds.includes(id))return "door:"+id;
+          }
+        }
         const direct=firstVisibleBuilding&&physicalAction(firstVisibleBuilding);
         if(direct&&firstVisibleBuilding&&(!godUnderView||firstVisibleBuilding.distance<=buildingDist+.025)&&(!frontPerson||firstVisibleBuilding.distance<=frontPerson.distance+.1))
           return "act:"+direct.station.id;
@@ -4467,6 +4574,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           if(target.id===loungerRun.station.id){queueLoungerExit(undefined,true);return true;}
           queueLoungerExit(()=>requestWalk(target,label,quiet));return true;
         }
+        if(target.gymActivity&&!a.clips?.has(SCENE_ACTIVITY_CLIP[target.gymActivity])){notifyNavigation("角色运动动画未准备好");return false;}
         if(target.lounger&&!loungerSupported(a,target)){notifyNavigation("当前角色未通过该高躺椅安全校准");return false;}
         if(target.id!=="ground"&&stationBlocked(a,target)){notifyNavigation("这个位置有人或已被预留");return false;}
         if(control.seatTransition&&control.path.length){notifyNavigation("先完成当前座椅进出动作");return false;}
@@ -4502,6 +4610,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         if(!building||propsRef.current.canControlBoss===false||flagsRef.current.paused||dialogueRef.current||!propsRef.current.worldActive)return;
         if(control.seatTransition&&control.path.length)return;
         const hit=groundHit(screenX,screenY),exact=exactGround(hit);
+        if(compiledAnnex?.hasGym)canvas.dataset.expansionGroundHit=JSON.stringify({name:hit?.object.name??null,point:hit?.point.toArray()??null,exact:!!exact});
         // A bottom inspection tap must not move through an opaque slab or
         // project a sky tap onto a hidden level. Visible real floors still work.
         if(godUnderView&&!exact)return;
@@ -4575,6 +4684,13 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       function handlePick(id: string | null) {
         if (!id) return;
         const p = propsRef.current;
+        if(id.startsWith("door:")){
+          const doorId=id.slice(5) as ExpansionPortalId;if(!doorIds.includes(doorId)||activeCardroom())return;
+          const c=doorCenter(doorId),a=controlledActor();
+          const targetZ=a.root.position.z<c.z?c.z+1.62:c.z-.94;
+          requestWalk({id:"ground",floor:0,x:c.x,z:targetZ,yaw:0,action:"stand",zone:doorId==="gym"?"gym-entry":"cardroom"},
+            doorId==="gym"?"健身房门":"棋牌室门");return;
+        }
         if(id.startsWith("act:")){
           // The existing near markers remain visual hints. A verified
           // visible physical mesh can be selected from farther away even
@@ -4964,7 +5080,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             if(y===null||reservedLoungerBlocks(a,nx,y,nz)){
               blocked=true;break;
             }
-            pos.set(nx,y,nz);
+            if(doorBlocks(a,nx,nz))break;
+            recordDoorPass(a,nx,nz);pos.set(nx,y,nz);
             travelled+=move;rem-=move;
             if(move===dd&&Math.abs(y-p[1])<.25)control.path.shift();
           }
@@ -5041,8 +5158,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         const stepZ = mz * speed * dt;
         const tryMove = (nx: number, nz: number): boolean => {
           const y=groundFor(nx,nz,pos,[control.startAnchor??[pos.x,pos.z]]);
-          if (y === null||reservedLoungerBlocks(me,nx,y,nz)) return false;
-          pos.x = nx;
+          if (y === null||reservedLoungerBlocks(me,nx,y,nz)||doorBlocks(me,nx,nz)) return false;
+          recordDoorPass(me,nx,nz);pos.x = nx;
           pos.z = nz;
           pos.y = y;
           return true;
@@ -5053,7 +5170,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           const sx = stepX / sub;
           const sz = stepZ / sub;
           if (!tryMove(pos.x + sx, pos.z + sz)) {
-            if (!tryMove(pos.x + sx, pos.z)) tryMove(pos.x, pos.z + sz);
+            if(doorWaiting.has(me.person.id))break;
+            if (!tryMove(pos.x + sx, pos.z)&&!doorWaiting.has(me.person.id)) tryMove(pos.x, pos.z + sz);
           }
         }
         const moved=Math.hypot(pos.x-startX,pos.z-startZ);
@@ -5104,6 +5222,38 @@ function OfficeSceneRuntime(props: RuntimeProps) {
       sceneApiRef.current = {
         setMode,
         cardroomSelectedSeat:()=>{const a=controlledActor();return a.dest?.id.startsWith("annex-seat-")&&atCardroomSeat(a,a.dest.id)?a.dest.id.slice("annex-seat-".length):null;},
+        gymOverview:()=>{if(compiledAnnex?.hasGym&&!activeCardroom())beginCameraTransition(overviewPose("all"),"god","gym-overview","all");},
+        gymRoom:()=>{
+          if(!compiledAnnex?.hasGym||activeCardroom())return;
+          const bounds={x0:gymFence.gymX0,x1:gymFence.gymX1,z0:gymFence.originZ,z1:compiledAnnex.endZ,y0:0,y1:3};
+          const target:CameraPoint=[(bounds.x0+bounds.x1)/2,1.1,(bounds.z0+bounds.z1)/2],yaw=mapPlugin.godView.yaw,elevation=.88;
+          const aspect=Math.max(1,wrap!.clientWidth)/Math.max(1,wrap!.clientHeight);
+          const distance=godFitDistance(bounds,target,yaw,elevation,viewFov(aspect,"god",1),aspect);
+          beginCameraTransition(cameraPreset(target,yaw+PI,elevation,distance,"god"),"god","gym-room","0");
+        },
+        gymEntrance:()=>{if(compiledAnnex?.hasGym&&!activeCardroom())requestWalk({id:"ground",floor:0,x:gymFence.entry[0],z:gymFence.entry[1],yaw:0,action:"stand",zone:"gym-entry"},"健身房入口");},
+        gymExercise:(activity)=>{
+          if(!compiledAnnex?.hasGym||activeCardroom())return;
+          const a=controlledActor();if(!a.clips?.has(SCENE_ACTIVITY_CLIP[activity])){notifyNavigation("当前角色运动动画尚未加载");return;}
+          const choices=playerStations.filter(s=>s.gymActivity===activity&&!stationBlocked(a,s)).sort((x,y)=>Math.hypot(a.root.position.x-x.x,a.root.position.z-x.z)-Math.hypot(a.root.position.x-y.x,a.root.position.z-y.z));
+          for(const st of choices)if(requestWalk(st,"健身房活动",true))return;
+          notifyNavigation("该运动站点已占用或暂不可达");
+        },
+        gymBench:()=>{if(!compiledAnnex?.hasGym||activeCardroom())return;const s=playerStations.find(st=>st.id==="annex-seat-gym-bench");if(s)requestWalk(s,"更衣区休息");},
+        gymInvite:()=>{
+          if(!compiledAnnex?.hasGym||activeCardroom()||flagsRef.current.paused||propsRef.current.worldHold)return;
+          const selected=controlledActor(),now=performance.now(),used=new Set([...gymVisits.values()].map(v=>v.station.id));
+          const available=actors.filter(a=>a!==selected&&!gymVisits.has(a.person.id)&&a.model&&["idle","slacking"].includes(peopleRef.current.find(p=>p.id===a.person.id)?.status??""));
+          let added=0;
+          for(const type of ["run","lift","yoga"] as const){
+            const actor=available.find(a=>a.clips?.has(SCENE_ACTIVITY_CLIP[type]));if(!actor)continue;
+            const st=ALL_STATIONS.find(s=>s.gymActivity===type&&!used.has(s.id)&&!stationBlocked(actor,s)&&routeWithSeatAccess(actor.root.position,s,actor.walking?null:actor.dest).length>0);
+            if(!st)continue;
+            available.splice(available.indexOf(actor),1);used.add(st.id);actor.graceUntil=0;actor.forcedKey="__gym_invited";actor.retryIn=0;
+            gymVisits.set(actor.person.id,{station:st,deadline:now+90_000,arrived:false});added++;
+          }
+          if(!added)notifyNavigation("暂时没有适合的空闲伙伴或运动站点");
+        },
         cardroomOverview:()=>{if(!activeCardroom()){beginCameraTransition(overviewPose("all"),"god","cardroom-overview","all");}},
         cardroomEntrance:()=>{if(!activeCardroom())requestWalk({id:"ground",floor:0,x:0,z:8.15,yaw:0,action:"stand",zone:"cardroom"},"棋牌室入口");},
         cardroomSit:(game)=>{
@@ -5325,6 +5475,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         globalT += dt;
         for(let step=0;step<tick.steps;step++){
           for(const actor of actors)previousMotion.set(actor.person.id,motionPose(actor));
+          stepDoors(runtimeClock.stepSeconds);
           stepLounger(runtimeClock.stepSeconds);
           stepBossControl(runtimeClock.stepSeconds);
           const desired=desiredStations();
@@ -5378,10 +5529,13 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             index:mapPlugin.cameraOcclusion?cameraBlockerIndex:(openFollowIndex??cameraBlockerIndex),
             cameraPos:_occCamPos,targetPos:_occTargetPos,dt,nowMs:performance.now(),
             enabled:occEnabled,isNight:document.documentElement.dataset.officeTheme==="dark",isMobile:smallScreen,
+            ...(doorIds.length?{dynamicVersion:doorOccluders.version,appendDynamicCandidates:appendDoorCandidates,expandDynamicHit:expandDoorHit,profileDetection:profileDoorDetection}:{}),
           });
           const occStats=occlusionFade.getStats();
           canvas.dataset.occlusionFadeActive=String(occStats.activeFadedCount);
+          if(doorIds.length&&ms-telemetryAt>1000){let faded=0,maxAlpha=0;for(const [m,source] of doorSourceMaterials)if(m.material!==source){faded++;for(const mat of Array.isArray(m.material)?m.material:[m.material])maxAlpha=Math.max(maxAlpha,mat.opacity);}canvas.dataset.doorFadedMeshes=String(faded);canvas.dataset.doorFadeMaxAlpha=maxAlpha.toFixed(3);}
           canvas.dataset.occlusionDetectP95Ms=occStats.p95DetectMs.toFixed(3);
+          if(profileDoorDetection)canvas.dataset.doorDetectSample=JSON.stringify({seq:occStats.detectCount,sampleCount:occStats.sampleCount,time:occStats.lastDetectAt,p95:occStats.p95DetectMs,segments:occlusionFade.getDetectionSegments()});
         }
         // Use the committed layer, including on the covered-cut frame.
         // Authoritative tread positions remain observable from either level.
@@ -5453,6 +5607,12 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           canvas.dataset.aaMode=sample.mode;
           canvas.dataset.aaSupersample=sample.factor.toFixed(3);
         }
+        if(doorIds.length){
+          canvas.dataset.expansionDoors=JSON.stringify({doors:doorIds.map(id=>({id,...doorController.get(id),center:doorCenter(id),
+            leafAngles:doorVisuals.get(id)?.leaves.map(l=>l.rotation.y)??[]})),waiting:[...doorWaiting],stats:doorStats,
+            gesturing:actors.filter(a=>doorGestureActors.has(a.person.id)).map(a=>({id:a.person.id,clip:a.clipName,
+             phase:a.clips?.get("DoorOpen")?.time??0,rightArm:a.model?.getObjectByName("R_Forearm")?.quaternion.toArray(),position:a.root.position.toArray()}))});
+        }
         if(ms-telemetryAt>1000) {
           telemetryAt=ms;
           const desired=desiredStations();
@@ -5463,7 +5623,14 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             action:a.action,dest:a.dest?.id??null,pathLength:a.path.length,
             coffeeRemainingMs:Math.max(0,coffeeExpiry(a.coffeeUntil,Date.now())-Date.now()),
             coffeeVisible:a.coffeeMug?.visible??a.cup.visible,coffeeBound:a.coffeeMug?.parent?.name==="R_Hand",coffeeClip:a.clipName??null,
-            position:a.root.position.toArray(),...a.patrol
+            position:a.root.position.toArray(),...(compiledAnnex?.hasGym?{
+              gymActivity:a.dest?.gymActivity??null,gymClip:a.clipName??null,gymPhase:a.clipName?a.clips?.get(a.clipName)?.time??null:null,
+              gymLift:a.modelLift,gymLeftArm:a.model?.getObjectByName("L_Forearm")?.quaternion.toArray(),
+              gymRightLeg:a.model?.getObjectByName("R_Shin")?.quaternion.toArray(),gymRightArm:a.model?.getObjectByName("R_Forearm")?.quaternion.toArray(),
+              gymWeights:a.gymProps?.weights.map(o=>({visible:o.visible,parent:o.parent?.name})),
+              gymBottle:a.gymProps?.bottle?{visible:a.gymProps.bottle.visible,parent:a.gymProps.bottle.parent?.name}:null,
+              gymInvite:gymVisits.get(a.person.id)?.station.id??null,
+            }:{}),...a.patrol
           }))});
           canvas.dataset.renderCalls=String(renderer.info.render.calls);
           canvas.dataset.renderTriangles=String(renderer.info.render.triangles);
@@ -5737,6 +5904,11 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           style={{bottom:`calc(${safeBottom} + 84px)`}}>{loungerUi.exiting?"正在安全下椅…":loungerUi.phase==="approaching"?"取消":"安全下椅"}</button>}
       {navigationNotice&&<div role="status" className="pointer-events-none absolute z-10 max-w-[80%] rounded-full bg-black/55 px-3 py-2 text-xs text-white shadow-lg" style={{left:"50%",transform:"translateX(-50%)",bottom:`calc(${safeBottom} + 78px)`}}>{navigationNotice.text}</div>}
 
+      {props.worldActive&&props.autonomyOwner===true&&compiledAnnex?.hasGym&&!cardroomOpen&&
+        <GymHud disabled={!playable||!!paused||props.worldHold||!!dialogue||webglError}
+          onOverview={()=>sceneApiRef.current?.gymOverview()} onRoom={()=>sceneApiRef.current?.gymRoom()}
+          onEntrance={()=>sceneApiRef.current?.gymEntrance()} onExercise={a=>sceneApiRef.current?.gymExercise(a)}
+          onBench={()=>sceneApiRef.current?.gymBench()} onInvite={()=>sceneApiRef.current?.gymInvite()}/>}
       {props.worldActive&&props.autonomyOwner===true&&props.cardroomRpc&&(compiledAnnex||cardroomOpen)&&
         <CardroomHud round={cardroom.round} pending={cardroom.pending} error={cardroom.error} readySeat={cardroomSeat} progress={cardroomProgress}
           revision={props.worldExpansion?.revision??0} actorId={controlledId} blocked={!playable||paused===true||props.worldHold||!!dialogue||webglError}

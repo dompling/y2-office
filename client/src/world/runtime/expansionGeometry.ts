@@ -2,6 +2,8 @@ import * as THREE from "three";
 import {mergeGeometries} from "three/addons/utils/BufferGeometryUtils.js";
 import {expansionFence,type CompiledExpansion} from "../../../../server/src/world/expansion";
 import type {Solid} from "../domain/compile";
+import {buildGymEquipment} from "./gymEquipment";
+import {gymFence} from "../../../../server/src/world/gymExpansion";
 
 type Vertex={world:THREE.Vector3;values:number[][]};
 const door=expansionFence.doorway;
@@ -111,7 +113,8 @@ export function buildExpansionVisual(c:CompiledExpansion){
   const envelope=new THREE.Group();envelope.name="Expansion Envelope";
   const floor=new THREE.Group();floor.name="Expansion Floor";
   const contents=new THREE.Group();contents.name="Expansion Furniture";
-  root.add(floor,envelope,contents);
+  const details=new THREE.Group();details.name="Expansion Room Details";
+  root.add(floor,envelope,contents,details);
   const materials={
     cream:mat(0xe9ded0),walnut:mat(0x936947),oak:mat(0xd6b28b),oakAlt:mat(0xcba27b),
     trim:mat(0x9f744c,.45,.52),teal:mat(0x1d5d59),felt:mat(0x577d8f),navy:mat(0x324965),
@@ -122,6 +125,36 @@ export function buildExpansionVisual(c:CompiledExpansion){
   }
   const {originX,originZ,width,depth}=expansionFence,w=width/1000,d=depth/1000;
   box(floor,"安全承重层",originX+w/2,-.09,originZ+d/2,w,.18,d,materials.oak);
+  if(c.hasGym){
+    // Separate west-wing floor with actual independent original-wall portal.
+    // No change to cardroom coordinates/material tiling.
+    const gymMat=mat(0xbfc9c2,.9);
+    if(typeof document!=="undefined"){
+      const cv=document.createElement("canvas");cv.width=cv.height=256;const g=cv.getContext("2d");
+      if(g){g.fillStyle="#b5beb7";g.fillRect(0,0,256,256);
+        for(let row=0;row<4;row++)for(let col=0;col<4;col++){
+          g.fillStyle=["#b7c2ba","#bec7be","#b0bdb5","#c3cbbf"][(row*5+col)%4]!;g.fillRect(col*64+1,row*64+1,62,62);
+          g.fillStyle="#aab6ae";for(let i=0;i<35;i++){const x=(i*13+col*7+row*11)%60,y=(i*17+row*9)%60;g.fillRect(col*64+2+x,row*64+2+y,1,1);}
+        }
+        const t=new THREE.CanvasTexture(cv);t.colorSpace=THREE.SRGBColorSpace;t.wrapS=t.wrapT=THREE.RepeatWrapping;t.repeat.set(4,3);gymMat.color.set(0xffffff);gymMat.map=t;
+      }
+    }
+    box(floor,"健身房安全承重层",(gymFence.gymX0+gymFence.gymX1)/2,-.09,originZ+d/2,gymFence.gymWidth/1000,.18,d,gymMat);
+    // Independently supported doorway bridge, not a new walkable garden.
+    box(floor,"西翼门洞承重连接",gymFence.entry[0],-.085,6.60,gymFence.portal.x1-gymFence.portal.x0,.17,.22,gymMat);
+    // A thin floor strip is laid on the independently cut door sill.
+    const strip=mat(0xc1a077,.5,.25);
+    box(details,"独立门铜色过渡条",gymFence.entry[0],.006,6.70,1.15,.012,.13,strip);
+    // Two-sided, bounded doorway sign; never a collision/pick target.
+    if(typeof document!=="undefined"){
+      const cv=document.createElement("canvas");cv.width=512;cv.height=160;const g=cv.getContext("2d");
+      if(g){g.fillStyle="#203f3b";g.fillRect(0,0,512,160);g.strokeStyle="#e8cd9b";g.lineWidth=7;g.strokeRect(10,10,492,140);g.fillStyle="#fff3dd";g.textAlign="center";
+        g.font="bold 58px system-ui";g.fillText("健身房",256,70);g.font="bold 32px system-ui";g.fillText("Y2  FITNESS",256,123);}
+      const tex=new THREE.CanvasTexture(cv);tex.colorSpace=THREE.SRGBColorSpace;
+      const signMat=new THREE.MeshBasicMaterial({map:tex,side:THREE.FrontSide});
+      for(const [z,yaw] of [[6.70-.088,Math.PI],[6.70+.088,0]] as const){const sign=new THREE.Mesh(new THREE.PlaneGeometry(1.14,.36),signMat);sign.name="健身房标识";sign.position.set(gymFence.entry[0],2.64,z);sign.rotation.y=yaw;details.add(sign);}
+    }
+  }
   // Only visual grain in a single procedural CanvasTexture, no extra meshes.
   if(typeof document!=="undefined"){
     const tex=document.createElement("canvas");tex.width=256;tex.height=128;
@@ -149,7 +182,10 @@ export function buildExpansionVisual(c:CompiledExpansion){
   for(const f of c.furniture){
     const holder=new THREE.Group();holder.name="annex-furniture-"+f.id;holder.position.set(...f.at);holder.rotation.y=f.yaw;contents.add(holder);
     const [fw,fh,fd]=f.asset.size.map(n=>n/1000) as [number,number,number];
-    if(f.asset.id==="annex-chair"){
+    let gymMats:THREE.Material[]=[];
+    if(f.asset.id.startsWith("gym-")){
+      gymMats=buildGymEquipment(holder,f.asset.id,fw,fh,fd);
+    }else if(f.asset.id==="annex-chair"){
       // Backless rounded stool avoids an unsupported rear-approach animation
       // crossing a tall backrest. Exact cushion top matches bound seat .45m.
       cylinder(holder,"seat-cushion",0,.40,0,.245,.10,materials.navy);
@@ -174,10 +210,10 @@ export function buildExpansionVisual(c:CompiledExpansion){
     });
     const merged=mergeGeometries(gs,false);
     gs.forEach(g=>g.dispose());if(!merged)throw Error("家具视觉合批失败");
-    parts.forEach(p=>{holder.remove(p);p.geometry.dispose();});
+    parts.forEach(p=>{holder.remove(p);p.geometry.dispose();});gymMats.forEach(m=>m.dispose());
     const furnitureMesh=new THREE.Mesh(merged,furnitureMaterial);furnitureMesh.name=f.id;furnitureMesh.castShadow=furnitureMesh.receiveShadow=true;
     holder.add(furnitureMesh);
   }
   for(const m of [materials.navy,materials.leg,materials.felt,materials.teal,materials.trim,materials.linen,materials.ivory,materials.oakAlt])m.dispose();
-  return {root,floor,envelope,contents};
+  return {root,floor,envelope,contents,details};
 }

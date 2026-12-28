@@ -184,3 +184,16 @@ test("PC detection benchmark across 120-mesh BVH stays p95 <= 1.25ms", () => {
   geo.dispose();
   mat.dispose();
 });
+
+test("dynamic hinged mesh changes force bounded recheck while camera/actor stationary",()=>{
+ const shared=new THREE.MeshStandardMaterial({name:"door-panel"});
+ const leaf=makeWall("door leaf",0,1,2.5,shared),other=makeWall("door other",10,1,2.5,shared);leaf.userData.dynamicDoor=true;other.userData.dynamicDoor=true;
+ const index=new CameraBlockerIndex([]),ctrl=new OcclusionFadeController(),cameraPos=new THREE.Vector3(0,1,5),targetPos=new THREE.Vector3(0,1,0);
+ const appendDynamicCandidates=(_o:THREE.Vector3,_d:THREE.Vector3,_l:number,out:THREE.Mesh[])=>out.push(leaf,other);
+ let now=0,version=0;
+ for(let i=0;i<30;i++)ctrl.update({index,cameraPos,targetPos,dt:1/60,nowMs:now+=1000/60,enabled:true,isMobile:true,appendDynamicCandidates,dynamicVersion:version} as Parameters<typeof ctrl.update>[0]);
+ assert.notEqual(leaf.material,shared);assert.equal(other.material,shared);assert.ok((leaf.material as THREE.Material).opacity<.4);assert.equal(shared.opacity,1);
+ const first=ctrl.getStats().detectCount;leaf.position.x=6;leaf.updateMatrixWorld(true);version++;
+ for(let i=0;i<120;i++)ctrl.update({index,cameraPos,targetPos,dt:1/60,nowMs:now+=1000/60,enabled:true,isMobile:true,appendDynamicCandidates,dynamicVersion:version} as Parameters<typeof ctrl.update>[0]);
+ assert.equal(leaf.material,shared);assert.equal(ctrl.getStats().detectCount,first+1);ctrl.dispose();
+});

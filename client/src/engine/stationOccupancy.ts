@@ -4,7 +4,7 @@ import { supportedStationAction } from "./stationPose";
 /** An actual seat or dispenser is a claim. Scenic standing destinations
  * deliberately have no claim; ordinary characters can share any ground. */
 export function exclusiveStation(mapId:string, station:MapStation):boolean {
-  return !!(station.lounger||station.coffeePickup||station.seatApproach||
+  return !!(station.lounger||station.coffeePickup||station.gymActivity||station.seatApproach||
     supportedStationAction(mapId,station.action,station)!=="stand");
 }
 

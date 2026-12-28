@@ -15,3 +15,9 @@ export function prepareExpansion(base:OfficeMapPlugin,delivery:ExpansionDelivery
   if(!v.valid)throw Error("扩建生效快照未通过校验："+v.errors.join("; "));
   return {revision:delivery.revision,map:expandedMap(base,v.compiled),compiled:v.compiled};
 }
+
+/** Keep a saved newer active world until that revision (or a newer
+ * authoritative rollback) has passed the render transaction. */
+export function canSaveExpansionState(saved:number|undefined,current:number){
+ return !Number.isSafeInteger(saved)||saved!<0||current>=saved!;
+}

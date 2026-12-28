@@ -1,6 +1,7 @@
 import type {Blueprint,Opening,Point} from "./blueprint";
 import type {ExpansionValidationBase} from "./navTypes";
-import {emptyExpansion,editExpansion,expansionFence,expansionCatalog,sampleCardroom,readExpansionDraft,validateExpansion,type ExpansionEdit,type ExpansionSnapshot} from "./expansion";
+import {gymFence} from "./gymExpansion";
+import {emptyExpansion,editExpansion,expansionFence,allExpansionCatalog,sampleCardroom,sampleGym,readExpansionDraft,validateExpansion,type ExpansionEdit,type ExpansionSnapshot} from "./expansion";
 
 export const expansionTools = ["map_status","blueprint_get","catalog_list","draft_create","room_add","room_remove","opening_add","furniture_place","furniture_move","furniture_remove","station_bind","validate","preview","commit","rollback"] as const;
 export type ExpansionTool=typeof expansionTools[number];
@@ -64,7 +65,7 @@ function toEdit(name:ExpansionTool,args:Record<string,unknown>):ExpansionEdit{
   throw Error("未知编辑操作");
 }
 const previewHash=(kind:PreviewApproval["kind"],base:number,targetRevision:number,blueprint:Blueprint|null)=>hash({
-  version:1,kind,mapId:expansionFence.mapId,fence:expansionFence.id,base,targetRevision,blueprint,
+  version:1,kind,mapId:expansionFence.mapId,fence:blueprint?.id??expansionFence.id,base,targetRevision,blueprint,
 });
 /** Bounded repo-side dispatcher. No filesystem, raw DB, host commands, URLs, user code,
  * credentials or direct production SDK registration. The external MCP host must inject
@@ -104,8 +105,8 @@ export function createExpansionAdapter(base:ExpansionValidationBase,repo:Expansi
       if(!record||record.active?.revision!==n)throw Error("只能回滚到真实历史生效版本");
       return validateExpansion(record.active,base).valid?readExpansionDraft(record.active.blueprint):(()=>{throw Error("历史版本不再通过校验");})();
     };
-    if(name==="map_status")return {mapId:base.id,revision:current.revision,activeRevision:current.activeEpoch,hasDraft:!!current.draft,fence:expansionFence};
-    if(name==="catalog_list")return clone(expansionCatalog);
+    if(name==="map_status")return {mapId:base.id,revision:current.revision,activeRevision:current.activeEpoch,hasDraft:!!current.draft,fence:expansionFence,gymFence};
+    if(name==="catalog_list")return clone(allExpansionCatalog);
     if(name==="blueprint_get"){
       if(history){
         const target=await previous(args.targetRevision);
@@ -128,6 +129,10 @@ export function createExpansionAdapter(base:ExpansionValidationBase,repo:Expansi
     if(name==="draft_create"){
       if(args.sample==="empty")next.draft=emptyExpansion();
       else if(args.sample==="cardroom")next.draft=sampleCardroom();
+      else if(args.sample==="gym"){
+        if(!current.active||!validateExpansion(current.active,base).valid)throw Error("需先有有效的生效棋牌室");
+        next.draft=sampleGym(current.active.blueprint);
+      }
       else throw Error("未知样板");
     }else if(name==="commit"||name==="rollback"){
       let draft:Blueprint|null,targetRevision:number;
@@ -155,10 +160,10 @@ const schemaInt={type:"integer",minimum:0} as const;
 const schemaPoint={type:"array",items:schemaInt,minItems:2,maxItems:2} as const;
 const schemaDigest={type:"string",pattern:"^[0-9a-f]{64}$"} as const;
 const inputSchemas:Record<string,unknown>={
-  id:schemaId,asset:{enum:expansionCatalog.map(a=>a.id)},at:schemaPoint,yaw:{enum:[0,90,180,270]},
-  digest:schemaDigest,targetRevision:schemaInt,sample:{enum:["empty","cardroom"]},layer:{enum:["draft","active"]},
+  id:schemaId,asset:{enum:allExpansionCatalog.map(a=>a.id)},at:schemaPoint,yaw:{enum:[0,90,180,270]},
+  digest:schemaDigest,targetRevision:schemaInt,sample:{enum:["empty","cardroom","gym"]},layer:{enum:["draft","active"]},
   opening:{type:"object",additionalProperties:false,required:openingKeys,properties:{
-    id:schemaId,wall:{enum:["east-wall","south-wall","west-wall"]},type:{const:"window"},
+    id:schemaId,wall:{enum:["east-wall","south-wall","west-wall","gym-east-wall","gym-south-wall","gym-west-wall"]},type:{const:"window"},
     offset:schemaInt,width:{type:"integer",minimum:1,maximum:2000},height:{type:"integer",minimum:1,maximum:3000},sill:{type:"integer",minimum:900,maximum:3000},
   }},
 };

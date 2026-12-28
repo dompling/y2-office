@@ -72,6 +72,12 @@ export interface OcclusionUpdateParams {
   enabled: boolean;
   isNight?: boolean;
   isMobile?: boolean;
+  /** Small dynamic source (hinged door leaves only); shares the existing
+   * detection interval and exact ray rather than creating another sampler. */
+  dynamicVersion?:number;
+  profileDetection?:boolean;
+  appendDynamicCandidates?:(origin:THREE.Vector3,direction:THREE.Vector3,distance:number,out:THREE.Mesh[])=>unknown;
+  expandDynamicHit?:(mesh:THREE.Mesh,out:Set<THREE.Mesh>)=>void;
 }
 
 export interface OcclusionStats {
@@ -79,6 +85,8 @@ export interface OcclusionStats {
   detectCount: number;
   skippedCount: number;
   activeFadedCount: number;
+  sampleCount:number;
+  lastDetectAt:number;
   p95DetectMs: number;
 }
 
@@ -94,6 +102,7 @@ const RESTORE_ALPHA = 0.995;
  *   and mobile detection <= 8Hz. */
 export class OcclusionFadeController {
   private readonly fadeMatCache = new WeakMap<THREE.Material, THREE.Material>();
+  private readonly dynamicFadeCache=new WeakMap<THREE.Mesh,WeakMap<THREE.Material,THREE.Material>>();
   private readonly ownedCopies = new Set<THREE.Material>();
   private readonly states = new Map<THREE.Mesh, MeshFadeState>();
   private readonly currentHits = new Set<THREE.Mesh>();
@@ -107,6 +116,8 @@ export class OcclusionFadeController {
   private readonly _lastTarget = new THREE.Vector3(Infinity, Infinity, Infinity);
 
   private lastDetectTimeMs = -Infinity;
+  private lastDynamicVersion:number|undefined;
+  private lastSegments:{staticBroad:number;dynamicBroad:number;exactAndState:number;total:number}|null=null;
   private lastDetectMs = 0;
   private detectCount = 0;
   private skippedCount = 0;
@@ -114,8 +125,12 @@ export class OcclusionFadeController {
   private sampleIdx = 0;
   private sampleLen = 0;
 
-  private getFadeCopy(src: THREE.Material, isNight: boolean): THREE.Material {
-    let copy = this.fadeMatCache.get(src);
+  private getFadeCopy(src: THREE.Material, isNight: boolean,mesh:THREE.Mesh): THREE.Material {
+    let cache=this.fadeMatCache;
+    // Multiple moving leaves may share source material but have different
+    // fade/hysteresis states. Isolate only the new dynamic source.
+    if(mesh.userData.dynamicDoor===true){let owned=this.dynamicFadeCache.get(mesh);if(!owned){owned=new WeakMap();this.dynamicFadeCache.set(mesh,owned);}cache=owned;}
+    let copy = cache.get(src);
     if (!copy) {
       copy = src.clone();
       copy.transparent = true;
@@ -123,7 +138,7 @@ export class OcclusionFadeController {
       copy.depthTest = true;
       copy.alphaToCoverage = false;
       copy.needsUpdate = true;
-      this.fadeMatCache.set(src, copy);
+      cache.set(src, copy);
       this.ownedCopies.add(copy);
     }
     const std = copy as THREE.MeshStandardMaterial;
@@ -158,8 +173,8 @@ export class OcclusionFadeController {
     const rule = OCCLUSION_RULES[st.category];
     if (!st.fadeApplied) {
       st.mesh.material = Array.isArray(st.originalMaterial)
-        ? st.originalMaterial.map((m) => this.getFadeCopy(m, isNight))
-        : this.getFadeCopy(st.originalMaterial, isNight);
+        ? st.originalMaterial.map((m) => this.getFadeCopy(m, isNight,st.mesh))
+        : this.getFadeCopy(st.originalMaterial, isNight,st.mesh);
       st.mesh.renderOrder = rule.renderOrder;
       st.fadeApplied = true;
     }
@@ -215,11 +230,14 @@ export class OcclusionFadeController {
     const moved =
       cameraPos.distanceToSquared(this._lastCam) > MOVE_EPSILON_SQ ||
       targetPos.distanceToSquared(this._lastTarget) > MOVE_EPSILON_SQ;
-    const shouldDetect = moved && (nowMs - this.lastDetectTimeMs >= minIntervalMs);
+    const dynamicChanged=params.dynamicVersion!==this.lastDynamicVersion;
+    const shouldDetect = (moved||dynamicChanged) && (nowMs - this.lastDetectTimeMs >= minIntervalMs);
 
     if (shouldDetect) {
       const t0 = performance.now();
+      let staticEnd=t0,dynamicEnd=t0;
       this.lastDetectTimeMs = nowMs;
+      this.lastDynamicVersion=params.dynamicVersion;
       this._lastCam.copy(cameraPos);
       this._lastTarget.copy(targetPos);
 
@@ -230,6 +248,9 @@ export class OcclusionFadeController {
       if (dist > 0.05) {
         this._dir.multiplyScalar(1 / dist);
         index.candidatesInto(cameraPos, this._dir, dist - 0.08, this._candidates);
+        if(params.profileDetection)staticEnd=performance.now();
+        params.appendDynamicCandidates?.(cameraPos,this._dir,dist-.08,this._candidates);
+        if(params.profileDetection)dynamicEnd=performance.now();
         if (this._candidates.length > 0) {
           this._raycaster.set(cameraPos, this._dir);
           this._raycaster.near = 0.05;
@@ -241,18 +262,18 @@ export class OcclusionFadeController {
             if (!hit) continue;
             const obj = hit.object;
             if (obj instanceof THREE.Mesh) {
-              this.currentHits.add(obj);
-              const st = this.ensureState(obj);
-              st.hitLastCheck = true;
+              this.currentHits.add(obj);params.expandDynamicHit?.(obj,this.currentHits);
             }
           }
         }
       }
 
+      for(const mesh of this.currentHits)this.ensureState(mesh).hitLastCheck=true;
       for (const st of this.states.values()) {
         if (!this.currentHits.has(st.mesh)) st.hitLastCheck = false;
       }
-      this.recordDetectMs(performance.now() - t0);
+      const t1=performance.now();this.recordDetectMs(t1-t0);
+      if(params.profileDetection)this.lastSegments={staticBroad:staticEnd-t0,dynamicBroad:dynamicEnd-staticEnd,exactAndState:t1-dynamicEnd,total:t1-t0};
     } else {
       this.skippedCount++;
     }
@@ -293,6 +314,7 @@ export class OcclusionFadeController {
     this._lastCam.set(Infinity, Infinity, Infinity);
     this._lastTarget.set(Infinity, Infinity, Infinity);
     this.lastDetectTimeMs = -Infinity;
+    this.lastDynamicVersion=undefined;
   }
 
   dispose() {
@@ -300,6 +322,8 @@ export class OcclusionFadeController {
     for (const copy of this.ownedCopies) copy.dispose();
     this.ownedCopies.clear();
   }
+
+  getDetectionSegments(){return this.lastSegments;}
 
   getStats(): OcclusionStats {
     let activeFadedCount = 0;
@@ -309,7 +333,7 @@ export class OcclusionFadeController {
       detectCount: this.detectCount,
       skippedCount: this.skippedCount,
       activeFadedCount,
-      p95DetectMs: this.computeP95(),
+      p95DetectMs: this.computeP95(),sampleCount:this.sampleLen,lastDetectAt:this.lastDetectTimeMs,
     };
   }
 }
