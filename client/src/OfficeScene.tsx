@@ -101,7 +101,7 @@ import { mountSceneObject, type MountedSceneObject } from "./plugins/sceneObject
 
 import type {ThemeMode} from "./ui/officeTheme";
 const FIELDS = actionFields<typeof Actions>();
-type HudIconName="gear"|"info"|"help"|"eye"|"third"|"god"|"map"|"quality"|"all"|"floor1"|"floor2"|"office"|"island"|"rocket"|"auto"|"balanced"|"hd"|"close"|"focus"|"lock"|"unlock"|"sun"|"moon"|"system"|"fit";
+type HudIconName="gear"|"info"|"help"|"eye"|"third"|"god"|"map"|"quality"|"all"|"floor1"|"floor2"|"office"|"island"|"rocket"|"auto"|"balanced"|"hd"|"close"|"focus"|"lock"|"unlock"|"sun"|"moon"|"system"|"fit"|"stick";
 function SceneHudIcon({name}:{name:HudIconName}){
   let shape;
   switch(name){
@@ -113,6 +113,7 @@ function SceneHudIcon({name}:{name:HudIconName}){
     case "help":shape=<><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 4.4 2.65c-1 .55-1.4 1-1.4 2.35m0 3h.01" strokeWidth="2"/></>;break;
     case "lock":shape=<><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3m-4 5v2"/></>;break;
     case "unlock":shape=<><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 7.8-1.2M12 15v2"/></>;break;
+    case "stick":shape=<><circle cx="12" cy="12" r="9"/><path d="M12 12l4-4"/><circle cx="16" cy="8" r="3" fill="currentColor"/></>;break;
     case "fit":shape=<><path d="M9 3H3v6m12-6h6v6M3 15v6h6m12-6v6h-6"/><rect x="8" y="8" width="8" height="8" rx="1"/></>;break;
     case "focus":shape=<><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/><path d="M12 2v4m0 12v4M2 12h4m12 0h4"/></>;break;
     case "eye":shape=<><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z"/><circle cx="12" cy="12" r="2.7"/></>;break;
@@ -557,6 +558,11 @@ function OfficeSceneRuntime(props: RuntimeProps) {
   const [qualityInfo,setQualityInfo]=useState("");
   const [hudPanel,setHudPanel]=useState<"info"|"help"|null>(null);
   const [settingsOpen,setSettingsOpen]=useState(false);
+  const [joystickVisible,setJoystickVisible]=useState(()=>{try{return localStorage.getItem("y2-office-joystick-visible-v1")==="on";}catch{return false;}});
+  useEffect(()=>{if(props.worldActive)try{setJoystickVisible(localStorage.getItem("y2-office-joystick-visible-v1")==="on");}catch{}},[props.worldActive]);
+  function toggleJoystick(){const next=!joystickVisible;setJoystickVisible(next);try{localStorage.setItem("y2-office-joystick-visible-v1",next?"on":"off");}catch{}}
+  const [gymContext,setGymContext]=useState(false);
+  const gymContextRef=useRef(false);
   const hudId=useId();
   const settingsButton=useRef<HTMLButtonElement>(null);
   const infoButton=useRef<HTMLButtonElement>(null),helpButton=useRef<HTMLButtonElement>(null);
@@ -4487,6 +4493,9 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           for(let n:THREE.Object3D|null=firstVisibleBuilding.object;n;n=n.parent){
             const id=n.userData.portalId as ExpansionPortalId|undefined;
             if(id&&doorIds.includes(id))return "door:"+id;
+            if(compiledAnnex&&(!godUnderView||firstVisibleBuilding.distance<=buildingDist+.025)){
+              for(const game of ["poker","mahjong"] as const)if(n.name==="annex-furniture-"+cardroomSpecs[game].table)return "table:"+game;
+            }
           }
         }
         const direct=firstVisibleBuilding&&physicalAction(firstVisibleBuilding);
@@ -4690,6 +4699,11 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           const targetZ=a.root.position.z<c.z?c.z+1.62:c.z-.94;
           requestWalk({id:"ground",floor:0,x:c.x,z:targetZ,yaw:0,action:"stand",zone:doorId==="gym"?"gym-entry":"cardroom"},
             doorId==="gym"?"健身房门":"棋牌室门");return;
+        }
+        if(id==="table:poker"||id==="table:mahjong"){
+          if(p.worldActive&&p.canControlBoss!==false&&!dialogueRef.current&&!flagsRef.current.paused&&!activeCardroom())
+            sceneApiRef.current?.cardroomSit(id==="table:poker"?"poker":"mahjong");
+          return;
         }
         if(id.startsWith("act:")){
           // The existing near markers remain visual hints. A verified
@@ -5327,6 +5341,10 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         }
         lastCardroomSync=now;lastTableVersion=currentVer;
         const selected=controlledActor();
+        const gymHere=!!compiledAnnex?.hasGym&&!selected.walking&&!!selected.dest&&
+          (selected.dest.gymActivity||selected.dest.id==="annex-seat-gym-bench")&&
+          Math.hypot(selected.root.position.x-selected.dest.x,selected.root.position.z-selected.dest.z)<.14;
+        if(gymContextRef.current!==gymHere){gymContextRef.current=gymHere;setGymContext(gymHere);}
         const selectedSeat=selected.dest?.id?.startsWith("annex-seat-")&&atCardroomSeat(selected,selected.dest.id)?selected.dest.id:"";
         if(cardroomSeatUi.current!==(selectedSeat||null)){cardroomSeatUi.current=selectedSeat||null;setCardroomSeat(selectedSeat||null);}
         const r=activeCardroom();
@@ -5808,27 +5826,6 @@ function OfficeSceneRuntime(props: RuntimeProps) {
             aria-expanded={settingsOpen} aria-controls={hudId+"-settings"}
             className="rounded-full shadow-lg backdrop-blur-md"
             onClick={()=>settingsOpen?closeSettings():setSettingsOpen(true)}/>
-          {canControlBoss&&<SceneHudButton icon={props.cameraLocked?"lock":"unlock"}
-            label={viewMode==="god"?(props.cameraLocked?"全屋俯瞰 · 锁定跟随已暂停":"全屋俯瞰 · 未锁定"):
-              props.cameraLocked?"解锁视角（人物位置跟随中）":"锁定视角（仅跟随人物位置）"}
-            active={props.cameraLocked&&viewMode!=="god"} aria-pressed={props.cameraLocked&&viewMode!=="god"}
-            data-testid="camera-position-lock"
-            disabled={viewMode==="god"||!sceneReady||!playable||paused||!!dialogue||props.worldHold}
-            className="rounded-full shadow-lg backdrop-blur-md"
-            onClick={()=>{closeHud();sceneApiRef.current?.setCameraLock(!props.cameraLocked);}}/>}
-          {canControlBoss&&<SceneHudButton icon="focus" label="重置视角到当前人物（仅一次）"
-            className="rounded-full shadow-lg backdrop-blur-md" disabled={!sceneReady||!playable||paused||!!dialogue}
-            onClick={()=>{closeHud();sceneApiRef.current?.focusPerson();}}/>}
-          {viewMode==="god"&&map.floors>1&&<div role="group" aria-label="楼层显示" className="absolute right-[54px] top-0 flex flex-col items-end gap-1 rounded-2xl bg-[var(--scene-hud-panel)] p-1.5 shadow-md ring-1 ring-white/15">
-            <span className="whitespace-nowrap px-1 text-[11px] font-bold text-[#fff5df]" data-testid="actor-floor">{floorFocus==="all"?"全屋":`${Number(floorFocus)+1}F`} · 人物：{controlledFloor==="stairs"?"楼梯中":`${Number(controlledFloor)+1}F`}</span>
-            <div className="flex gap-1">
-              {(["0","1","all"] as const).map(focus=><SceneHudButton key={focus} icon={focus==="all"?"all":focus==="0"?"floor1":"floor2"} label={focus==="all"?"显示双层全屋":`只看${Number(focus)+1}F`} active={floorFocus===focus} aria-pressed={floorFocus===focus} disabled={!playable} onClick={()=>switchFloorFocus(focus)}/>)}
-            </div>
-            <div className="flex gap-1">
-              <SceneHudButton icon="fit" label="适配当前楼层" disabled={!playable} onClick={()=>sceneApiRef.current?.fitFloor()}/>
-              {canControlBoss&&<SceneHudButton icon="focus" label="定位人物所在层" disabled={!playable||paused||!!dialogue} onClick={()=>sceneApiRef.current?.focusActorFloor()}/>}
-            </div>
-          </div>}
           {settingsOpen&&<div id={hudId+"-settings"} role="region" aria-label="场景设置图标" className="max-w-full flex flex-col gap-1.5 rounded-2xl bg-[var(--scene-hud-panel)] p-2 shadow-2xl ring-1 ring-white/15 backdrop-blur-md">
             <div className="flex flex-wrap gap-1.5 justify-end" role="group" aria-label="场景选项">
               <SceneHudButton ref={infoButton} icon="info" label="地图信息 · 展开或收起" active={hudPanel==="info"} aria-expanded={hudPanel==="info"} aria-controls={hudId+"-info"} onClick={()=>toggleHud("info")}/>
@@ -5841,11 +5838,33 @@ function OfficeSceneRuntime(props: RuntimeProps) {
               {(["system","light","dark"] as const).map(mode=><SceneHudButton key={mode} icon={mode==="system"?"system":mode==="light"?"sun":"moon"} label={mode==="system"?"主题 跟随系统":mode==="light"?"主题 浅色":"主题 深色"} active={(props.themeMode??"system")===mode} aria-pressed={(props.themeMode??"system")===mode} onClick={()=>props.onThemeMode?.(mode)}/>)}
             </div>}
             <div className="flex flex-wrap justify-end gap-1.5 border-t border-white/10 pt-1.5" role="group" aria-label="视角切换">
-              <SceneHudButton icon="eye" label="低机位自由镜头" active={viewMode==="fps"} aria-pressed={viewMode==="fps"} disabled={!canControlBoss} onClick={()=>{closeHud();switchMode("fps");}}/>
-              <SceneHudButton icon="third" label="自由镜头（手动控制）" active={viewMode==="boss"} aria-pressed={viewMode==="boss"} disabled={!canControlBoss} onClick={()=>{closeHud();switchMode("boss");}}/>
-              <SceneHudButton icon="god" label="全屋俯瞰（一次定位）" active={viewMode==="god"} aria-pressed={viewMode==="god"} onClick={()=>{closeHud();if(viewMode==="god")sceneApiRef.current?.overview();else switchMode("god");}}/>
+              <SceneHudButton icon="eye" label="低机位自由镜头" active={viewMode==="fps"} aria-pressed={viewMode==="fps"} disabled={!canControlBoss} onClick={()=>{closeSettings();switchMode("fps");}}/>
+              <SceneHudButton icon="third" label="自由镜头（手动控制）" active={viewMode==="boss"} aria-pressed={viewMode==="boss"} disabled={!canControlBoss} onClick={()=>{closeSettings();switchMode("boss");}}/>
+              <SceneHudButton icon="god" label="全屋俯瞰（一次定位）" active={viewMode==="god"} aria-pressed={viewMode==="god"} onClick={()=>{closeSettings();if(viewMode==="god")sceneApiRef.current?.overview();else switchMode("god");}}/>
+          {canControlBoss&&<SceneHudButton icon={props.cameraLocked?"lock":"unlock"}
+            label={viewMode==="god"?(props.cameraLocked?"全屋俯瞰 · 锁定跟随已暂停":"全屋俯瞰 · 未锁定"):
+              props.cameraLocked?"解锁视角（人物位置跟随中）":"锁定视角（仅跟随人物位置）"}
+            active={props.cameraLocked&&viewMode!=="god"} aria-pressed={props.cameraLocked&&viewMode!=="god"}
+            data-testid="camera-position-lock"
+            disabled={viewMode==="god"||!sceneReady||!playable||paused||!!dialogue||props.worldHold}
+            className="rounded-full shadow-lg backdrop-blur-md"
+            onClick={()=>{closeSettings();sceneApiRef.current?.setCameraLock(!props.cameraLocked);}}/>}
+          {canControlBoss&&<SceneHudButton icon="focus" label="重置视角到当前人物（仅一次）"
+            className="rounded-full shadow-lg backdrop-blur-md" disabled={!sceneReady||!playable||paused||!!dialogue}
+            onClick={()=>{closeSettings();sceneApiRef.current?.focusPerson();}}/>}
+              {canControlBoss&&<SceneHudButton icon="stick" label={joystickVisible?"隐藏虚拟摇杆":"显示虚拟摇杆"} active={joystickVisible} aria-pressed={joystickVisible} onClick={()=>{toggleJoystick();closeSettings();}}/>}
 
             </div>
+          {viewMode==="god"&&map.floors>1&&<div role="group" aria-label="楼层显示" className="flex flex-col items-end gap-1 border-t border-white/10 pt-1.5">
+            <span className="whitespace-nowrap px-1 text-[11px] font-bold text-[#fff5df]" data-testid="actor-floor">{floorFocus==="all"?"全屋":`${Number(floorFocus)+1}F`} · 人物：{controlledFloor==="stairs"?"楼梯中":`${Number(controlledFloor)+1}F`}</span>
+            <div className="flex gap-1">
+              {(["0","1","all"] as const).map(focus=><SceneHudButton key={focus} icon={focus==="all"?"all":focus==="0"?"floor1":"floor2"} label={focus==="all"?"显示双层全屋":`只看${Number(focus)+1}F`} active={floorFocus===focus} aria-pressed={floorFocus===focus} disabled={!playable} onClick={()=>switchFloorFocus(focus)}/>)}
+            </div>
+            <div className="flex gap-1">
+              <SceneHudButton icon="fit" label="适配当前楼层" disabled={!playable} onClick={()=>sceneApiRef.current?.fitFloor()}/>
+              {canControlBoss&&<SceneHudButton icon="focus" label="定位人物所在层" disabled={!playable||paused||!!dialogue} onClick={()=>sceneApiRef.current?.focusActorFloor()}/>}
+            </div>
+          </div>}
 
           </div>}
         </div>
@@ -5865,8 +5884,8 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           <p role="status" className="mt-2 rounded-lg bg-[var(--scene-hud-notice)] p-2 text-xs font-bold text-[color:var(--scene-hud-ink)]">{!canControlBoss?"观察模式":controlledAuto?`${controlledPerson?.name??"安静"}自由活动巡逻中`:`你正在控制${controlledPerson?.name??"安静"} · 点击地面或摇杆移动`}</p>
           {canControlBoss&&!controlledAuto&&<SceneHudButton icon="auto" label="恢复自由巡逻" onClick={()=>sceneApiRef.current?.resumePatrol()}/>}
           <ul className="mt-2 space-y-1.5 text-xs leading-relaxed text-[var(--dim)]">
-            <li><b>人物：</b>短点地面寻路，摇杆或 WASD 移动，空格跳跃。{props.cameraLocked&&viewMode!=="god"?"锁定只跟随人物位置，不自动转向或重设缩放。":"当前镜头不随人物移动。"} </li>
-            <li><b>锁定图标：</b>{viewMode==="god"?"全屋俯瞰暂不跟随；回到人物视角恢复偏好。":props.cameraLocked?"锁定中，拖动旋转、滚轮或捏合缩放；遇障碍只调整实际安全距离。":"已解锁，左键或单指平移、右键或双指旋转，滚轮或捏合缩放。"} 准星一次重置默认视角；不会强制回正。</li>
+            <li><b>人物：</b>短点地面寻路，点家具、门或牌桌互动；WASD 移动，空格跳跃，摇杆可在设置里开启。{props.cameraLocked&&viewMode!=="god"?"锁定只跟随人物位置，不自动转向或重设缩放。":"当前镜头不随人物移动。"} </li>
+            <li><b>锁定图标：</b>{viewMode==="god"?"全屋俯瞰暂不跟随；回到人物视角恢复偏好。":props.cameraLocked?"锁定中，拖动旋转、滚轮或捏合缩放；遇障碍淡出遮挡物。":"已解锁，左键或单指平移、右键或双指旋转，滚轮或捏合缩放。"} 准星一次重置默认视角；不会强制回正。</li>
             <li><b>全屋：</b>左键或单指上下左右360°环绕，右键或双指平移，滚轮或捏合缩放；从底部观察时实体楼板仍阻挡点选。楼层图标只切换可见层，再点全屋才重新取景。</li>
             <li><b>互动：</b>附近可用座位/工位会有微光，点击后走过去坐下或操作；地面点击可起身。点击人物与物件的既有功能保留。</li>
             <li><b>画质：</b>齿轮里的钻石图标切换自动、精细、高清；若设备卡顿自动保护可恢复。</li>
@@ -5893,7 +5912,7 @@ function OfficeSceneRuntime(props: RuntimeProps) {
         {mapSwitchNotice&&<div role={mapSwitchNotice.failed?"alert":"status"} className="pointer-events-auto self-end max-w-64 rounded-xl bg-[var(--surface)] px-3 py-2 text-[11px] font-medium text-[color:var(--scene-hud-ink)] shadow-lg">{mapSwitchNotice.text}</div>}
       </div>
 
-      {canControlBoss&&props.worldActive&&!settingsOpen&&!dialogue&&!paused&&!cardroomOpen&&!webglError&&sceneReady&&playable&&
+      {joystickVisible&&canControlBoss&&props.worldActive&&!settingsOpen&&!dialogue&&!paused&&!cardroomOpen&&!webglError&&sceneReady&&playable&&
         <VirtualJoystick key={mapId+":"+controlledId}
           onChange={motion=>{stickRef.current=motion;}}
           style={{left:"max(14px, env(safe-area-inset-left, 0px))",bottom:`calc(${safeBottom} + 82px)`}}/>}
@@ -5904,18 +5923,13 @@ function OfficeSceneRuntime(props: RuntimeProps) {
           style={{bottom:`calc(${safeBottom} + 84px)`}}>{loungerUi.exiting?"正在安全下椅…":loungerUi.phase==="approaching"?"取消":"安全下椅"}</button>}
       {navigationNotice&&<div role="status" className="pointer-events-none absolute z-10 max-w-[80%] rounded-full bg-black/55 px-3 py-2 text-xs text-white shadow-lg" style={{left:"50%",transform:"translateX(-50%)",bottom:`calc(${safeBottom} + 78px)`}}>{navigationNotice.text}</div>}
 
-      {props.worldActive&&props.autonomyOwner===true&&compiledAnnex?.hasGym&&!cardroomOpen&&
-        <GymHud disabled={!playable||!!paused||props.worldHold||!!dialogue||webglError}
-          onOverview={()=>sceneApiRef.current?.gymOverview()} onRoom={()=>sceneApiRef.current?.gymRoom()}
-          onEntrance={()=>sceneApiRef.current?.gymEntrance()} onExercise={a=>sceneApiRef.current?.gymExercise(a)}
-          onBench={()=>sceneApiRef.current?.gymBench()} onInvite={()=>sceneApiRef.current?.gymInvite()}/>}
-      {props.worldActive&&props.autonomyOwner===true&&props.cardroomRpc&&(compiledAnnex||cardroomOpen)&&
+      {gymContext&&!settingsOpen&&props.worldActive&&props.autonomyOwner===true&&compiledAnnex?.hasGym&&!cardroomOpen&&!dialogue&&!paused&&!webglError&&
+        <GymHud disabled={!playable||!!props.worldHold} onInvite={()=>sceneApiRef.current?.gymInvite()}/>}
+      {props.worldActive&&props.autonomyOwner===true&&props.cardroomRpc&&(compiledAnnex||cardroomOpen)&&(!settingsOpen||cardroomOpen)&&
         <CardroomHud round={cardroom.round} pending={cardroom.pending} error={cardroom.error} readySeat={cardroomSeat} progress={cardroomProgress}
           revision={props.worldExpansion?.revision??0} actorId={controlledId} blocked={!playable||paused===true||props.worldHold||!!dialogue||webglError}
           canStart={playable&&!props.worldHold&&!webglError&&!paused&&loadStatus.stage==="ready"}
-          onGuide={()=>{closeSettings();sceneApiRef.current?.cardroomOverview();}}
-          onEntrance={()=>{closeSettings();cardroomSeatUi.current=null;setCardroomSeat(null);sceneApiRef.current?.cardroomEntrance();}}
-          onSeat={game=>{closeSettings();cardroomSeatUi.current=null;setCardroomSeat(null);sceneApiRef.current?.cardroomSit(game);}} verifySeat={id=>sceneApiRef.current?.cardroomSelectedSeat()===id} commands={cardroom}/>}
+          verifySeat={id=>sceneApiRef.current?.cardroomSelectedSeat()===id} commands={cardroom}/>}
       {/* Face-to-face dialogue panel. */}
       {dialogue && dialogueMember && (
         <div

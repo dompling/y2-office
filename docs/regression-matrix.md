@@ -166,3 +166,9 @@ MODE=world 实际7模型原生点击场景人物而非DOM测试键，验证显�
 - `gym-equipment.test.ts`、`gym-animations.test.ts`：9设备实际尺寸、最高12000设备三角形预算，原Run/自制GymLift/GymYoga/GymDrink真实骨骼、手绑定道具、脚支撑。 `gym-expansion.test.ts`：11座位、6运动站及17实际域路径，每图/角色/姿势恢复和旧epoch冷启动不覆盖新已存位置；隔离SQLite未批准不能激活、现有牌局旧epoch写拒绝、回滚原v1。
 - 双端浏览器 `tests/browser/gym-draft-browser.mjs` / `gym-live-browser.mjs`：真实GLB+OfficeScene、1F地面点击、实体门点击及主动路径、运动骨骼不同相位、NPC运动、刷新增量回滚、门扇实际角度/已通过门事件、无外网/无员工RPC。仅数据草稿不是正式地图；官方SDK/Muse构建和实体GPU性能单独标注。发布前在未开真实牌局时由已认证owner对确切正式digest批准生效。
 - 动态门扇必须参与同一固定相机遮挡控制器：原始静态BVH不索引移动叶片、实时保守候选只在已有节流检测时进精确射线；门移动而相机/人静止也需重检；命中一叶只对该叶全部视觉件渐变（并非整墙、其他门），材质克隆按动态mesh隔离、离开恢复；`door-occlusion.test.ts` / `occlusion-fade.test.ts`，`gym-door-occlusion-browser.mjs` 真实固定FOV/缩放/位姿与关闭门实体点击回程。
+
+### UI-011 · 极简场景操作
+- `minimal-hud-browser.mjs`：默认只保留场景设置齿轮，棋牌室/健身房不常驻快捷导航，摇杆默认隐藏且可主动打开/关闭；楼层、相机选项仍在齿轮内。测试夹具版本仅隐藏DOM探针，不展示调试条。
+- 实际门、可见牌桌、椅子、健身设备点选依然走原有碰撞/寻路/动画；未入座不显示开局，入座才显示准备开局；锻炼或长凳到达后才显示邀请伙伴。旧桌游局内操作与固定镜头不改。真实PC/手机指针交互，不再用废弃快捷按钮做回归。
+- 西门可见性复测：从原西门办公侧真实保存的近距人物镜头进入，只通过场景齿轮切换God 1F，不改人物世界坐标。实际触摸可见门上半面，确认真实导航、全开才通过、四类健身设备和到站上下文。原遮挡人物的点击无导航是正确边界，不让射线穿过角色或放宽600ms tap门限。`minimal-hud-browser.mjs <out> pc|phone gym`；`layout`测极简和实体桌。`CARDROOM_ENTRY_SMOKE=1 cardroom-live-browser.mjs`额外验证已生效双扩建真实两桌开局、一次合法操作、真实画布拖动/捏合不漂移、离桌恢复；保留默认完整牌局回归脚本。
+- 邀请活动独立复测：`minimal-hud-browser.mjs <out> phone invite` 从真实已采集的饮水存档恢复、近区空闲伙伴站立，观察实际按键发出的邀请ID与同一伙伴真实位移到指定器械。慢软件GPU导致90秒邀请截止后ID消失的原红证据单列，不通过改业务期限解决；实际远程伙伴到站另由历史/实机评估。

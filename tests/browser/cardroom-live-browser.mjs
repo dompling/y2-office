@@ -5,11 +5,14 @@ import {spawn} from "node:child_process";
 import {createInterface} from "node:readline";
 import {chromium} from "playwright";
 import packagedChromium from "@sparticuz/chromium";
+import {sceneHud} from "./scene-hud-controls.mjs";
 
 const out=path.resolve(process.argv[2]),form=process.argv[3]??"phone",phone=form==="phone";
 const viewport=phone?{width:390,height:844}:{width:1366,height:768};
+const entrySmoke=process.env.CARDROOM_ENTRY_SMOKE==="1";
+const prefix=entrySmoke?"cardroom-entry-smoke-":"cardroom-";
 const checks=[],images=[],errors=[],outside=[],rpcLog=[];
-const proof={started:new Date().toISOString(),viewport,form,checks,images,errors,outside,rpcLog};
+const proof={started:new Date().toISOString(),viewport,form,entrySmoke,checks,images,errors,outside,rpcLog};
 const child=spawn(process.env.BUN_EXECUTABLE??"bun",["tests/server/expansion-action-fixture.mjs","--stdio"],{cwd:path.resolve(import.meta.dirname,"../.."),stdio:["pipe","pipe","pipe"]});
 let n=0,live=false;const pending=new Map();
 createInterface({input:child.stdout}).on("line",text=>{
@@ -40,7 +43,7 @@ await context.route("**/*",async r=>{
  if(u.pathname==="/live.html")documentRequests++;
  return r.fulfill({path:f,contentType:mime[path.extname(f)]??"application/octet-stream"});
 });
-await context.addInitScript(()=>{
+await context.addInitScript(({entrySmoke})=>{
  window.testCardTouches=[];
  for(const e of ["pointerdown","pointerup","pointercancel","click"])document.addEventListener(e,x=>{
   if(window.testCardTouches.length>200)window.testCardTouches.shift();
@@ -48,39 +51,46 @@ await context.addInitScript(()=>{
  },true);
  localStorage.setItem("y2-office-map-plugin","y2-office");
  localStorage.setItem("y2-office-camera-position-lock-v1","off");
- const spot={x:0,y:0,z:5.55,yaw:0,status:"idle",action:"stand",dest:null,walking:false};
- localStorage.setItem("y2-office-positions-v3-y2-office",JSON.stringify({at:Date.now(),viewMode:"boss",viewVersion:4,controlledId:0,controlledManual:true,peopleById:{0:spot}}));
-});
+ const spot={x:0,y:0,z:entrySmoke?8.235:5.55,yaw:0,status:"idle",action:"stand",dest:null,walking:false};
+ const peopleById={0:spot};
+ // Entry smoke starts from a legitimate saved standing position in the already
+ // active cardroom. Other actors also begin standing in the free central aisle;
+ // no one is pre-seated: actual navigation and occupancy must reach every seat.
+ if(entrySmoke)for(let i=1;i<=6;i++)peopleById[i]={...spot,x:(i%3-1)*.35,z:8.5+Math.floor(i/3)*.23};
+ localStorage.setItem("y2-office-positions-v3-y2-office",JSON.stringify({at:Date.now(),...(entrySmoke?{expansionRevision:4}:{}),viewMode:"boss",viewVersion:4,controlledId:0,controlledManual:true,peopleById}));
+},{entrySmoke});
 const page=await context.newPage(),cdp=await context.newCDPSession(page);
 page.on("pageerror",e=>errors.push(String(e)));page.on("console",m=>{if(m.type()==="error")errors.push(m.text());});
 const check=(name,ok,detail)=>{checks.push({name,ok:!!ok,detail});console.log(ok?"PASS":"FAIL",name);assert.ok(ok,name);};
 const canvas=()=>page.evaluate(()=>Array.from(document.querySelectorAll("canvas")).find(c=>!c.closest('[aria-hidden="true"]'))?.dataset??null);
 const readRound=async()=>JSON.parse((await rpc("readCardroom",{})).content||"null");
-const capture=async(name)=>{const r=await cdp.send("Page.captureScreenshot",{format:"png",fromSurface:true,captureBeyondViewport:false});const b=Buffer.from(r.data,"base64"),p=path.join(out,"cardroom-"+form+"-"+name+".png");assert.ok(b.length>5000);fs.writeFileSync(p,b);images.push({file:p,width:b.readUInt32BE(16),height:b.readUInt32BE(20),bytes:b.length});};
+const capture=async(name)=>{const r=await cdp.send("Page.captureScreenshot",{format:"png",fromSurface:true,captureBeyondViewport:false});const b=Buffer.from(r.data,"base64"),p=path.join(out,prefix+form+"-"+name+".png");assert.ok(b.length>5000);fs.writeFileSync(p,b);images.push({file:p,width:b.readUInt32BE(16),height:b.readUInt32BE(20),bytes:b.length});};
 const act=async(locator)=>{await locator.waitFor({state:"visible",timeout:120000});if(phone)await locator.tap({timeout:120000});else await locator.click({timeout:120000});};
 const waitCanvas=(expr,timeout=120000)=>page.waitForFunction(expr,undefined,{timeout});
 const waitForRound=async(predicate)=>{for(let i=0;i<80;i++){const r=await readRound();if(predicate(r))return r;await new Promise(r=>setTimeout(r,250));}throw Error("server round wait expired");};
 try{
  await tool("draft_create",{base:0,requestId:"draft",sample:"cardroom"});const p=await tool("preview");
  await rpc("approveExpansionPreview",{kind:"commit",base:p.base,targetRevision:2,digest:p.digest});await tool("commit",{base:1,requestId:"commit",digest:p.digest});
+ if(entrySmoke){await tool("draft_create",{base:2,requestId:"smoke-gym-draft",sample:"gym"});const g=await tool("preview");await rpc("approveExpansionPreview",{kind:"commit",base:g.base,targetRevision:4,digest:g.digest});await tool("commit",{base:3,requestId:"smoke-gym-commit",digest:g.digest});}
  await page.goto("https://fixture.test/live.html?cardroom=1",{waitUntil:"domcontentloaded",timeout:60000});
- await waitCanvas(()=>Array.from(document.querySelectorAll("canvas")).some(c=>!c.closest('[aria-hidden="true"]')&&c.dataset.expansionRevision==="2"&&c.dataset.worldReady==="true"),180000);
- check("active expansion rendered on initial open",(await canvas()).expansionSeats==="10",(await canvas()).expansionRevision);await capture("initial-guide");
- await act(page.getByRole("button",{name:"查看全屋",exact:true}));
- await waitCanvas(()=>{const c=Array.from(document.querySelectorAll("canvas")).find(c=>!c.closest('[aria-hidden="true"]'));return JSON.parse(c?.dataset.manualCameraPose??"{}").mode==="god"&&c?.dataset.godFocus==="all";});
- await page.waitForTimeout(500);
- const overview=JSON.parse((await canvas()).manualCameraPose);check("explicit whole house camera",overview.mode==="god"&&overview.target[2]>3,overview);await capture("whole-house");
- await act(page.getByRole("button",{name:"走到入口",exact:true}));
- await waitCanvas(()=>JSON.parse(Array.from(document.querySelectorAll("canvas")).find(c=>!c.closest('[aria-hidden="true"]'))?.dataset.npcMotion??"{}").actors?.some(a=>a.id===0&&Math.abs(a.position[2]-8.15)<.15&&Math.abs(a.position[0])<.15));
- check("actual route crosses doorway",JSON.parse((await canvas()).npcMotion).actors.find(a=>a.id===0).position[2]>6.7);await capture("entrance");
+ await page.waitForFunction(revision=>Array.from(document.querySelectorAll("canvas")).some(c=>!c.closest('[aria-hidden="true"]')&&c.dataset.expansionRevision===revision&&c.dataset.worldReady==="true"),entrySmoke?"4":"2",{timeout:180000});
+ const ui=sceneHud(page,phone,canvas,act);
+ check("active expansion rendered on initial open",(await canvas()).expansionSeats===(entrySmoke?"11":"10"),(await canvas()).expansionRevision);if(!entrySmoke)await capture("initial-guide");
+ check("no idle cardroom shortcuts",!await page.getByTestId("cardroom-entry").isVisible());
+ if(!entrySmoke){await ui.point([0,1.75,6.615]);
+ await waitCanvas(()=>JSON.parse(Array.from(document.querySelectorAll("canvas")).find(c=>!c.closest('[aria-hidden="true"]'))?.dataset.npcMotion??"{}").actors?.some(a=>a.id===0&&a.position[2]>8&&Math.abs(a.position[0])<.15&&!a.walking));
+ check("actual route crosses physical doorway",JSON.parse((await canvas()).npcMotion).actors.find(a=>a.id===0).position[2]>6.7);await capture("entrance");}else check("saved owner begins standing in cardroom",JSON.parse((await canvas()).npcMotion).actors.find(a=>a.id===0).position[2]>8);
+ await ui.god("all");const overview=JSON.parse((await canvas()).manualCameraPose);check("explicit whole house camera",overview.mode==="god"&&overview.target[2]>3,overview);if(!entrySmoke)await capture("whole-house");
+ await ui.choose("只看1F");await ui.settle();
+ await waitCanvas(()=>{const c=[...document.querySelectorAll("canvas")].find(c=>!c.closest('[aria-hidden="true"]'));return c?.dataset.godFocus==="0"&&JSON.parse(c?.dataset.manualCameraPose??"{}").mode==="god"&&JSON.parse(c?.dataset.cameraTransition??"{}").kind==="none";});
  for(const game of [phone?"mahjong":"poker",phone?"poker":"mahjong"]){
-  await act(page.getByRole("button",{name:game==="poker"?"去德州桌":"去川麻桌",exact:true}));
+  const table=await ui.point([game==="poker"?-2.75:2.75,.76,10.9]);check(game+" actual physical table click",table.element==="CANVAS",table);
   const prepare=page.locator('[data-testid="cardroom-prepare"][data-seat^="'+game+'-"]');await prepare.waitFor({state:"visible",timeout:120000});
   const before=JSON.parse((await canvas()).manualCameraPose);await act(prepare);
   const seating=await waitForRound(r=>r?.phase==="seating");check(game+" reserve real seats before deal",seating.gameView===null&&seating.seats.length===(game==="poker"?6:4),seating.seats);
   await page.getByTestId("cardroom-start").waitFor({state:"visible",timeout:120000});
   await page.waitForFunction(()=>!document.querySelector('[data-testid="cardroom-start"]')?.disabled,undefined,{timeout:180000});
-  const seated=JSON.parse((await canvas()).cardroomSeating);check(game+" all real actors reached seat",seated.every(s=>s.at&&s.available),seated);await capture(game+"-seating");
+  const seated=JSON.parse((await canvas()).cardroomSeating);check(game+" all real actors reached seat",seated.every(s=>s.at&&s.available),seated);if(!entrySmoke)await capture(game+"-seating");
   await act(page.getByTestId("cardroom-start"));
   let r=await waitForRound(r=>r?.phase==="playing"||r?.phase==="finished");
   await waitCanvas(()=>{const c=Array.from(document.querySelectorAll("canvas")).find(c=>!c.closest('[aria-hidden="true"]'));return !!c?.dataset.cardroomCamera;});
@@ -88,6 +98,7 @@ try{
   const drag=async()=>{
   // Real pointer input on canvas, not a helper setting dataset.
   const cx=Math.round(viewport.width*.5),cy=Math.round(viewport.height*.43);
+  check(game+" fixed-camera gesture begins on actual canvas",await page.evaluate(([x,y])=>document.elementFromPoint(x,y)?.tagName==="CANVAS",[cx,cy]),{cx,cy});
   if(phone){await cdp.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[{x:cx,y:cy,id:1}]});await cdp.send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:[{x:cx+65,y:cy+35,id:1}]});await cdp.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
    await cdp.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[{x:cx-22,y:cy,id:11},{x:cx+22,y:cy,id:12}]});
    await cdp.send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:[{x:cx-50,y:cy,id:11},{x:cx+50,y:cy,id:12}]});
@@ -96,7 +107,7 @@ try{
   await page.waitForTimeout(400);check(game+" drag/zoom leaves camera exact",(await canvas()).cardroomCamera===fixed);
   };
   let actions=0,first=true;
-  while(r.phase==="playing"&&actions++<110){
+  while(r.phase==="playing"&&actions++<(entrySmoke?1:110)){
    const prior=r.version,legal=r.gameView.legal;await page.locator('[data-testid="cardroom-hud"][data-round-version="'+prior+'"]').waitFor({state:"visible",timeout:30000});
    const action=legal.find(x=>x.kind==="hu")??(game==="poker"?legal.find(x=>x.kind==="call")??legal.find(x=>x.kind==="check")??legal[0]:legal.find(x=>x.kind==="discard")??legal.find(x=>x.kind==="pass")??legal[0]);
    assert.ok(action);
@@ -104,13 +115,13 @@ try{
    await act(btn);r=await waitForRound(x=>x?.version>prior);
    if(first){first=false;check(game+" actual action processed by server",r.version===prior+1,{action,version:r.version});await capture(game+"-action");await drag();}
   }
-  check(game+" complete free round settled",r.phase==="finished"&&r.gameView.done,{actions,summary:r.gameView.summary});await capture(game+"-settled");
+  if(entrySmoke){check(game+" one actual legal operation before leaving",!first&&r.version>0,{version:r.version,phase:r.phase});}else{check(game+" complete free round settled",r.phase==="finished"&&r.gameView.done,{actions,summary:r.gameView.summary});await capture(game+"-settled");}
   await act(page.getByTestId("cardroom-leave"));await waitForRound(x=>x?.phase==="closed");
   await waitCanvas(()=>!Array.from(document.querySelectorAll("canvas")).find(c=>!c.closest('[aria-hidden="true"]'))?.dataset.cardroomCamera);
   const after=JSON.parse((await canvas()).manualCameraPose);
   check(game+" leave restores original manual pose",JSON.stringify([after.position,after.target,after.fov,after.mode])===JSON.stringify([before.position,before.target,before.fov,before.mode]),{before,after});
-  await page.waitForTimeout(350);await capture(game+"-left");
+  await page.waitForTimeout(350);if(!entrySmoke)await capture(game+"-left");
  }
  check("one document and no external calls/errors",documentRequests===1&&!errors.length&&!outside.length,{errors,outside,documentRequests});proof.passed=true;
 }catch(e){proof.failure=String(e);proof.passed=false;proof.last=await canvas();proof.round=await readRound();proof.touches=await page.evaluate(()=>window.testCardTouches);console.error(e);process.exitCode=1;try{await capture("failure");}catch{}}
-finally{proof.ended=new Date().toISOString();fs.writeFileSync(path.join(out,"cardroom-"+form+".json"),JSON.stringify(proof,null,2));console.log(JSON.stringify({form,passed:proof.passed,checks,images,errors,outside,failure:proof.failure}).slice(0,7000));await browser.close();child.stdin.end();}
+finally{proof.ended=new Date().toISOString();fs.writeFileSync(path.join(out,prefix+form+".json"),JSON.stringify(proof,null,2));console.log(JSON.stringify({form,passed:proof.passed,checks,images,errors,outside,failure:proof.failure}).slice(0,7000));await browser.close();child.stdin.end();}

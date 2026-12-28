@@ -33,7 +33,7 @@ function Fixture(){
  if(params.has("gym"))(window as any).__fixtureGymIdle=()=>setGymIdle(true);
  return <><OfficeScene members={params.has("gym")?members.map(p=>({...p,status:gymIdle?"idle" as const:"busy" as const})):gameTest?members.map(p=>({...p,status:"idle" as const})):members} autonomyOwner={gameTest} cardroomRpc={gameTest?games:undefined} doingTitles={{}} attentionCount={0} controlledId={0} canControlBoss={true}
   activeExpansion={q.data} onHotspot={()=>{}} onSelectMember={()=>{}}/>
-  <div id="bridge-version" data-poll-revision={q.data?.revision??-1} data-poll-error={q.isError}
-    style={{position:"absolute",bottom:4,left:5,zIndex:999,pointerEvents:"none",background:"#29444a",color:"white",borderRadius:8,padding:"3px 7px",fontSize:11}}>隔离真实RPC夹具 · rev {q.data?.revision??"…"} · 非生产生效</div></>;
+  <div id="bridge-version" hidden aria-hidden="true" data-poll-revision={q.data?.revision??-1} data-poll-error={q.isError}/>
+</>;
 }
 createRoot(document.getElementById("root")!).render(<QueryClientProvider client={new QueryClient()}><Fixture/></QueryClientProvider>);

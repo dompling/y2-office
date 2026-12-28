@@ -6,6 +6,7 @@ import {createInterface} from "node:readline";
 import {PerspectiveCamera,Vector3} from "three";
 import {chromium} from "playwright";
 import packagedChromium from "@sparticuz/chromium";
+import {sceneHud} from "./scene-hud-controls.mjs";
 
 const out=path.resolve(process.argv[2]),form=process.argv[3]??"phone",phone=form==="phone";
 const viewport=phone?{width:390,height:844}:{width:1366,height:768};
@@ -83,8 +84,7 @@ cdp.on("Page.screencastFrame",async frame=>{try{
  await cdp.send("Page.screencastFrameAck",{sessionId:frame.sessionId});}catch{}});
 const record=async start=>{if(start){recording=true;await cdp.send("Page.startScreencast",{format:"jpeg",quality:84,maxWidth:viewport.width,maxHeight:viewport.height,everyNthFrame:2});}else{recording=false;await cdp.send("Page.stopScreencast").catch(()=>{});}};
 const actor=async()=>JSON.parse((await canvas()).npcMotion??"{}").actors?.find(a=>a.id===0);
-const toggle=async()=>{const b=page.getByTestId("gym-toggle");if(await b.getAttribute("aria-expanded")!=="true")await act(b)};
-const gym=async(id)=>{await toggle();await act(page.getByTestId("gym-"+id));};
+const ui=sceneHud(page,phone,canvas,act);
 const waitActor=async(expr,timeout=180000)=>page.waitForFunction(new Function("const c=[...document.querySelectorAll('canvas')].find(c=>!c.closest('[aria-hidden=true]'));const a=JSON.parse(c?.dataset.npcMotion??'{}').actors?.find(x=>x.id===0);return !!a&&("+expr+");"),undefined,{timeout});
 const clickGround=async(target,kind="ground")=>{
  const d=await canvas(),pose=JSON.parse(d.manualCameraPose),rect=await page.locator("canvas").first().boundingBox();
@@ -104,8 +104,8 @@ try{
  await waitCanvas(()=>[...document.querySelectorAll("canvas")].some(c=>!c.closest("[aria-hidden=true]")&&c.dataset.expansionRevision==="4"&&c.dataset.worldReady==="true"),180000);
  await waitActor("Math.hypot(a.position[0]+7.075,a.position[2]-5.95)<.15",60000);
  const before=JSON.parse((await canvas()).manualCameraPose);check("restored actual near door fixed camera",before.mode==="boss",{before,actor:await actor()});
- await observeDoors();await record(true);await capture("closed-before");await gym("enter");
- await waitActor("Math.hypot(a.position[0]+7.075,a.position[2]-8.25)<.15",120000);
+ await observeDoors();await record(true);await capture("closed-before");await clickGround([-7.075,.65,6.615],"physical gym door entry");
+ await waitActor("Math.hypot(a.position[0]+7.075,a.position[2]-8.235)<.15",120000);
  await waitCanvas(()=>{const d=JSON.parse([...document.querySelectorAll("canvas")].find(c=>!c.closest("[aria-hidden=true]"))?.dataset.expansionDoors??"{}");return d.doors?.find(x=>x.id==="gym")?.phase==="closed";},60000);
  await waitCanvas(()=>(()=>{const c=[...document.querySelectorAll("canvas")].find(c=>!c.closest("[aria-hidden=true]"));return Number(c?.dataset.doorFadedMeshes)>=4&&Number(c?.dataset.doorFadeMaxAlpha)<.38;})(),30000);
  await record(false);proof.doorTrace=await page.evaluate(()=>window.__doorTrace);const after=JSON.parse((await canvas()).manualCameraPose),d=await readDoors();
@@ -119,7 +119,7 @@ try{
  const d2=await readDoors();check("faded door still picks and gates exit",d2.stats.closedCrossings===0&&d2.stats.recent.some(r=>r.id==="gym"&&r.actor===0&&r.open&&r.toZ<r.fromZ),d2);
  if(process.env.DOOR_STRESS==="1"){
   for(let i=0;i<4;i++){
-   await gym("enter");await waitActor("Math.hypot(a.position[0]+7.075,a.position[2]-8.25)<.15",120000);
+   await clickGround([-7.075,.65,6.615],"physical gym door entry");await waitActor("Math.hypot(a.position[0]+7.075,a.position[2]-8.235)<.15",120000);
    await waitCanvas(()=>{const d=JSON.parse([...document.querySelectorAll("canvas")].find(c=>!c.closest("[aria-hidden=true]"))?.dataset.expansionDoors??"{}");return d.doors?.find(x=>x.id==="gym")?.phase==="closed";},60000);
    await clickGround([-7.075,.65,6.615],"stress faded physical door");
    await waitActor("Math.hypot(a.position[0]+7.075,a.position[2]-5.675)<.25",120000);
@@ -134,7 +134,7 @@ try{
   check("sustained sample count and mobile throttle",proof.performance.sampleCount>=80&&(!phone||intervalMin>=124.9),proof.performance);
   check("actual existing PC p95 gate <= 1.25ms",phone||proof.performance.p95<=1.25,proof.performance);
  }
- await gym("view");await waitCanvas(()=>Number([...document.querySelectorAll("canvas")].find(c=>!c.closest("[aria-hidden=true]"))?.dataset.doorFadedMeshes)===0,30000);
+ await ui.god("0");await waitCanvas(()=>Number([...document.querySelectorAll("canvas")].find(c=>!c.closest("[aria-hidden=true]"))?.dataset.doorFadedMeshes)===0,30000);
  check("God view restores door source material",Number((await canvas()).doorFadedMeshes)===0,{faded:(await canvas()).doorFadedMeshes,p95:(await canvas()).occlusionDetectP95Ms});
  check("no JS/external or production RPC",!errors.length&&!outside.length,{errors,outside,documentRequests});proof.passed=true;
 }catch(e){proof.failure=String(e);proof.passed=false;proof.last=await canvas();console.error(e);process.exitCode=1;try{await capture("failure");}catch{}}

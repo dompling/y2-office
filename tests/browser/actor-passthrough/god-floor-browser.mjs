@@ -59,7 +59,8 @@ try{
  const initial=await summary();records.initial=initial;assert.equal(pose(initial).mode,"god");assert.ok(distance(person(initial).position,[6.69,1.9,.93525])<.08,"actual legal mid tread restore");
  check("all floors and actual independent stair root initially visible",groups(initial).ground>0&&groups(initial).upper>0&&groups(initial).stairs>0&&person(initial).visible,{groups:groups(initial),actor:person(initial)});
  await screen("all");
- check("floor controls directly visible without opening gear",await btn("只看1F").isVisible()&&await btn("只看2F").isVisible()&&await btn("显示双层全屋").isVisible(),{gear:await btn("场景设置").getAttribute("aria-expanded")});
+ check("floor controls hidden when gear closed",!await btn("只看1F").isVisible()&&!await btn("只看2F").isVisible(),{gear:await btn("场景设置").getAttribute("aria-expanded")});
+ await gear(true);check("floor choices visible inside gear",await btn("只看1F").isVisible()&&await btn("只看2F").isVisible()&&await btn("显示双层全屋").isVisible());await gear(false);
  const one=await selectFloor("0");records.one=one;const G1=groups(one),p1=pose(one),p0=pose(initial);
  check("1F actual root isolation preserves stair root and hides upper floor",G1.ground>0&&G1.upper===0&&G1.stairs>0,{groups:G1});
  check("1F ordinary layer switch centers vertical target while retaining user yaw/pan/zoom",Math.abs(p1.target[1]-1.9)<.015&&Math.abs(p1.target[0]-p0.target[0])<1e-7&&Math.abs(p1.target[2]-p0.target[2])<1e-7&&Math.abs(angle(p1.yaw,p0.yaw))<1e-7&&p1.zoomDistance===p0.zoomDistance,{before:p0,after:p1});
@@ -73,10 +74,11 @@ try{
  const all=await selectFloor("all");records.all=all;const G=groups(all);
  check("all restores actual both floor roots and independent stairs",G.ground>0&&G.upper>0&&G.stairs>0&&person(all).visible,{groups:G,pose:pose(all)});
  if(!baseline){
-  const dimensions=await Promise.all(["只看1F","只看2F","显示双层全屋","适配当前楼层","定位人物所在层"].map(async n=>({name:n,...await btn(n).boundingBox()})));
+  await gear(true);const dimensions=await Promise.all(["只看1F","只看2F","显示双层全屋","适配当前楼层","定位人物所在层"].map(async n=>({name:n,...await btn(n).boundingBox()})));
   check("all five direct floor controls retain 44px targets inside viewport",dimensions.every(r=>r.width>=43.9&&r.height>=43.9&&r.x>=0&&r.y>=0&&r.x+r.width<=viewport.width&&r.y+r.height<=viewport.height),{dimensions});
   const label=await page.getByTestId("actor-floor").evaluate(e=>({text:e.textContent,color:getComputedStyle(e).color,bg:getComputedStyle(e.parentElement).backgroundColor}));
   check("active floor and stair status are explicitly readable on dark HUD",label.text.includes("全屋")&&label.text.includes("楼梯中")&&label.color==="rgb(255, 245, 223)",label);
+  await gear(false);
   // Retain actual off-centre pan and actual hand-chosen distance when
   // changing floors, not just an untouched default centre and distance.
   const gestureY=Math.floor(viewport.height*.43),gestureBefore=pose(await summary());
@@ -137,7 +139,7 @@ try{
   const fitted=[];
   for(const f of ["0","1","all"]){
    await selectFloor(f);const before=pose(await summary());
-   await click(btn("适配当前楼层"));await settle();
+   await gear(true);await click(btn("适配当前楼层"));await gear(false);await settle();
    const after=pose(await summary());
    const b={x0:-7.76,x1:7.76,z0:-6.5,z1:6.5,y0:f==="all"?0:Number(f)*3.8,y1:f==="all"?7.6:(Number(f)+1)*3.8};
    const points=await page.evaluate(b=>window.__y2Audit.projectBounds(b),b);
@@ -159,7 +161,7 @@ try{
   const selected=await summary();records.selected=selected;
   check("switching controlled person in God does not change user layer or camera",selected.dataset.godFocus==="0"&&distance(pose(selected).target,pose(beforeSelection).target)<1e-8&&pose(selected).yaw===pose(beforeSelection).yaw&&pose(selected).zoomDistance===pose(beforeSelection).zoomDistance,{before:pose(beforeSelection),after:pose(selected),floor:selected.dataset.controlledFloor});
   const target=person(selected,2);
-  await click(btn("定位人物所在层"));await settle();
+  await gear(true);await click(btn("定位人物所在层"));await gear(false);await settle();
   const focused=await summary();records.focused=focused;
   check("explicit actor-layer location centers actual upstairs person and preserves angle/zoom",focused.dataset.godFocus==="1"&&person(focused,2).visible&&Math.hypot(pose(focused).target[0]-target.position[0],pose(focused).target[2]-target.position[2])<.08&&pose(focused).zoomDistance===pose(selected).zoomDistance&&pose(focused).yaw===pose(selected).yaw,{target,after:pose(focused),floor:focused.dataset.controlledFloor});
   await screen("actor-focus");
@@ -171,7 +173,7 @@ try{
   check("layer and hand-set view are restored for this map after reload",restored.dataset.godFocus==="0"&&distance(pose(restored).target,pose(saved).target)<.01&&Math.abs(angle(pose(restored).yaw,pose(saved).yaw))<.001&&pose(restored).zoomDistance===pose(saved).zoomDistance,{before:pose(saved),after:pose(restored),floor:restored.dataset.godFocus});
   // Native click on genuine visible lower-landing geometry; the actor was
   // restored from the staircase and must walk down without a floor jump.
-  await click(btn("适配当前楼层"));await settle();
+  await gear(true);await click(btn("适配当前楼层"));await gear(false);await settle();
   const down=await page.evaluate(()=>window.__y2Audit.groundPoint(6.69,0,5.28,.82));records.downClick=down;
   if(down){
    await (mobile?page.touchscreen.tap(down.x,down.y):page.mouse.click(down.x,down.y));

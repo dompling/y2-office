@@ -151,11 +151,11 @@ try{
   const freeBefore=await snap();await recordStart();await choosePerson("Hana");await waitIdle();await page.waitForTimeout(320);
   const freeAfter=await snap();const freeTrace=await recordEnd("unlocked-avatar");
   check("actual bottom avatar selection leaves an unlocked camera exactly in place",distance(freeBefore.p.position,freeAfter.p.position)<1e-6&&angle(freeBefore.p.yaw,freeAfter.p.yaw)<1e-8&&freeBefore.p.zoomDistance===freeAfter.p.zoomDistance&&freeTrace.every(t=>distance(t.p.position,freeBefore.p.position)<1e-6),{before:freeBefore.p,after:freeAfter.p});
-  await click(page.getByTestId("camera-position-lock"));await waitIdle();const locked=await snap();assert.equal(locked.lock,"true");
+  if(!await page.getByTestId("camera-position-lock").isVisible())await click(page.getByRole("button",{name:"场景设置",exact:true}));await click(page.getByTestId("camera-position-lock"));await waitIdle();const locked=await snap();assert.equal(locked.lock,"true");
   await recordStart();await choosePerson("Gemini");await page.waitForFunction(n=>{const c=document.querySelector('canvas[data-world-playable="true"]');const p=JSON.parse(c?.dataset.cameraTransition||"null");return p?.started>n||c?.dataset.manualCameraReason==="lock-switch-person";},locked.tr?.started??0,{timeout:15000});await waitIdle();await page.waitForTimeout(350);const after=await snap();const lockedTrace=await recordEnd("locked-avatar");
   check("locked avatar selection relocates, keeps personal yaw/pitch/FOV/requested zoom, and never exposes a large position jump",distance(locked.p.target,after.p.target)>.05&&angle(locked.p.yaw,after.p.yaw)<1e-6&&Math.abs(locked.p.elevation-after.p.elevation)<1e-7&&locked.p.fov===after.p.fov&&locked.p.zoomDistance===after.p.zoomDistance&&lockedTrace.every((t,i)=>!i||distance(t.p.position,lockedTrace[i-1].p.position)<2.4||t.tr?.opacity===1),{before:locked.p,after:after.p,coverObserved:maskCut(lockedTrace),frames:lockedTrace.length});
   await screen("locked-avatar");
-  await click(page.getByTestId("camera-position-lock"));await waitIdle();const manual=await snap();
+  if(!await page.getByTestId("camera-position-lock").isVisible())await click(page.getByRole("button",{name:"场景设置",exact:true}));await click(page.getByTestId("camera-position-lock"));await waitIdle();const manual=await snap();
   // God is never traversed as a physical flight; the hidden cut must be
   // measured at full opacity and the old personal pose is restored on exit.
   await recordStart();await mode("全屋俯瞰（一次定位）");await waitIdle("god");await closeSettings();await page.waitForTimeout(150);

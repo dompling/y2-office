@@ -116,7 +116,8 @@ try{
  else{const before=await summary();await page.mouse.wheel(0,-160);await nextFrame(before.frame);z=pose(await summary());}
  check("wheel/pinch changes zoom without orbit",z.zoomDistance<afterPan.zoomDistance&&distance(z.target,afterPan.target)<1e-8&&z.elevation===afterPan.elevation&&z.yaw===afterPan.yaw,{before:afterPan,after:z});
  const floorBtn=page.getByRole("button",{name:"只看1F",exact:true});
- if(mobile)await floorBtn.tap();else await floorBtn.click();
+ const settings=page.getByRole("button",{name:"场景设置",exact:true});
+ if(mobile){await settings.tap();await floorBtn.tap();await settings.tap();}else{await settings.click();await floorBtn.click();await settings.click();}
  await page.waitForFunction(()=>window.__y2Audit?.summary()?.dataset.godFocus==="0",{},{timeout:30000});
  const floor=await summary();
  check("1F control remains usable",Math.abs(angle(z.yaw,pose(floor).yaw))<1e-7&&z.elevation===pose(floor).elevation&&z.zoomDistance===pose(floor).zoomDistance,{after:pose(floor),focus:floor.dataset.godFocus});

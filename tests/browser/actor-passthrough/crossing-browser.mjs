@@ -38,6 +38,7 @@ async function open(mode,spot,other=null,idleOffice=false,safePersonal=false){
    const peopleById={0:mk(spot)};
    if(Array.isArray(other)){for(const member of other)peopleById[member.id]=mk(member);}else if(other)peopleById[1]=mk(other);
    localStorage.setItem("y2-office-map-plugin","y2-office");
+   localStorage.setItem("y2-office-joystick-visible-v1","on");
    const saved={at:Date.now(),peopleById,controlledId:0,controlledManual:true,viewMode:mode,viewVersion:4,cam:{yaw:spot.yaw,el:.34,dist:4.15,zoomDistance:4.15},god:{x:0,y:0,z:0,yaw:.85,el:.8,dist:20,focus:"0"}};
    if(safePersonal){
      // CASE=dialogue only: the old z3.2 legacy camera was rejected by

@@ -46,9 +46,9 @@ export function useCardroom(rpc:CardroomRpc|undefined,enabled:boolean){
 }
 const button="rounded-xl bg-[#f3dbc0] text-[#2a382e] px-3 py-2 text-sm font-bold shadow-sm disabled:opacity-50 min-h-10 touch-manipulation";
 const card=(t:string)=>"inline-grid h-10 min-w-[36px] place-content-center rounded-md border border-[#baa68d] bg-[#fff7e5] px-1 text-[15px] font-black touch-manipulation "+(/[♥♦]/.test(t)?"text-[#ad392c]":"text-[#29463c]");
-export function CardroomHud({round,pending,error,readySeat,progress,revision,actorId,blocked,canStart,onGuide,onEntrance,onSeat,verifySeat,commands}:{
+export function CardroomHud({round,pending,error,readySeat,progress,revision,actorId,blocked,canStart,verifySeat,commands}:{
  round:CardroomRoundView|null;pending:boolean;error:string;readySeat:string|null;progress:Progress|null;revision:number;actorId:number;
- blocked:boolean;canStart:boolean;onGuide:()=>void;onEntrance:()=>void;onSeat:(game:CardroomGame)=>void;verifySeat:(id:string)=>boolean;commands:ReturnType<typeof useCardroom>;
+ blocked:boolean;canStart:boolean;verifySeat:(id:string)=>boolean;commands:ReturnType<typeof useCardroom>;
 }){
  const gate=useRef(new CardroomTouchGate());
  useEffect(()=>{
@@ -75,18 +75,15 @@ export function CardroomHud({round,pending,error,readySeat,progress,revision,act
  const selectedGame=selected&&(["poker","mahjong"] as const).find(v=>cardroomSpecs[v].seatIds.some(s=>s===selected));
  const top="calc(47px + max(var(--top-padding, 0px), var(--twsa-safe-area-inset-top, 0px)))";
  const bottom="calc(66px + max(var(--bottom-padding, 0px), var(--twsa-safe-area-inset-bottom, 0px)))";
- if(!r)return <div data-testid="cardroom-entry" className="pointer-events-none absolute right-3 z-10 flex max-w-[min(320px,calc(100%-138px))] flex-wrap gap-1.5 justify-end" style={{bottom:"calc(88px + max(var(--bottom-padding, 0px), var(--twsa-safe-area-inset-bottom, 0px)))"}}>
-  <div className="pointer-events-auto rounded-2xl bg-[#233f3b]/95 p-2 text-[11px] text-[#fff2d9] shadow-lg">
-   <div className="mb-1 font-bold">♠ 棋牌室 · 一楼南侧</div>
-   <div className="flex flex-wrap gap-1">
-    <button className={button} disabled={blocked} {...touchAction(onGuide)}>查看全屋</button>
-    <button className={button} disabled={blocked} {...touchAction(onEntrance)}>走到入口</button>
-    {(["poker","mahjong"] as const).map(k=><button key={k} className={button} disabled={blocked} {...touchAction(()=>onSeat(k))}>{k==="poker"?"去德州桌":"去川麻桌"}</button>)}
-    {selectedGame&&<button data-testid="cardroom-prepare" data-seat={selected} className={button+" bg-[#81d1aa]"} disabled={pending||blocked||!canStart} {...touchAction(()=>{if(verifySeat(selected!))send(rpc=>rpc.prepare({revision,game:selectedGame,seatId:selected!,actorId,requestId:newRequestId()}));})}>邀请机器人入座</button>}
+ if(!r){
+  if(!selectedGame&&!error)return null;
+  return <div data-testid="cardroom-entry" className="pointer-events-none absolute right-3 z-10 max-w-[calc(100%-24px)]" style={{bottom:"calc(84px + max(var(--bottom-padding, 0px), var(--twsa-safe-area-inset-bottom, 0px)))"}}>
+   <div className="pointer-events-auto rounded-xl bg-[#233f3b]/95 p-1.5 text-[#fff2d9] shadow-lg">
+    {selectedGame&&<button data-testid="cardroom-prepare" data-seat={selected} className={button+" bg-[#81d1aa]"} disabled={pending||blocked||!canStart} {...touchAction(()=>{if(verifySeat(selected!))send(rpc=>rpc.prepare({revision,game:selectedGame,seatId:selected!,actorId,requestId:newRequestId()}));})}>{pending?"正在准备…":selectedGame==="poker"?"德州 · 准备开局":"川麻 · 准备开局"}</button>}
+    {error&&<div role="alert" className="mt-1 max-h-20 overflow-y-auto break-words text-xs text-[#ffd9bb]">{error} <button className="underline" aria-label="关闭棋牌室错误" {...touchAction(commands.clearError)}>关闭</button></div>}
    </div>
-   {error&&<div role="alert" className="mt-1 max-h-20 overflow-y-auto break-words text-[#ffd9bb]">{error}</div>}
-  </div>
- </div>;
+  </div>;
+ }
  return <div className="pointer-events-none absolute inset-0 z-20" data-testid="cardroom-hud" data-game={r.game} data-phase={r.phase} data-round={r.id} data-round-version={r.version}>
   <header style={{top}} className="absolute inset-x-3 mx-auto max-w-xl rounded-2xl bg-[#183b36]/95 text-[#fff1db] p-2 shadow-lg pointer-events-auto">
    <div className="flex items-center justify-between gap-2">

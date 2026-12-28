@@ -6,6 +6,7 @@ import {createInterface} from "node:readline";
 import {PerspectiveCamera,Vector3} from "three";
 import {chromium} from "playwright";
 import packagedChromium from "@sparticuz/chromium";
+import {sceneHud} from "./scene-hud-controls.mjs";
 
 const out=path.resolve(process.argv[2]),form=process.argv[3]??"phone",phone=form==="phone";
 const viewport=phone?{width:390,height:844}:{width:1366,height:768};
@@ -82,8 +83,7 @@ cdp.on("Page.screencastFrame",async frame=>{try{
  await cdp.send("Page.screencastFrameAck",{sessionId:frame.sessionId});}catch{}});
 const record=async start=>{if(start){recording=true;await cdp.send("Page.startScreencast",{format:"jpeg",quality:84,maxWidth:viewport.width,maxHeight:viewport.height,everyNthFrame:2});}else{recording=false;await cdp.send("Page.stopScreencast").catch(()=>{});}};
 const actor=async()=>JSON.parse((await canvas()).npcMotion??"{}").actors?.find(a=>a.id===0);
-const toggle=async()=>{const b=page.getByTestId("gym-toggle");if(await b.getAttribute("aria-expanded")!=="true")await act(b)};
-const gym=async(id)=>{await toggle();await act(page.getByTestId("gym-"+id));};
+const ui=sceneHud(page,phone,canvas,act);
 const waitActor=async(expr,timeout=180000)=>page.waitForFunction(new Function("const c=[...document.querySelectorAll('canvas')].find(c=>!c.closest('[aria-hidden=true]'));const a=JSON.parse(c?.dataset.npcMotion??'{}').actors?.find(x=>x.id===0);return !!a&&("+expr+");"),undefined,{timeout});
 const clickGround=async(target,kind="ground")=>{
  const d=await canvas(),pose=JSON.parse(d.manualCameraPose),rect=await page.locator("canvas").first().boundingBox();
@@ -107,8 +107,8 @@ try{
  await waitCanvas(()=>[...document.querySelectorAll("canvas")].some(c=>!c.closest("[aria-hidden=true]")&&c.dataset.expansionRevision==="2"&&c.dataset.worldReady==="true"),180000);
  const old=await canvas();check("old active revision2 renders original 10 seats",old.expansionSeats==="10"&&!old.expansionGym,old.expansionSeats);
  await observeDoors();await record(true);await capture("cardroom-closed");
- await act(page.getByRole("button",{name:"走到入口",exact:true}));
- await waitActor("Math.abs(a.position[2]-8.15)<.15&&Math.abs(a.position[0])<.15",180000);
+ await clickGround([0,1.75,6.615],"physical cardroom door entry");
+ await waitActor("Math.abs(a.position[2]-8.235)<.15&&Math.abs(a.position[0])<.15",180000);
  await waitCanvas(()=>{const d=JSON.parse([...document.querySelectorAll("canvas")].find(c=>!c.closest("[aria-hidden=true]"))?.dataset.expansionDoors??"{}");return d.doors?.find(x=>x.id==="cardroom")?.phase==="closed";},60000);
  await record(false);proof.oldDoorTrace=await page.evaluate(()=>window.__doorTrace);
  const oldDoor=await readDoors();check("old cardroom actual owner opens and crosses only while open",oldDoor.stats.passes>=1&&oldDoor.stats.closedCrossings===0&&proof.oldDoorTrace.some(x=>x.gesturing.some(a=>a.id===0&&a.clip==="DoorOpen"))&&proof.oldDoorTrace.some(x=>x.doors.some(d=>d.id==="cardroom"&&d.progress>0&&d.progress<1)),oldDoor);
@@ -121,29 +121,30 @@ try{
  await rpc("approveExpansionPreview",{kind:"commit",base:g.base,targetRevision:4,digest:g.digest});await tool("commit",{base:3,requestId:"gym-commit",digest:g.digest});
  await waitCanvas(()=>[...document.querySelectorAll("canvas")].some(c=>!c.closest("[aria-hidden=true]")&&c.dataset.expansionRevision==="4"&&c.dataset.worldReady==="true"&&c.dataset.expansionGym==="true"),180000);
  const next=await canvas();check("isolated hot revision4 adds gym and keeps 10 old seats",next.expansionSeats==="11"&&next.gymStationCount==="6"&&documentRequests===1,{seats:next.expansionSeats,station:next.gymStationCount,bounds:next.gymBounds});await capture("mounted");
- await observeDoors();await toggle();await act(page.getByTestId("gym-actions").getByRole("button",{name:"查看全屋",exact:true}));
+ await observeDoors();await ui.god("all");
  await waitCanvas(()=>{const c=[...document.querySelectorAll("canvas")].find(c=>!c.closest("[aria-hidden=true]"));return JSON.parse(c?.dataset.manualCameraPose??"{}").mode==="god"&&c?.dataset.godFocus==="all";});await page.waitForTimeout(2000);await capture("whole");
- await act(page.getByRole("button",{name:"只看1F",exact:true}));
+ await ui.choose("只看1F");
  await waitCanvas(()=>[...document.querySelectorAll("canvas")].find(c=>!c.closest("[aria-hidden=true]"))?.dataset.godFocus==="0");await page.waitForTimeout(1500);
  const before=await actor();await clickGround([-5.5,.03,5.5],"office ground");
  await waitActor("Math.hypot(a.position[0]+5.5,a.position[2]-5.5)<.20",120000);
  await waitCanvas(()=>[...document.querySelectorAll("canvas")].find(c=>!c.closest("[aria-hidden=true]"))?.dataset.navigationState==="arrived",60000);
  check("real visible office ground click arrives safely",(await actor()).position[0]<-5.3&&before.position[0]>-5,{before:before.position,after:(await actor()).position,hit:(await canvas()).expansionGroundHit});
- const focus=async()=>{await act(page.getByRole("button",{name:"重置视角到当前人物（仅一次）",exact:true}));await waitCanvas(()=>JSON.parse([...document.querySelectorAll("canvas")].find(c=>!c.closest("[aria-hidden=true]"))?.dataset.manualCameraPose??"{}").mode==="boss");await page.waitForTimeout(1500);};
- await focus();await capture("gym-closed");await record(true);
- await gym("enter");await waitActor("!a.walking&&Math.hypot(a.position[0]+7.075,a.position[2]-8.25)<.23",150000);
+ const focus=async()=>{await ui.choose("重置视角到当前人物（仅一次）");await waitCanvas(()=>JSON.parse([...document.querySelectorAll("canvas")].find(c=>!c.closest("[aria-hidden=true]"))?.dataset.manualCameraPose??"{}").mode==="boss");await page.waitForTimeout(1500);};
+ await capture("gym-closed");await record(true);
+ await clickGround([-9,.03,11.35],"physical gym floor via independent west door");await waitActor("!a.walking&&Math.hypot(a.position[0]+9,a.position[2]-11.35)<.25",150000);
  await waitCanvas(()=>{const d=JSON.parse([...document.querySelectorAll("canvas")].find(c=>!c.closest("[aria-hidden=true]"))?.dataset.expansionDoors??"{}");return d.doors?.find(x=>x.id==="gym")?.phase==="closed";},60000);await record(false);
  proof.gymEntranceTrace=await page.evaluate(()=>window.__doorTrace);
  const doors=await readDoors();check("actual independent gym entrance arrives from office",(await actor()).position[0]<-6.5&&(await actor()).position[2]>8.05,{before:before.position,after:(await actor()).position});
  check("both doors physically gate route, gym actual gesture and closure",doors.stats.closedCrossings===0&&doors.stats.recent.some(r=>r.id==="gym"&&r.actor===0&&r.open)&&proof.gymEntranceTrace.some(x=>x.gesturing.some(a=>a.id===0&&a.clip==="DoorOpen"))&&proof.gymEntranceTrace.some(x=>x.doors.some(d=>d.id==="gym"&&d.progress>0&&d.progress<1)),doors);await capture("arrived");
- await gym("view");await page.waitForTimeout(1800);await clickGround([-9,.03,11.35],"gym ground");
- await waitActor("Math.hypot(a.position[0]+9,a.position[2]-11.35)<.25",120000);
+ await ui.god("0");await page.waitForTimeout(1800);await clickGround([-10,.03,11.35],"gym ground");
+ await waitActor("Math.hypot(a.position[0]+10,a.position[2]-11.35)<.25",120000);
  await waitCanvas(()=>[...document.querySelectorAll("canvas")].find(c=>!c.closest("[aria-hidden=true]"))?.dataset.navigationState==="arrived",60000);
  check("actual visible gym floor click navigates",(await actor()).position[0]<-8.75,{actor:await actor(),hit:(await canvas()).expansionGroundHit});
- await gym("view");await page.waitForTimeout(1800);await capture("room");
+ await ui.god("0");await page.waitForTimeout(1800);await capture("room");
  const phases=[];
  for(const [id,clip,prop,bone] of [["run","Run",null,"gymRightLeg"],["lift","GymLift","weight","gymLeftArm"],["yoga","GymYoga",null,"gymLeftArm"],["drink","GymDrink","bottle","gymRightArm"]]){
-  await gym(id);
+  await ui.god("0");
+  await clickGround(({run:[-9.75,.13,9.55],lift:[-12.4,.035,12],yoga:[-7.65,.035,13.25],drink:[-13.7,.8,7.9]})[id],"physical gym "+id);
   await waitActor("!a.walking&&a.gymActivity==="+JSON.stringify(id)+"&&a.gymClip==="+JSON.stringify(clip),240000);
   const a=await actor();check(id+" real clip at station",a.position[0]<-5.5&&a.gymClip===clip,{position:a.position,clip:a.gymClip,phase:a.gymPhase,lift:a.gymLift,props:a.gymWeights,bottle:a.gymBottle});
   if(prop==="weight")check("lift props are hand-bound",a.gymWeights?.every(p=>p.visible&&["L_Hand","R_Hand"].includes(p.parent)),a.gymWeights);
@@ -155,14 +156,14 @@ try{
   phases.push({id,a:x,b:y});await capture(id+"-phase-b");
  }
  proof.phases=phases;
- await gym("bench");await waitActor("!a.walking&&a.dest==='annex-seat-gym-bench'&&a.action==='rest'",240000);
+ await ui.god("0");await clickGround([-7.4,.45,10.45],"physical gym bench");await waitActor("!a.walking&&a.dest==='annex-seat-gym-bench'&&a.action==='rest'",240000);
  check("actual bench seat, props stowed",(await actor()).gymWeights?.every(p=>!p.visible)&&!(await actor()).gymBottle?.visible,await actor());await capture("bench");
- await gym("view");await page.evaluate(()=>window.__fixtureGymIdle());await page.waitForTimeout(500);await gym("invite");
+ await ui.god("0");await page.evaluate(()=>window.__fixtureGymIdle());await page.waitForTimeout(500);await act(page.getByTestId("gym-invite"));
  await waitCanvas(()=>{const c=[...document.querySelectorAll("canvas")].find(c=>!c.closest("[aria-hidden=true]"));const a=JSON.parse(c?.dataset.npcMotion??"{}").actors??[];return a.filter(a=>a.id!==0&&a.gymInvite&&!a.walking&&a.position[0]<-5.5&&["Run","GymLift","GymYoga"].includes(a.gymClip)).length>=2;},240000);
  const npcs=JSON.parse((await canvas()).npcMotion).actors.filter(a=>a.id!==0&&a.gymInvite&&!a.walking&&a.position[0]<-5.5&&["Run","GymLift","GymYoga"].includes(a.gymClip));
  check("NPCs physically enter for distinct scene exercises",npcs.length>=2&&new Set(npcs.map(a=>a.gymClip)).size>=2,npcs);
  const npcd=await readDoors();check("NPC west door crossing only while open",npcd.stats.closedCrossings===0&&npcd.stats.recent.filter(r=>r.id==="gym"&&r.actor!==0&&r.open).length>=2,npcd);await capture("partners");
- await gym("drink");await waitActor("!a.walking&&a.gymClip==='GymDrink'",180000);
+ await ui.god("0");await clickGround([-13.7,.8,7.9],"physical water dispenser");await waitActor("!a.walking&&a.gymClip==='GymDrink'",180000);
  const save=await actor();await page.waitForFunction(()=>{const s=JSON.parse(localStorage.getItem("y2-office-positions-v3-y2-office")??"{}");return s.expansionRevision===4&&s.peopleById?.[0]?.dest?.startsWith("annex-gym-gym-water");},undefined,{timeout:120000});
  await page.reload({waitUntil:"domcontentloaded",timeout:60000});await waitCanvas(()=>[...document.querySelectorAll("canvas")].some(c=>!c.closest("[aria-hidden=true]")&&c.dataset.expansionRevision==="4"&&c.dataset.worldReady==="true"),180000);
  await waitActor("!a.walking&&a.gymClip==='GymDrink'",180000);
