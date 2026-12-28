@@ -1,0 +1,267 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 630 880" width="630" height="880">
+  <defs>
+    <linearGradient id="paperGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FAF7F1"/>
+      <stop offset="55%" stop-color="#F1ECE1"/>
+      <stop offset="100%" stop-color="#E3DBCC"/>
+    </linearGradient>
+    <radialGradient id="paperVignette" cx="50%" cy="48%" r="65%">
+      <stop offset="68%" stop-color="#FFFFFF" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#8A7C64" stop-opacity="0.16"/>
+    </radialGradient>
+    <linearGradient id="edgeBevel" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.9"/>
+      <stop offset="50%" stop-color="#E5DDD0" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#9A8E78" stop-opacity="0.65"/>
+    </linearGradient>
+    <linearGradient id="brassGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F2D69A"/>
+      <stop offset="48%" stop-color="#DFB36A"/>
+      <stop offset="100%" stop-color="#8D6628"/>
+    </linearGradient>
+    <linearGradient id="brassVert" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#F2D69A"/>
+      <stop offset="50%" stop-color="#DFB36A"/>
+      <stop offset="100%" stop-color="#C49346"/>
+    </linearGradient>
+    <linearGradient id="emeraldGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1E5B4C"/>
+      <stop offset="45%" stop-color="#133B33"/>
+      <stop offset="100%" stop-color="#0A211D"/>
+    </linearGradient>
+    <radialGradient id="emeraldRadial" cx="50%" cy="50%" r="62%">
+      <stop offset="0%" stop-color="#1E5247"/>
+      <stop offset="60%" stop-color="#133B33"/>
+      <stop offset="100%" stop-color="#0A211D"/>
+    </radialGradient>
+    <linearGradient id="crimsonGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#B62A34"/>
+      <stop offset="55%" stop-color="#8F1D24"/>
+      <stop offset="100%" stop-color="#5E1116"/>
+    </linearGradient>
+    <linearGradient id="inkGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#22332F"/>
+      <stop offset="55%" stop-color="#131F1D"/>
+      <stop offset="100%" stop-color="#071210"/>
+    </linearGradient>
+    <linearGradient id="mintGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#A8D5C6"/>
+      <stop offset="50%" stop-color="#5BA892"/>
+      <stop offset="100%" stop-color="#1E5B4C"/>
+    </linearGradient>
+    <pattern id="linenPat" width="8" height="8" patternUnits="userSpaceOnUse">
+      <rect width="8" height="8" fill="none"/>
+      <path d="M0 2 H8 M0 6 H8" stroke="#9C8E75" stroke-width="0.45" stroke-opacity="0.11"/>
+      <path d="M2 0 V8 M6 0 V8" stroke="#9C8E75" stroke-width="0.45" stroke-opacity="0.10"/>
+      <path d="M0 0 L8 8 M8 0 L0 8" stroke="#FFFFFF" stroke-width="0.3" stroke-opacity="0.18"/>
+    </pattern>
+    <pattern id="hatchDark" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <line x1="0" y1="0" x2="0" y2="6" stroke="#131F1D" stroke-width="0.8" stroke-opacity="0.28"/>
+    </pattern>
+    <filter id="cardShadow" x="-6%" y="-5%" width="114%" height="113%">
+      <feDropShadow dx="0" dy="6" stdDeviation="7" flood-color="#04100D" flood-opacity="0.34"/>
+    </filter>
+    <filter id="pipLift" x="-10%" y="-10%" width="120%" height="120%">
+      <feDropShadow dx="0" dy="1.2" stdDeviation="0.9" flood-color="#0A1916" flood-opacity="0.14"/>
+    </filter>
+    <clipPath id="courtTopClip">
+      <rect x="102" y="88" width="420" height="350"/>
+    </clipPath>
+    <clipPath id="courtBotClip">
+      <rect x="102" y="438" width="420" height="350"/>
+    </clipPath>
+  </defs>
+  <g filter="url(#cardShadow)">
+    <!-- Subtle card edge thickness -->
+    <rect x="20" y="20" width="590" height="842" rx="34" ry="34" fill="#B9AE99"/>
+    <rect x="18" y="18" width="590" height="840" rx="34" ry="34" fill="#CFC5B2"/>
+    <!-- Front linen stock face -->
+    <rect x="16" y="16" width="592" height="840" rx="34" ry="34" fill="url(#paperGrad)"/>
+    <rect x="16" y="16" width="592" height="840" rx="34" ry="34" fill="url(#linenPat)"/>
+    <rect x="16" y="16" width="592" height="840" rx="34" ry="34" fill="url(#paperVignette)"/>
+    <!-- Rounded bevel rim highlight -->
+    <rect x="17.5" y="17.5" width="589" height="837" rx="32.5" ry="32.5" fill="none" stroke="url(#edgeBevel)" stroke-width="2.2"/>
+    <rect x="20" y="20" width="584" height="832" rx="30" ry="30" fill="none" stroke="#FFFFFF" stroke-width="0.9" stroke-opacity="0.65"/>
+  </g>
+  <g>
+    <text x="64" y="102" text-anchor="middle" font-family="Georgia, 'Times New Roman', 'Palatino Linotype', serif" font-size="66" font-weight="700" fill="#8F1D24">Q</text>
+    <path d="M 0,50 C -4,44 -46,16 -46,-14 C -46,-35 -29,-48 -14,-44 C -6,-42 -2,-35 0,-29 C 2,-35 6,-42 14,-44 C 29,-48 46,-35 46,-14 C 46,16 4,44 0,50 Z" fill="url(#crimsonGrad)" transform="translate(64.00,144.00) scale(0.3900)"/>
+  </g>
+  <g transform="rotate(180 312 436)">
+  <g>
+    <text x="64" y="102" text-anchor="middle" font-family="Georgia, 'Times New Roman', 'Palatino Linotype', serif" font-size="66" font-weight="700" fill="#8F1D24">Q</text>
+    <path d="M 0,50 C -4,44 -46,16 -46,-14 C -46,-35 -29,-48 -14,-44 C -6,-42 -2,-35 0,-29 C 2,-35 6,-42 14,-44 C 29,-48 46,-35 46,-14 C 46,16 4,44 0,50 Z" fill="url(#crimsonGrad)" transform="translate(64.00,144.00) scale(0.3900)"/>
+  </g>
+  </g>
+  <!-- Top Half Portrait -->
+  <g clip-path="url(#courtTopClip)">
+    
+      <rect x="102" y="88" width="420" height="350" fill="#F6F1E5"/>
+      <rect x="102" y="88" width="420" height="350" fill="url(#linenPat)"/>
+      <!-- Suit pip in upper-left of inner court frame -->
+      <path d="M 0,50 C -4,44 -46,16 -46,-14 C -46,-35 -29,-48 -14,-44 C -6,-42 -2,-35 0,-29 C 2,-35 6,-42 14,-44 C 29,-48 46,-35 46,-14 C 46,16 4,44 0,50 Z" fill="url(#crimsonGrad)" transform="translate(162.00,166.00) scale(0.6800)"/>
+    
+      <!-- Shoulders / royal mantle -->
+      <path d="M 102,438 L 102,360 C 122,300 176,268 232,262 L 392,262 C 446,268 498,300 522,360 L 522,438 Z"
+            fill="#8F1D24" stroke="#131F1D" stroke-width="2.6"/>
+      <!-- Inner diamond tunic panel -->
+      <path d="M 222,262 L 312,438 L 402,262 Z" fill="#133B33" stroke="#131F1D" stroke-width="2.2"/>
+      <!-- Brass ornamental diagonal sash -->
+      <path d="M 138,438 L 328,262 L 372,262 L 194,438 Z" fill="url(#brassGrad)" stroke="#131F1D" stroke-width="2"/>
+      <path d="M 156,438 L 340,262" fill="none" stroke="#131F1D" stroke-width="1.2" stroke-dasharray="6 5"/>
+      <path d="M 176,438 L 358,262" fill="none" stroke="#131F1D" stroke-width="1.2" stroke-dasharray="6 5"/>
+      <!-- Right side braided embroidery -->
+      <path d="M 380,268 C 430,290 472,330 492,438" fill="none" stroke="#F2D69A" stroke-width="5.5"/>
+      <path d="M 380,268 C 430,290 472,330 492,438" fill="none" stroke="#131F1D" stroke-width="1.4" stroke-dasharray="5 5"/>
+      <!-- Left sleeve geometric heraldry -->
+      <path d="M 142,334 L 188,298 L 222,338 L 176,374 Z" fill="#133B33" stroke="#F2D69A" stroke-width="2"/>
+      <path d="M 164,316 L 200,356 M 156,350 L 206,320" stroke="#DFB36A" stroke-width="1.5"/>
+      <!-- Right sleeve embroidery -->
+      <path d="M 402,334 L 444,302 L 478,342 L 436,374 Z" fill="#0A211D" stroke="#F2D69A" stroke-width="2"/>
+      <circle cx="440" cy="338" r="9" fill="url(#brassGrad)" stroke="#131F1D" stroke-width="1.2"/>
+      <!-- Fine woodcut shading over lower mantle -->
+      <path d="M 102,438 L 102,360 C 122,300 176,268 232,262 L 392,262 C 446,268 498,300 522,360 L 522,438 Z" fill="url(#hatchDark)"/>
+      <!-- Royal white/brass collar -->
+      <path d="M 248,262 C 266,294 358,294 376,262 L 352,248 L 272,248 Z" fill="#FAF7F0" stroke="#131F1D" stroke-width="2.2"/>
+      <path d="M 262,262 C 276,282 348,282 362,262" fill="none" stroke="#DFB36A" stroke-width="2"/>
+      <!-- Central clasp jewel -->
+      <circle cx="312" cy="276" r="10" fill="url(#brassGrad)" stroke="#131F1D" stroke-width="1.8"/>
+      <circle cx="312" cy="276" r="4.5" fill="#133B33" stroke="#F2D69A" stroke-width="1"/>
+    
+          <!-- Ornate Queen Diadem & Draped Veil -->
+          <path d="M 232,262 C 218,210 228,142 264,116 L 360,116 C 396,142 406,210 392,262 Z"
+                fill="#8F1D24" stroke="#131F1D" stroke-width="2.2"/>
+          <path d="M 244,258 C 234,210 242,150 272,126 L 352,126 C 382,150 390,210 380,258 Z"
+                fill="#FAF7F0" stroke="#DFB36A" stroke-width="2"/>
+          <path d="M 256,144 L 266,108 L 289,128 L 312,98 L 335,128 L 358,108 L 368,144 Z"
+                fill="url(#brassGrad)" stroke="#131F1D" stroke-width="2.2" stroke-linejoin="round"/>
+          <rect x="252" y="138" width="120" height="14" rx="4" fill="#133B33" stroke="#131F1D" stroke-width="1.8"/>
+          <circle cx="312" cy="145" r="4.5" fill="#F2D69A"/>
+          <circle cx="312" cy="96" r="5" fill="#F2D69A" stroke="#131F1D" stroke-width="1.4"/>
+        
+          <!-- Soft parted dark hair framing face -->
+          <path d="M 258,158 C 244,174 244,220 258,244 L 268,244 L 268,176 C 280,164 298,160 312,160 C 326,160 344,164 356,176 L 356,244 L 366,244 C 380,220 380,174 366,158 Z"
+                fill="#263632" stroke="#131F1D" stroke-width="1.8"/>
+          <!-- Face -->
+          <path d="M 264,162 C 264,154 360,154 360,162 L 358,214 C 356,244 334,264 312,264 C 290,264 268,244 266,214 Z"
+                fill="#F4EEE0" stroke="#131F1D" stroke-width="2.2"/>
+          <!-- Gentle rose lips -->
+          <path d="M 300,236 Q 312,244 324,236 Q 312,231 300,236 Z" fill="#8F1D24" stroke="#131F1D" stroke-width="1.1"/>
+        
+      <!-- Eyebrows -->
+      <path d="M 278,186 Q 290,178 302,185" fill="none" stroke="#131F1D" stroke-width="2.2" stroke-linecap="round"/>
+      <path d="M 322,185 Q 334,178 346,186" fill="none" stroke="#131F1D" stroke-width="2.2" stroke-linecap="round"/>
+      <!-- Almond Eyes -->
+      <path d="M 278,195 Q 290,187 301,195 Q 290,202 278,195 Z" fill="#FFFFFF" stroke="#131F1D" stroke-width="1.6"/>
+      <circle cx="290" cy="195" r="3.4" fill="#131F1D"/>
+      <path d="M 323,195 Q 334,187 346,195 Q 334,202 323,195 Z" fill="#FFFFFF" stroke="#131F1D" stroke-width="1.6"/>
+      <circle cx="334" cy="195" r="3.4" fill="#131F1D"/>
+      <!-- Nose -->
+      <path d="M 312,188 L 310,214 L 319,216" fill="none" stroke="#131F1D" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    
+          <!-- Royal Rose / Blossom Sprig -->
+          <g transform="translate(466,184)">
+            <path d="M 0,130 C -4,94 6,58 0,20" fill="none" stroke="#1E5B4C" stroke-width="4" stroke-linecap="round"/>
+            <path d="M 0,88 C -22,74 -28,58 -16,52 C -8,56 -2,72 0,88 Z" fill="#1E5B4C" stroke="#131F1D" stroke-width="1.5"/>
+            <path d="M 2,68 C 24,54 30,38 18,32 C 10,36 4,52 2,68 Z" fill="#1E5B4C" stroke="#131F1D" stroke-width="1.5"/>
+            <!-- 6-petal rosette flower -->
+            <g transform="translate(0,14)">
+              <circle cx="12.0" cy="0.0" r="9" fill="#F2D69A" stroke="#131F1D" stroke-width="1.4"/><circle cx="6.0" cy="10.4" r="9" fill="#F2D69A" stroke="#131F1D" stroke-width="1.4"/><circle cx="-6.0" cy="10.4" r="9" fill="#F2D69A" stroke="#131F1D" stroke-width="1.4"/><circle cx="-12.0" cy="0.0" r="9" fill="#F2D69A" stroke="#131F1D" stroke-width="1.4"/><circle cx="-6.0" cy="-10.4" r="9" fill="#F2D69A" stroke="#131F1D" stroke-width="1.4"/><circle cx="6.0" cy="-10.4" r="9" fill="#F2D69A" stroke="#131F1D" stroke-width="1.4"/>
+              <circle cx="0" cy="0" r="8" fill="#8F1D24" stroke="#131F1D" stroke-width="1.4"/>
+            </g>
+            <!-- Holding hand -->
+            <circle cx="0" cy="126" r="11" fill="#F4EEE0" stroke="#131F1D" stroke-width="1.8"/>
+          </g>
+        
+  </g>
+  <!-- Bottom Mirrored Half Portrait (180° rotational symmetry) -->
+  <g clip-path="url(#courtBotClip)">
+    <g transform="rotate(180 312 438)">
+      
+      <rect x="102" y="88" width="420" height="350" fill="#F6F1E5"/>
+      <rect x="102" y="88" width="420" height="350" fill="url(#linenPat)"/>
+      <!-- Suit pip in upper-left of inner court frame -->
+      <path d="M 0,50 C -4,44 -46,16 -46,-14 C -46,-35 -29,-48 -14,-44 C -6,-42 -2,-35 0,-29 C 2,-35 6,-42 14,-44 C 29,-48 46,-35 46,-14 C 46,16 4,44 0,50 Z" fill="url(#crimsonGrad)" transform="translate(162.00,166.00) scale(0.6800)"/>
+    
+      <!-- Shoulders / royal mantle -->
+      <path d="M 102,438 L 102,360 C 122,300 176,268 232,262 L 392,262 C 446,268 498,300 522,360 L 522,438 Z"
+            fill="#8F1D24" stroke="#131F1D" stroke-width="2.6"/>
+      <!-- Inner diamond tunic panel -->
+      <path d="M 222,262 L 312,438 L 402,262 Z" fill="#133B33" stroke="#131F1D" stroke-width="2.2"/>
+      <!-- Brass ornamental diagonal sash -->
+      <path d="M 138,438 L 328,262 L 372,262 L 194,438 Z" fill="url(#brassGrad)" stroke="#131F1D" stroke-width="2"/>
+      <path d="M 156,438 L 340,262" fill="none" stroke="#131F1D" stroke-width="1.2" stroke-dasharray="6 5"/>
+      <path d="M 176,438 L 358,262" fill="none" stroke="#131F1D" stroke-width="1.2" stroke-dasharray="6 5"/>
+      <!-- Right side braided embroidery -->
+      <path d="M 380,268 C 430,290 472,330 492,438" fill="none" stroke="#F2D69A" stroke-width="5.5"/>
+      <path d="M 380,268 C 430,290 472,330 492,438" fill="none" stroke="#131F1D" stroke-width="1.4" stroke-dasharray="5 5"/>
+      <!-- Left sleeve geometric heraldry -->
+      <path d="M 142,334 L 188,298 L 222,338 L 176,374 Z" fill="#133B33" stroke="#F2D69A" stroke-width="2"/>
+      <path d="M 164,316 L 200,356 M 156,350 L 206,320" stroke="#DFB36A" stroke-width="1.5"/>
+      <!-- Right sleeve embroidery -->
+      <path d="M 402,334 L 444,302 L 478,342 L 436,374 Z" fill="#0A211D" stroke="#F2D69A" stroke-width="2"/>
+      <circle cx="440" cy="338" r="9" fill="url(#brassGrad)" stroke="#131F1D" stroke-width="1.2"/>
+      <!-- Fine woodcut shading over lower mantle -->
+      <path d="M 102,438 L 102,360 C 122,300 176,268 232,262 L 392,262 C 446,268 498,300 522,360 L 522,438 Z" fill="url(#hatchDark)"/>
+      <!-- Royal white/brass collar -->
+      <path d="M 248,262 C 266,294 358,294 376,262 L 352,248 L 272,248 Z" fill="#FAF7F0" stroke="#131F1D" stroke-width="2.2"/>
+      <path d="M 262,262 C 276,282 348,282 362,262" fill="none" stroke="#DFB36A" stroke-width="2"/>
+      <!-- Central clasp jewel -->
+      <circle cx="312" cy="276" r="10" fill="url(#brassGrad)" stroke="#131F1D" stroke-width="1.8"/>
+      <circle cx="312" cy="276" r="4.5" fill="#133B33" stroke="#F2D69A" stroke-width="1"/>
+    
+          <!-- Ornate Queen Diadem & Draped Veil -->
+          <path d="M 232,262 C 218,210 228,142 264,116 L 360,116 C 396,142 406,210 392,262 Z"
+                fill="#8F1D24" stroke="#131F1D" stroke-width="2.2"/>
+          <path d="M 244,258 C 234,210 242,150 272,126 L 352,126 C 382,150 390,210 380,258 Z"
+                fill="#FAF7F0" stroke="#DFB36A" stroke-width="2"/>
+          <path d="M 256,144 L 266,108 L 289,128 L 312,98 L 335,128 L 358,108 L 368,144 Z"
+                fill="url(#brassGrad)" stroke="#131F1D" stroke-width="2.2" stroke-linejoin="round"/>
+          <rect x="252" y="138" width="120" height="14" rx="4" fill="#133B33" stroke="#131F1D" stroke-width="1.8"/>
+          <circle cx="312" cy="145" r="4.5" fill="#F2D69A"/>
+          <circle cx="312" cy="96" r="5" fill="#F2D69A" stroke="#131F1D" stroke-width="1.4"/>
+        
+          <!-- Soft parted dark hair framing face -->
+          <path d="M 258,158 C 244,174 244,220 258,244 L 268,244 L 268,176 C 280,164 298,160 312,160 C 326,160 344,164 356,176 L 356,244 L 366,244 C 380,220 380,174 366,158 Z"
+                fill="#263632" stroke="#131F1D" stroke-width="1.8"/>
+          <!-- Face -->
+          <path d="M 264,162 C 264,154 360,154 360,162 L 358,214 C 356,244 334,264 312,264 C 290,264 268,244 266,214 Z"
+                fill="#F4EEE0" stroke="#131F1D" stroke-width="2.2"/>
+          <!-- Gentle rose lips -->
+          <path d="M 300,236 Q 312,244 324,236 Q 312,231 300,236 Z" fill="#8F1D24" stroke="#131F1D" stroke-width="1.1"/>
+        
+      <!-- Eyebrows -->
+      <path d="M 278,186 Q 290,178 302,185" fill="none" stroke="#131F1D" stroke-width="2.2" stroke-linecap="round"/>
+      <path d="M 322,185 Q 334,178 346,186" fill="none" stroke="#131F1D" stroke-width="2.2" stroke-linecap="round"/>
+      <!-- Almond Eyes -->
+      <path d="M 278,195 Q 290,187 301,195 Q 290,202 278,195 Z" fill="#FFFFFF" stroke="#131F1D" stroke-width="1.6"/>
+      <circle cx="290" cy="195" r="3.4" fill="#131F1D"/>
+      <path d="M 323,195 Q 334,187 346,195 Q 334,202 323,195 Z" fill="#FFFFFF" stroke="#131F1D" stroke-width="1.6"/>
+      <circle cx="334" cy="195" r="3.4" fill="#131F1D"/>
+      <!-- Nose -->
+      <path d="M 312,188 L 310,214 L 319,216" fill="none" stroke="#131F1D" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    
+          <!-- Royal Rose / Blossom Sprig -->
+          <g transform="translate(466,184)">
+            <path d="M 0,130 C -4,94 6,58 0,20" fill="none" stroke="#1E5B4C" stroke-width="4" stroke-linecap="round"/>
+            <path d="M 0,88 C -22,74 -28,58 -16,52 C -8,56 -2,72 0,88 Z" fill="#1E5B4C" stroke="#131F1D" stroke-width="1.5"/>
+            <path d="M 2,68 C 24,54 30,38 18,32 C 10,36 4,52 2,68 Z" fill="#1E5B4C" stroke="#131F1D" stroke-width="1.5"/>
+            <!-- 6-petal rosette flower -->
+            <g transform="translate(0,14)">
+              <circle cx="12.0" cy="0.0" r="9" fill="#F2D69A" stroke="#131F1D" stroke-width="1.4"/><circle cx="6.0" cy="10.4" r="9" fill="#F2D69A" stroke="#131F1D" stroke-width="1.4"/><circle cx="-6.0" cy="10.4" r="9" fill="#F2D69A" stroke="#131F1D" stroke-width="1.4"/><circle cx="-12.0" cy="0.0" r="9" fill="#F2D69A" stroke="#131F1D" stroke-width="1.4"/><circle cx="-6.0" cy="-10.4" r="9" fill="#F2D69A" stroke="#131F1D" stroke-width="1.4"/><circle cx="6.0" cy="-10.4" r="9" fill="#F2D69A" stroke="#131F1D" stroke-width="1.4"/>
+              <circle cx="0" cy="0" r="8" fill="#8F1D24" stroke="#131F1D" stroke-width="1.4"/>
+            </g>
+            <!-- Holding hand -->
+            <circle cx="0" cy="126" r="11" fill="#F4EEE0" stroke="#131F1D" stroke-width="1.8"/>
+          </g>
+        
+    </g>
+  </g>
+  <!-- Center divider subtle filigree line -->
+  <line x1="102" y1="438" x2="522" y2="438" stroke="#DFB36A" stroke-width="1.4" stroke-opacity="0.7"/>
+  <!-- Double brass & ink royal court frame -->
+  <rect x="96" y="82" width="432" height="712" rx="4" fill="none" stroke="#131F1D" stroke-width="2.4"/>
+  <rect x="101" y="87" width="422" height="702" rx="2" fill="none" stroke="url(#brassGrad)" stroke-width="2.6"/>
+  <rect x="105" y="91" width="414" height="694" rx="1" fill="none" stroke="#131F1D" stroke-width="0.9"/>
+</svg>

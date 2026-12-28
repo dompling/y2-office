@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 460" width="360" height="460">
+  <defs>
+    <linearGradient id="mjIvoryFace" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FCF9F2"/>
+      <stop offset="52%" stop-color="#F2EBDC"/>
+      <stop offset="100%" stop-color="#E1D8C4"/>
+    </linearGradient>
+    <linearGradient id="mjIvorySide" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#EFE8D9"/>
+      <stop offset="55%" stop-color="#DDD4BF"/>
+      <stop offset="100%" stop-color="#C4B9A1"/>
+    </linearGradient>
+    <linearGradient id="mjIvoryTop" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#F9F6EE"/>
+      <stop offset="100%" stop-color="#E5DDCC"/>
+    </linearGradient>
+    <linearGradient id="mjEmeraldBack" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1E6B50"/>
+      <stop offset="45%" stop-color="#175942"/>
+      <stop offset="100%" stop-color="#0A211D"/>
+    </linearGradient>
+    <linearGradient id="mjEmeraldSide" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1A6047"/>
+      <stop offset="50%" stop-color="#0F4231"/>
+      <stop offset="100%" stop-color="#08241C"/>
+    </linearGradient>
+    <linearGradient id="mjGloss" x1="0" y1="0" x2="0.8" y2="0.7">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.62"/>
+      <stop offset="40%" stop-color="#FFFFFF" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="mjBlueInlay" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#234C96"/>
+      <stop offset="55%" stop-color="#15346D"/>
+      <stop offset="100%" stop-color="#0D2045"/>
+    </linearGradient>
+    <linearGradient id="mjRedInlay" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#B62A34"/>
+      <stop offset="55%" stop-color="#8F1D24"/>
+      <stop offset="100%" stop-color="#5E1116"/>
+    </linearGradient>
+    <linearGradient id="mjGreenInlay" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1B7553"/>
+      <stop offset="55%" stop-color="#12583D"/>
+      <stop offset="100%" stop-color="#0A3625"/>
+    </linearGradient>
+    <pattern id="bambooGrain" width="14" height="40" patternUnits="userSpaceOnUse">
+      <line x1="2" y1="0" x2="2" y2="40" stroke="#298766" stroke-width="0.9" stroke-opacity="0.22"/>
+      <line x1="6" y1="0" x2="6" y2="40" stroke="#061813" stroke-width="0.8" stroke-opacity="0.28"/>
+      <line x1="10" y1="0" x2="10" y2="40" stroke="#309673" stroke-width="0.6" stroke-opacity="0.18"/>
+      <line x1="13" y1="0" x2="13" y2="40" stroke="#071B16" stroke-width="0.5" stroke-opacity="0.2"/>
+    </pattern>
+    <filter id="mjShadow" x="-12%" y="-10%" width="128%" height="128%">
+      <feDropShadow dx="4" dy="10" stdDeviation="9" flood-color="#141812" flood-opacity="0.34"/>
+    </filter>
+    <!-- Pure vector recessed/carved engraving effect -->
+    <filter id="engrave" x="-8%" y="-8%" width="116%" height="116%">
+      <feOffset in="SourceAlpha" dx="1.2" dy="1.4" result="offLight"/>
+      <feFlood flood-color="#FFFFFF" flood-opacity="0.72" result="colLight"/>
+      <feComposite in="colLight" in2="offLight" operator="in" result="hi"/>
+      <feOffset in="SourceAlpha" dx="-0.9" dy="-1.1" result="offDark"/>
+      <feFlood flood-color="#1D1710" flood-opacity="0.38" result="colDark"/>
+      <feComposite in="colDark" in2="offDark" operator="in" result="sh"/>
+      <feMerge>
+        <feMergeNode in="hi"/>
+        <feMergeNode in="sh"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+  <!-- Ground contact shadow -->
+  <ellipse cx="188" cy="422" rx="134" ry="18" fill="#1C221B" fill-opacity="0.24"/>
+  <g filter="url(#mjShadow)">
+    <!-- Back deep emerald bamboo layer (right + top depth) -->
+    <rect x="74" y="28" width="248" height="368" rx="34" ry="34" fill="url(#mjEmeraldSide)"/>
+    <rect x="74" y="28" width="248" height="368" rx="34" ry="34" fill="url(#bambooGrain)"/>
+    <!-- Ivory interlayer thickness -->
+    <rect x="60" y="38" width="248" height="368" rx="34" ry="34" fill="url(#mjIvorySide)"/>
+    <rect x="52" y="46" width="248" height="368" rx="34" ry="34" fill="#EBE3D2"/>
+    <!-- Subtle top bevel connecting ivory & emerald -->
+    <path d="M 88,46 L 266,46 Q 290,46 298,64 L 310,50 Q 302,32 276,32 L 98,32 Q 76,32 64,46 Z" fill="url(#mjEmeraldSide)" fill-opacity="0.88"/>
+    <!-- Main front glazed ivory face -->
+    <rect x="44" y="52" width="248" height="368" rx="34" ry="34" fill="url(#mjIvoryFace)" stroke="#CBC0A9" stroke-width="1.6"/>
+    <!-- Rounded glazed bevel specular highlights -->
+    <rect x="47" y="55" width="242" height="362" rx="31" ry="31" fill="none" stroke="url(#mjGloss)" stroke-width="6"/>
+    <path d="M 78,60 L 254,60 Q 278,60 284,82" fill="none" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round" stroke-opacity="0.82"/>
+    <path d="M 52,86 L 52,374" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-opacity="0.5"/>
+  </g>
+  <g filter="url(#engrave)">
+    <text x="168" y="198" text-anchor="middle" font-family="'Noto Serif CJK TC', 'Noto Serif CJK SC', 'Songti SC', 'STSong', 'PMingLiU', 'SimSun', serif" font-size="112" font-weight="700" fill="url(#mjBlueInlay)" stroke="#0D2045" stroke-width="1.6">一</text>
+    <text x="168" y="346" text-anchor="middle" font-family="'Noto Serif CJK TC', 'Noto Serif CJK SC', 'Songti SC', 'STSong', 'PMingLiU', 'SimSun', serif" font-size="126" font-weight="700" fill="url(#mjRedInlay)" stroke="#5E1116" stroke-width="1.8">萬</text>
+  </g>
+</svg>

@@ -1,0 +1,98 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 630 880" width="630" height="880">
+  <defs>
+    <linearGradient id="paperGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FAF7F1"/>
+      <stop offset="55%" stop-color="#F1ECE1"/>
+      <stop offset="100%" stop-color="#E3DBCC"/>
+    </linearGradient>
+    <radialGradient id="paperVignette" cx="50%" cy="48%" r="65%">
+      <stop offset="68%" stop-color="#FFFFFF" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#8A7C64" stop-opacity="0.16"/>
+    </radialGradient>
+    <linearGradient id="edgeBevel" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.9"/>
+      <stop offset="50%" stop-color="#E5DDD0" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#9A8E78" stop-opacity="0.65"/>
+    </linearGradient>
+    <linearGradient id="brassGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F2D69A"/>
+      <stop offset="48%" stop-color="#DFB36A"/>
+      <stop offset="100%" stop-color="#8D6628"/>
+    </linearGradient>
+    <linearGradient id="brassVert" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#F2D69A"/>
+      <stop offset="50%" stop-color="#DFB36A"/>
+      <stop offset="100%" stop-color="#C49346"/>
+    </linearGradient>
+    <linearGradient id="emeraldGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1E5B4C"/>
+      <stop offset="45%" stop-color="#133B33"/>
+      <stop offset="100%" stop-color="#0A211D"/>
+    </linearGradient>
+    <radialGradient id="emeraldRadial" cx="50%" cy="50%" r="62%">
+      <stop offset="0%" stop-color="#1E5247"/>
+      <stop offset="60%" stop-color="#133B33"/>
+      <stop offset="100%" stop-color="#0A211D"/>
+    </radialGradient>
+    <linearGradient id="crimsonGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#B62A34"/>
+      <stop offset="55%" stop-color="#8F1D24"/>
+      <stop offset="100%" stop-color="#5E1116"/>
+    </linearGradient>
+    <linearGradient id="inkGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#22332F"/>
+      <stop offset="55%" stop-color="#131F1D"/>
+      <stop offset="100%" stop-color="#071210"/>
+    </linearGradient>
+    <linearGradient id="mintGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#A8D5C6"/>
+      <stop offset="50%" stop-color="#5BA892"/>
+      <stop offset="100%" stop-color="#1E5B4C"/>
+    </linearGradient>
+    <pattern id="linenPat" width="8" height="8" patternUnits="userSpaceOnUse">
+      <rect width="8" height="8" fill="none"/>
+      <path d="M0 2 H8 M0 6 H8" stroke="#9C8E75" stroke-width="0.45" stroke-opacity="0.11"/>
+      <path d="M2 0 V8 M6 0 V8" stroke="#9C8E75" stroke-width="0.45" stroke-opacity="0.10"/>
+      <path d="M0 0 L8 8 M8 0 L0 8" stroke="#FFFFFF" stroke-width="0.3" stroke-opacity="0.18"/>
+    </pattern>
+    <pattern id="hatchDark" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <line x1="0" y1="0" x2="0" y2="6" stroke="#131F1D" stroke-width="0.8" stroke-opacity="0.28"/>
+    </pattern>
+    <filter id="cardShadow" x="-6%" y="-5%" width="114%" height="113%">
+      <feDropShadow dx="0" dy="6" stdDeviation="7" flood-color="#04100D" flood-opacity="0.34"/>
+    </filter>
+    <filter id="pipLift" x="-10%" y="-10%" width="120%" height="120%">
+      <feDropShadow dx="0" dy="1.2" stdDeviation="0.9" flood-color="#0A1916" flood-opacity="0.14"/>
+    </filter>
+  </defs>
+  <g filter="url(#cardShadow)">
+    <!-- Subtle card edge thickness -->
+    <rect x="20" y="20" width="590" height="842" rx="34" ry="34" fill="#B9AE99"/>
+    <rect x="18" y="18" width="590" height="840" rx="34" ry="34" fill="#CFC5B2"/>
+    <!-- Front linen stock face -->
+    <rect x="16" y="16" width="592" height="840" rx="34" ry="34" fill="url(#paperGrad)"/>
+    <rect x="16" y="16" width="592" height="840" rx="34" ry="34" fill="url(#linenPat)"/>
+    <rect x="16" y="16" width="592" height="840" rx="34" ry="34" fill="url(#paperVignette)"/>
+    <!-- Rounded bevel rim highlight -->
+    <rect x="17.5" y="17.5" width="589" height="837" rx="32.5" ry="32.5" fill="none" stroke="url(#edgeBevel)" stroke-width="2.2"/>
+    <rect x="20" y="20" width="584" height="832" rx="30" ry="30" fill="none" stroke="#FFFFFF" stroke-width="0.9" stroke-opacity="0.65"/>
+  </g>
+  <g>
+    <text x="64" y="102" text-anchor="middle" font-family="Georgia, 'Times New Roman', 'Palatino Linotype', serif" font-size="66" font-weight="700" fill="#131F1D">5</text>
+    <path d="M 0,-52 C 8,-34 45,-14 45,14 C 45,32 29,40 16,32 C 10,29 7,24 6,21 C 7,35 13,44 24,52 L -24,52 C -13,44 -7,35 -6,21 C -7,24 -10,29 -16,32 C -29,40 -45,32 -45,14 C -45,-14 -8,-34 0,-52 Z" fill="url(#inkGrad)" transform="translate(64.00,144.00) scale(0.3900)"/>
+  </g>
+  <g transform="rotate(180 312 436)">
+  <g>
+    <text x="64" y="102" text-anchor="middle" font-family="Georgia, 'Times New Roman', 'Palatino Linotype', serif" font-size="66" font-weight="700" fill="#131F1D">5</text>
+    <path d="M 0,-52 C 8,-34 45,-14 45,14 C 45,32 29,40 16,32 C 10,29 7,24 6,21 C 7,35 13,44 24,52 L -24,52 C -13,44 -7,35 -6,21 C -7,24 -10,29 -16,32 C -29,40 -45,32 -45,14 C -45,-14 -8,-34 0,-52 Z" fill="url(#inkGrad)" transform="translate(64.00,144.00) scale(0.3900)"/>
+  </g>
+  </g>
+  <g filter="url(#pipLift)">
+    <path d="M 0,-52 C 8,-34 45,-14 45,14 C 45,32 29,40 16,32 C 10,29 7,24 6,21 C 7,35 13,44 24,52 L -24,52 C -13,44 -7,35 -6,21 C -7,24 -10,29 -16,32 C -29,40 -45,32 -45,14 C -45,-14 -8,-34 0,-52 Z" fill="url(#inkGrad)" transform="translate(200.00,206.00) scale(0.8600)"/>
+    <path d="M 0,-52 C 8,-34 45,-14 45,14 C 45,32 29,40 16,32 C 10,29 7,24 6,21 C 7,35 13,44 24,52 L -24,52 C -13,44 -7,35 -6,21 C -7,24 -10,29 -16,32 C -29,40 -45,32 -45,14 C -45,-14 -8,-34 0,-52 Z" fill="url(#inkGrad)" transform="translate(424.00,206.00) scale(0.8600)"/>
+    <path d="M 0,-52 C 8,-34 45,-14 45,14 C 45,32 29,40 16,32 C 10,29 7,24 6,21 C 7,35 13,44 24,52 L -24,52 C -13,44 -7,35 -6,21 C -7,24 -10,29 -16,32 C -29,40 -45,32 -45,14 C -45,-14 -8,-34 0,-52 Z" fill="url(#inkGrad)" transform="translate(312.00,436.00) scale(0.8600)"/>
+    <path d="M 0,-52 C 8,-34 45,-14 45,14 C 45,32 29,40 16,32 C 10,29 7,24 6,21 C 7,35 13,44 24,52 L -24,52 C -13,44 -7,35 -6,21 C -7,24 -10,29 -16,32 C -29,40 -45,32 -45,14 C -45,-14 -8,-34 0,-52 Z" fill="url(#inkGrad)" transform="translate(200.00,666.00) rotate(180.0) scale(0.8600)"/>
+    <path d="M 0,-52 C 8,-34 45,-14 45,14 C 45,32 29,40 16,32 C 10,29 7,24 6,21 C 7,35 13,44 24,52 L -24,52 C -13,44 -7,35 -6,21 C -7,24 -10,29 -16,32 C -29,40 -45,32 -45,14 C -45,-14 -8,-34 0,-52 Z" fill="url(#inkGrad)" transform="translate(424.00,666.00) rotate(180.0) scale(0.8600)"/>
+  </g>
+</svg>

@@ -1,0 +1,841 @@
+{
+  "name": "cards-mahjong-svg",
+  "version": "1.0.0",
+  "totalSvg": 83,
+  "counts": {
+    "cards": 55,
+    "mahjong": 28
+  },
+  "assets": [
+    {
+      "path": "cards/spade-A.svg",
+      "category": "card",
+      "suit": "spade",
+      "rank": "A",
+      "label": "黑桃A",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/spade-2.svg",
+      "category": "card",
+      "suit": "spade",
+      "rank": "2",
+      "label": "黑桃2",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/spade-3.svg",
+      "category": "card",
+      "suit": "spade",
+      "rank": "3",
+      "label": "黑桃3",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/spade-4.svg",
+      "category": "card",
+      "suit": "spade",
+      "rank": "4",
+      "label": "黑桃4",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/spade-5.svg",
+      "category": "card",
+      "suit": "spade",
+      "rank": "5",
+      "label": "黑桃5",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/spade-6.svg",
+      "category": "card",
+      "suit": "spade",
+      "rank": "6",
+      "label": "黑桃6",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/spade-7.svg",
+      "category": "card",
+      "suit": "spade",
+      "rank": "7",
+      "label": "黑桃7",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/spade-8.svg",
+      "category": "card",
+      "suit": "spade",
+      "rank": "8",
+      "label": "黑桃8",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/spade-9.svg",
+      "category": "card",
+      "suit": "spade",
+      "rank": "9",
+      "label": "黑桃9",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/spade-10.svg",
+      "category": "card",
+      "suit": "spade",
+      "rank": "10",
+      "label": "黑桃10",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/spade-J.svg",
+      "category": "card",
+      "suit": "spade",
+      "rank": "J",
+      "label": "黑桃J",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/spade-Q.svg",
+      "category": "card",
+      "suit": "spade",
+      "rank": "Q",
+      "label": "黑桃Q",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/spade-K.svg",
+      "category": "card",
+      "suit": "spade",
+      "rank": "K",
+      "label": "黑桃K",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/heart-A.svg",
+      "category": "card",
+      "suit": "heart",
+      "rank": "A",
+      "label": "红桃A",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/heart-2.svg",
+      "category": "card",
+      "suit": "heart",
+      "rank": "2",
+      "label": "红桃2",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/heart-3.svg",
+      "category": "card",
+      "suit": "heart",
+      "rank": "3",
+      "label": "红桃3",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/heart-4.svg",
+      "category": "card",
+      "suit": "heart",
+      "rank": "4",
+      "label": "红桃4",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/heart-5.svg",
+      "category": "card",
+      "suit": "heart",
+      "rank": "5",
+      "label": "红桃5",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/heart-6.svg",
+      "category": "card",
+      "suit": "heart",
+      "rank": "6",
+      "label": "红桃6",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/heart-7.svg",
+      "category": "card",
+      "suit": "heart",
+      "rank": "7",
+      "label": "红桃7",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/heart-8.svg",
+      "category": "card",
+      "suit": "heart",
+      "rank": "8",
+      "label": "红桃8",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/heart-9.svg",
+      "category": "card",
+      "suit": "heart",
+      "rank": "9",
+      "label": "红桃9",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/heart-10.svg",
+      "category": "card",
+      "suit": "heart",
+      "rank": "10",
+      "label": "红桃10",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/heart-J.svg",
+      "category": "card",
+      "suit": "heart",
+      "rank": "J",
+      "label": "红桃J",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/heart-Q.svg",
+      "category": "card",
+      "suit": "heart",
+      "rank": "Q",
+      "label": "红桃Q",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/heart-K.svg",
+      "category": "card",
+      "suit": "heart",
+      "rank": "K",
+      "label": "红桃K",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/club-A.svg",
+      "category": "card",
+      "suit": "club",
+      "rank": "A",
+      "label": "梅花A",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/club-2.svg",
+      "category": "card",
+      "suit": "club",
+      "rank": "2",
+      "label": "梅花2",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/club-3.svg",
+      "category": "card",
+      "suit": "club",
+      "rank": "3",
+      "label": "梅花3",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/club-4.svg",
+      "category": "card",
+      "suit": "club",
+      "rank": "4",
+      "label": "梅花4",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/club-5.svg",
+      "category": "card",
+      "suit": "club",
+      "rank": "5",
+      "label": "梅花5",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/club-6.svg",
+      "category": "card",
+      "suit": "club",
+      "rank": "6",
+      "label": "梅花6",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/club-7.svg",
+      "category": "card",
+      "suit": "club",
+      "rank": "7",
+      "label": "梅花7",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/club-8.svg",
+      "category": "card",
+      "suit": "club",
+      "rank": "8",
+      "label": "梅花8",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/club-9.svg",
+      "category": "card",
+      "suit": "club",
+      "rank": "9",
+      "label": "梅花9",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/club-10.svg",
+      "category": "card",
+      "suit": "club",
+      "rank": "10",
+      "label": "梅花10",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/club-J.svg",
+      "category": "card",
+      "suit": "club",
+      "rank": "J",
+      "label": "梅花J",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/club-Q.svg",
+      "category": "card",
+      "suit": "club",
+      "rank": "Q",
+      "label": "梅花Q",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/club-K.svg",
+      "category": "card",
+      "suit": "club",
+      "rank": "K",
+      "label": "梅花K",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/diamond-A.svg",
+      "category": "card",
+      "suit": "diamond",
+      "rank": "A",
+      "label": "方块A",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/diamond-2.svg",
+      "category": "card",
+      "suit": "diamond",
+      "rank": "2",
+      "label": "方块2",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/diamond-3.svg",
+      "category": "card",
+      "suit": "diamond",
+      "rank": "3",
+      "label": "方块3",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/diamond-4.svg",
+      "category": "card",
+      "suit": "diamond",
+      "rank": "4",
+      "label": "方块4",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/diamond-5.svg",
+      "category": "card",
+      "suit": "diamond",
+      "rank": "5",
+      "label": "方块5",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/diamond-6.svg",
+      "category": "card",
+      "suit": "diamond",
+      "rank": "6",
+      "label": "方块6",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/diamond-7.svg",
+      "category": "card",
+      "suit": "diamond",
+      "rank": "7",
+      "label": "方块7",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/diamond-8.svg",
+      "category": "card",
+      "suit": "diamond",
+      "rank": "8",
+      "label": "方块8",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/diamond-9.svg",
+      "category": "card",
+      "suit": "diamond",
+      "rank": "9",
+      "label": "方块9",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/diamond-10.svg",
+      "category": "card",
+      "suit": "diamond",
+      "rank": "10",
+      "label": "方块10",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/diamond-J.svg",
+      "category": "card",
+      "suit": "diamond",
+      "rank": "J",
+      "label": "方块J",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/diamond-Q.svg",
+      "category": "card",
+      "suit": "diamond",
+      "rank": "Q",
+      "label": "方块Q",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/diamond-K.svg",
+      "category": "card",
+      "suit": "diamond",
+      "rank": "K",
+      "label": "方块K",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/joker-big.svg",
+      "category": "card",
+      "suit": "joker",
+      "rank": "joker-big",
+      "label": "大王",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/joker-small.svg",
+      "category": "card",
+      "suit": "joker",
+      "rank": "joker-small",
+      "label": "小王",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "cards/back.svg",
+      "category": "card",
+      "suit": "back",
+      "rank": "back",
+      "label": "扑克牌背",
+      "viewBox": "0 0 630 880",
+      "width": 630,
+      "height": 880
+    },
+    {
+      "path": "mahjong/wan-1.svg",
+      "category": "mahjong",
+      "suit": "wan",
+      "rank": "1",
+      "label": "一万",
+      "viewBox": "0 0 360 460",
+      "width": 360,
+      "height": 460
+    },
+    {
+      "path": "mahjong/wan-2.svg",
+      "category": "mahjong",
+      "suit": "wan",
+      "rank": "2",
+      "label": "二万",
+      "viewBox": "0 0 360 460",
+      "width": 360,
+      "height": 460
+    },
+    {
+      "path": "mahjong/wan-3.svg",
+      "category": "mahjong",
+      "suit": "wan",
+      "rank": "3",
+      "label": "三万",
+      "viewBox": "0 0 360 460",
+      "width": 360,
+      "height": 460
+    },
+    {
+      "path": "mahjong/wan-4.svg",
+      "category": "mahjong",
+      "suit": "wan",
+      "rank": "4",
+      "label": "四万",
+      "viewBox": "0 0 360 460",
+      "width": 360,
+      "height": 460
+    },
+    {
+      "path": "mahjong/wan-5.svg",
+      "category": "mahjong",
+      "suit": "wan",
+      "rank": "5",
+      "label": "五万",
+      "viewBox": "0 0 360 460",
+      "width": 360,
+      "height": 460
+    },
+    {
+      "path": "mahjong/wan-6.svg",
+      "category": "mahjong",
+      "suit": "wan",
+      "rank": "6",
+      "label": "六万",
+      "viewBox": "0 0 360 460",
+      "width": 360,
+      "height": 460
+    },
+    {
+      "path": "mahjong/wan-7.svg",
+      "category": "mahjong",
+      "suit": "wan",
+      "rank": "7",
+      "label": "七万",
+      "viewBox": "0 0 360 460",
+      "width": 360,
+      "height": 460
+    },
+    {
+      "path": "mahjong/wan-8.svg",
+      "category": "mahjong",
+      "suit": "wan",
+      "rank": "8",
+      "label": "八万",
+      "viewBox": "0 0 360 460",
+      "width": 360,
+      "height": 460
+    },
+    {
+      "path": "mahjong/wan-9.svg",
+      "category": "mahjong",
+      "suit": "wan",
+      "rank": "9",
+      "label": "九万",
+      "viewBox": "0 0 360 460",
+      "width": 360,
+      "height": 460
+    },
+    {
+      "path": "mahjong/tiao-1.svg",
+      "category": "mahjong",
+      "suit": "tiao",
+      "rank": "1",
+      "label": "一条",
+      "viewBox": "0 0 360 460",
+      "width": 360,
+      "height": 460
+    },
+    {
+      "path": "mahjong/tiao-2.svg",
+      "category": "mahjong",
+      "suit": "tiao",
+      "rank": "2",
+      "label": "二条",
+      "viewBox": "0 0 360 460",
+      "width": 360,
+      "height": 460
+    },
+    {
+      "path": "mahjong/tiao-3.svg",
+      "category": "mahjong",
+      "suit": "tiao",
+      "rank": "3",
+      "label": "三条",
+      "viewBox": "0 0 360 460",
+      "width": 360,
+      "height": 460
+    },
+    {
+      "path": "mahjong/tiao-4.svg",
+      "category": "mahjong",
+      "suit": "tiao",
+      "rank": "4",
+      "label": "四条",
+      "viewBox": "0 0 360 460",
+      "width": 360,
+      "height": 460
+    },
+    {
+      "path": "mahjong/tiao-5.svg",
+      "category": "mahjong",
+      "suit": "tiao",
+      "rank": "5",
+      "label": "五条",
+      "viewBox": "0 0 360 460",
+      "width": 360,
+      "height": 460
+    },
+    {
+      "path": "mahjong/tiao-6.svg",
+      "category": "mahjong",
+      "suit": "tiao",
+      "rank": "6",
+      "label": "六条",
+      "viewBox": "0 0 360 460",
+      "width": 360,
+      "height": 460
+    },
+    {
+      "path": "mahjong/tiao-7.svg",
+      "category": "mahjong",
+      "suit": "tiao",
+      "rank": "7",
+      "label": "七条",
+      "viewBox": "0 0 360 460",
+      "width": 360,
+      "height": 460
+    },
+    {
+      "path": "mahjong/tiao-8.svg",
+      "category": "mahjong",
+      "suit": "tiao",
+      "rank": "8",
+      "label": "八条",
+      "viewBox": "0 0 360 460",
+      "width": 360,
+      "height": 460
+    },
+    {
+      "path": "mahjong/tiao-9.svg",
+      "category": "mahjong",
+      "suit": "tiao",
+      "rank": "9",
+      "label": "九条",
+      "viewBox": "0 0 360 460",
+      "width": 360,
+      "height": 460
+    },
+    {
+      "path": "mahjong/tong-1.svg",
+      "category": "mahjong",
+      "suit": "tong",
+      "rank": "1",
+      "label": "一筒",
+      "viewBox": "0 0 360 460",
+      "width": 360,
+      "height": 460
+    },
+    {
+      "path": "mahjong/tong-2.svg",
+      "category": "mahjong",
+      "suit": "tong",
+      "rank": "2",
+      "label": "二筒",
+      "viewBox": "0 0 360 460",
+      "width": 360,
+      "height": 460
+    },
+    {
+      "path": "mahjong/tong-3.svg",
+      "category": "mahjong",
+      "suit": "tong",
+      "rank": "3",
+      "label": "三筒",
+      "viewBox": "0 0 360 460",
+      "width": 360,
+      "height": 460
+    },
+    {
+      "path": "mahjong/tong-4.svg",
+      "category": "mahjong",
+      "suit": "tong",
+      "rank": "4",
+      "label": "四筒",
+      "viewBox": "0 0 360 460",
+      "width": 360,
+      "height": 460
+    },
+    {
+      "path": "mahjong/tong-5.svg",
+      "category": "mahjong",
+      "suit": "tong",
+      "rank": "5",
+      "label": "五筒",
+      "viewBox": "0 0 360 460",
+      "width": 360,
+      "height": 460
+    },
+    {
+      "path": "mahjong/tong-6.svg",
+      "category": "mahjong",
+      "suit": "tong",
+      "rank": "6",
+      "label": "六筒",
+      "viewBox": "0 0 360 460",
+      "width": 360,
+      "height": 460
+    },
+    {
+      "path": "mahjong/tong-7.svg",
+      "category": "mahjong",
+      "suit": "tong",
+      "rank": "7",
+      "label": "七筒",
+      "viewBox": "0 0 360 460",
+      "width": 360,
+      "height": 460
+    },
+    {
+      "path": "mahjong/tong-8.svg",
+      "category": "mahjong",
+      "suit": "tong",
+      "rank": "8",
+      "label": "八筒",
+      "viewBox": "0 0 360 460",
+      "width": 360,
+      "height": 460
+    },
+    {
+      "path": "mahjong/tong-9.svg",
+      "category": "mahjong",
+      "suit": "tong",
+      "rank": "9",
+      "label": "九筒",
+      "viewBox": "0 0 360 460",
+      "width": 360,
+      "height": 460
+    },
+    {
+      "path": "mahjong/back.svg",
+      "category": "mahjong",
+      "suit": "back",
+      "rank": "back",
+      "label": "川麻牌背",
+      "viewBox": "0 0 360 460",
+      "width": 360,
+      "height": 460
+    }
+  ]
+}
