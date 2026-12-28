@@ -13,7 +13,7 @@ const playerName=(i:number)=>i===0?"你":"机器人"+i;
 const rank=(c:number)=>c%13+2;
 const suit=(c:number)=>Math.floor(c/13);
 export function pokerCardText(c:number):string{
- return ["2","3","4","5","6","7","8","9","10","J","Q","K","A"][rank(c)-2]+["♠","♥","♣","♦"][suit(c)];
+ return (["2","3","4","5","6","7","8","9","10","J","Q","K","A"][rank(c)-2]??"")+(["♠","♥","♣","♦"][suit(c)]??"");
 }
 const log=(s:PokerState,message:string)=>{s.log.push(message);if(s.log.length>LOG_LIMIT)s.log.shift();};
 function draw(s:PokerState):number{const c=s.deck.pop();if(c===undefined)throw Error("牌堆已用完");return c;}
@@ -26,7 +26,7 @@ function scoreFive(cards:readonly number[]):number{
  const counts=new Map<number,number>();for(const c of cards)counts.set(rank(c),(counts.get(rank(c))??0)+1);
  const groups=Array.from(counts,([r,count])=>({r,count})).sort((a,b)=>b.count-a.count||b.r-a.r);
  const descending=Array.from(counts.keys()).sort((a,b)=>b-a);
- const straight=descending.length===5?(descending[0]-descending[4]===4?descending[0]:descending.join(",")==="14,5,4,3,2"?5:0):0;
+ const straight=descending.length===5?((descending[0]??0)-(descending[4]??0)===4?(descending[0]??0):descending.join(",")==="14,5,4,3,2"?5:0):0;
  const flush=cards.every(c=>suit(c)===suit(cards[0]!));
  let category:number,kickers:number[];
  if(straight&&flush){category=8;kickers=[straight];}
