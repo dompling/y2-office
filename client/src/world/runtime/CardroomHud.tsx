@@ -1,4 +1,6 @@
 import {useEffect,useRef,useState,type PointerEvent as ReactPointerEvent,type MouseEvent as ReactMouseEvent} from "react";
+import {cardFace} from "./cardroomArt";
+import {CardroomMusic,CARDROOM_MUSIC_PREF,type MusicState} from "./cardroomMusic";
 import {CardroomTouchGate} from "./cardroomTouch";
 import type {CardroomRoundView,CardroomRpc,CardroomReply} from "../../../../server/src/games/cardroomProtocol";
 import {cardroomSpecs,type CardroomGame} from "../../../../server/src/games/tableLayout";
@@ -45,7 +47,9 @@ export function useCardroom(rpc:CardroomRpc|undefined,enabled:boolean){
  return {round,roundRef,pending,error,command,clearError:()=>setError("")};
 }
 const button="rounded-xl bg-[#f3dbc0] text-[#2a382e] px-3 py-2 text-sm font-bold shadow-sm disabled:opacity-50 min-h-10 touch-manipulation";
-const card=(t:string)=>"inline-grid h-10 min-w-[36px] place-content-center rounded-md border border-[#baa68d] bg-[#fff7e5] px-1 text-[15px] font-black touch-manipulation "+(/[♥♦]/.test(t)?"text-[#ad392c]":"text-[#29463c]");
+const card=(small=false)=>"inline-grid place-content-center rounded-[7px] border border-[#b7a481] bg-gradient-to-b from-[#fffdf8] via-[#fff9e7] to-[#ead9b2] px-1 font-black shadow-[0_2px_0_#9b8965,inset_0_1px_0_#ffffff] touch-manipulation "+(small?"h-7 min-w-7 text-xs":"h-11 min-w-[38px] text-[15px]");
+function Face({text,small=false}:{text:string;small?:boolean}){const f=cardFace(text);return <span data-card-face={f.kind} style={{color:f.color}} className={"inline-flex items-center justify-center leading-none "+(f.kind==="mahjong"&&!small?"flex-col gap-[2px]":"gap-px")}><span>{f.rank}</span>{f.suit&&<span className={small?"text-[11px]":"text-[15px]"}>{f.suit}</span>}</span>;}
+function readMusic(){try{return localStorage.getItem(CARDROOM_MUSIC_PREF)!=="off";}catch{return true;}}
 export function CardroomHud({round,pending,error,readySeat,progress,revision,actorId,blocked,canStart,verifySeat,commands}:{
  round:CardroomRoundView|null;pending:boolean;error:string;readySeat:string|null;progress:Progress|null;revision:number;actorId:number;
  blocked:boolean;canStart:boolean;verifySeat:(id:string)=>boolean;commands:ReturnType<typeof useCardroom>;
@@ -69,6 +73,20 @@ export function CardroomHud({round,pending,error,readySeat,progress,revision,act
  }
  const open=roundOpen(round),r=open?round:null,g=r?.gameView;
  const same=!!r&&r.revision===revision&&r.actorId===actorId;
+ const [musicEnabled,setMusicEnabled]=useState(readMusic),[musicState,setMusicState]=useState<MusicState>("idle");
+ const music=useRef<CardroomMusic|null>(null);
+ if(!music.current)music.current=new CardroomMusic(undefined,setMusicState);
+ const soundtrack=music.current;
+ const playingId=same&&r?.phase==="playing"?r.id:null;
+ useEffect(()=>{soundtrack.setEnabled(musicEnabled);},[soundtrack,musicEnabled]);
+ useEffect(()=>{soundtrack.setRound(playingId);},[soundtrack,playingId]);
+ useEffect(()=>{if((error&&!pending&&!playingId)||!r||!same||r.phase==="finished")soundtrack.releasePrime();},[soundtrack,error,pending,playingId,r?.phase,same]);
+ useEffect(()=>{const update=()=>soundtrack.setHidden(document.visibilityState==="hidden");update();document.addEventListener("visibilitychange",update);return()=>{document.removeEventListener("visibilitychange",update);soundtrack.dispose();};},[soundtrack]);
+ function toggleMusic(){
+  if(musicEnabled&&playingId&&musicState==="blocked"){soundtrack.unlock();return;}
+  const on=!musicEnabled;setMusicEnabled(on);soundtrack.setEnabled(on);try{localStorage.setItem(CARDROOM_MUSIC_PREF,on?"on":"off");}catch{}if(on)soundtrack.unlock();
+ }
+ const musicLabel=musicEnabled?(playingId&&musicState==="blocked"?"启用背景音乐":"静音背景音乐"):"开启背景音乐";
  const send=(f:(rpc:CardroomRpc)=>Promise<CardroomReply>)=>void commands.command(f);
  const req=()=>({roundId:r!.id,version:r!.version,requestId:newRequestId()});
  const selected=readySeat?.replace("annex-seat-","");
@@ -89,7 +107,7 @@ export function CardroomHud({round,pending,error,readySeat,progress,revision,act
    <div className="flex items-center justify-between gap-2">
     <div className="min-w-0"><div className="text-base font-black">{gameName(r.game)}</div>
     <div className="text-[11px]">免费娱乐积分 · 其他席是游戏机器人，非本人 AI</div></div>
-    <button data-testid="cardroom-leave" className={button} disabled={pending} {...touchAction(()=>send(rpc=>rpc.leave(req())))}>离桌</button>
+    <div className="flex shrink-0 items-center gap-1"><button data-testid="cardroom-music" data-audio-state={musicState} aria-label={musicLabel} title={musicLabel} aria-pressed={musicEnabled} className="grid h-10 w-10 place-content-center rounded-xl border border-[#d3b78b]/50 text-[#fff1db] touch-manipulation" {...touchAction(toggleMusic)}><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z"/>{musicEnabled&&musicState!=="blocked"?<path d="M16 9a4 4 0 0 1 0 6m3-9a8 8 0 0 1 0 12"/>:<path d="m17 10 5 5m0-5-5 5"/>}</svg></button><button data-testid="cardroom-leave" className={button} disabled={pending} {...touchAction(()=>send(rpc=>rpc.leave(req())))}>离桌</button></div>
    </div>
    <div className="mt-1 flex flex-wrap gap-x-2 gap-y-1 text-[11px] leading-snug">
    {r.seats.map(s=>{const p=g?.players[s.index];return <span key={s.index} className="rounded bg-white/10 px-1.5 py-1">{s.robot?"机器人 ":"你 · "}{s.name}{p?": "+p.points+(p.status==="folded"?" 弃牌":p.status==="winner"?" 胜":p.status==="已胡"?" 胡":""):""}</span>;})}
@@ -98,16 +116,16 @@ export function CardroomHud({round,pending,error,readySeat,progress,revision,act
   <section style={{bottom}} className="absolute inset-x-2 mx-auto max-w-3xl touch-manipulation rounded-2xl bg-[#163833]/95 p-2.5 text-[#fff3d7] shadow-2xl pointer-events-auto">
    {!same?<div role="alert">牌局与当前地图或控制人物不一致，请离桌后重新选择。</div>:r.phase==="seating"?<>
     <p className="text-sm font-bold">已到齐 {progress?.seated??0}/{r.seats.length} · {progress?.detail??"等待场景准备"}</p>
-    <button data-testid="cardroom-start" className={button+" mt-2 w-full bg-[#81d1aa]"} disabled={pending||!same||progress?.seated!==r.seats.length||!canStart} {...touchAction(()=>send(rpc=>rpc.start(req())))}>人齐 · 正式开局</button>
+    <button data-testid="cardroom-start" className={button+" mt-2 w-full bg-[#81d1aa]"} disabled={pending||!same||progress?.seated!==r.seats.length||!canStart} {...touchAction(()=>{soundtrack.unlock();send(rpc=>rpc.start(req()));})}>人齐 · 正式开局</button>
    </>:g&&<>
     <div className="flex justify-between items-center gap-2 text-xs leading-tight"><b>{g.phase} · {g.summary}</b>{r.game==="poker"?<span>底池 {g.pot}</span>:<span>余牌 {(g as typeof g&{wallCount?:number}).wallCount??"—"}</span>}</div>
-    {r.game==="poker"&&<div className="mt-1 flex gap-1 items-center text-[11px]">公共牌 {g.board.length?g.board.map((c,i)=><span key={i} className={card(c)+" h-7 min-w-7 text-xs"}>{c}</span>):"未翻牌"} </div>}
-    {r.game==="mahjong"&&g.board.length>0&&<div className="mt-1 flex flex-wrap gap-1 items-center text-[11px]" aria-label="最新公共牌河">牌河 {g.board.slice(-6).map((t,i)=><span key={i} className="rounded bg-[#f9efda] px-1 py-0.5 text-[13px] font-bold text-[#29463c]">{t}</span>)}</div>}
+    {r.game==="poker"&&<div className="mt-1 flex gap-1 items-center text-[11px]">公共牌 {g.board.length?g.board.map((c,i)=><span key={i} className={card(true)}><Face text={c} small/></span>):"未翻牌"} </div>}
+    {r.game==="mahjong"&&g.board.length>0&&<div className="mt-1 flex flex-wrap gap-1 items-center text-[11px]" aria-label="最新公共牌河">牌河 {g.board.slice(-6).map((t,i)=><span key={i} className={card(true)}><Face text={t} small/></span>)}</div>}
     <div className="mt-1 text-[11px]">你的手牌（只有你可见）</div>
     <div className="flex flex-wrap gap-1" data-testid="cardroom-hand">
      {g.hand.map((c,i)=>{
       const discard=g.legal.find(a=>a.kind==="discard"&&a.label.includes(c));
-      return discard&&r.phase==="playing"?<button key={i} className={card(c)+" ring-2 ring-[#86d9b1] disabled:opacity-50"} data-testid="cardroom-discard" aria-label={"打出"+c} disabled={pending||!canStart||progress?.seated!==r.seats.length} {...touchAction(()=>send(rpc=>rpc.play({...req(),kind:discard.kind,value:discard.value??-1})))}>{c}</button>:<span key={i} className={card(c)+(g.legal.some(a=>a.kind==="discard")?" opacity-45":"")}>{c}</span>;
+      return discard&&r.phase==="playing"?<button key={i} className={card()+" ring-2 ring-[#86d9b1] disabled:opacity-50"} data-testid="cardroom-discard" aria-label={"打出"+c} disabled={pending||!canStart||progress?.seated!==r.seats.length} {...touchAction(()=>send(rpc=>rpc.play({...req(),kind:discard.kind,value:discard.value??-1})))}><Face text={c}/></button>:<span key={i} className={card()+(g.legal.some(a=>a.kind==="discard")?" opacity-45":"")}><Face text={c}/></span>;
      })}
     </div>
     {r.phase==="playing"&&<div className="mt-2 flex flex-wrap gap-1" data-testid="cardroom-actions">
