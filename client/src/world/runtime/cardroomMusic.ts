@@ -11,15 +11,15 @@ export function makeCardroomLoop():Float32Array{
  const harmony=[[50,57,64,66,73],[47,54,61,62,69],[43,55,59,62,66],[45,55,59,64,69]];
  function note(midi:number,at:number,duration:number,volume:number,soft=false){
   const hz=440*2**((midi-69)/12),start=Math.round(at*rate),total=Math.min(length-start,Math.round(duration*rate));
-  for(let i=0;i<total;i++){const t=i/rate,p=2*Math.PI*hz*t,env=Math.min(1,t/.022)*Math.max(0,1-i/total)**2*Math.exp(-t*(soft?1.7:3));a[start+i]+=volume*env*(Math.sin(p)+.19*Math.sin(2*p+.12*Math.sin(p))+.055*Math.sin(3*p));}
+  for(let i=0;i<total;i++){const t=i/rate,p=2*Math.PI*hz*t,env=Math.min(1,t/.022)*Math.max(0,1-i/total)**2*Math.exp(-t*(soft?1.7:3));a[start+i]=(a[start+i]??0)+volume*env*(Math.sin(p)+.19*Math.sin(2*p+.12*Math.sin(p))+.055*Math.sin(3*p));}
  }
  harmony.forEach((h,b)=>{const base=b*4*beat;note(h[0]!,base,2.6*beat,.25,true);note(h[1]!,base+2*beat,1.6*beat,.16,true);
   [0,.75,1.5,2.5,3.25].forEach((p,i)=>note(h[2+(i+b)%3]!,base+p*beat,1.1*beat,.19));
   note(h[2]!-12,base,1.7*beat,.105,true);
  });
  let seed=197603;
- for(let k=0;k<16;k++){const start=Math.round((k+.5)*beat*rate);let s=0;for(let i=0;i<rate*.115&&start+i<length;i++){seed=(Math.imul(seed,1664525)+1013904223)>>>0;const n=seed/2147483648-1;s=.8*s+.2*n;a[start+i]+=.024*(n-s)*Math.exp(-i/(rate*.034));}}
- const edge=Math.round(rate*.025);let peak=0;for(let i=0;i<length;i++){a[i]*=Math.min(1,i/edge,(length-1-i)/edge);peak=Math.max(peak,Math.abs(a[i]!));}for(let i=0;i<length;i++)a[i]*=.57/Math.max(.57,peak);
+ for(let k=0;k<16;k++){const start=Math.round((k+.5)*beat*rate);let s=0;for(let i=0;i<rate*.115&&start+i<length;i++){seed=(Math.imul(seed,1664525)+1013904223)>>>0;const n=seed/2147483648-1;s=.8*s+.2*n;a[start+i]=(a[start+i]??0)+.024*(n-s)*Math.exp(-i/(rate*.034));}}
+ const edge=Math.round(rate*.025);let peak=0;for(let i=0;i<length;i++){a[i]=(a[i]??0)*Math.min(1,i/edge,(length-1-i)/edge);peak=Math.max(peak,Math.abs(a[i]!));}for(let i=0;i<length;i++)a[i]=(a[i]??0)*.57/Math.max(.57,peak);
  a[0]=0;a[length-1]=0;return loop=a;
 }
 function nativeContext():AudioContext{
